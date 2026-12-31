@@ -2249,12 +2249,13 @@ impl Wasi<'_> {
     }
 
     /// The exports of a component wait at their end as a program does: nobody knows when the next call comes, and until then the other side of a
-    /// connection that was closed would hear nothing. What runs after an export must not call the host, and has nothing to close.
+    /// connection that was closed would hear nothing. What the host calls to give memory or to free it must not call the host itself.
     pub(super) fn finish_exports(&mut self, exports: &mut [Export]) {
         if self.t().command || !self.t().tcp {
             return;
         }
-        for e in exports.iter_mut().filter(|e| !e.name.contains("cabi_post_")) {
+        let of_memory = ["component.realloc", "component.post"].map(|key| self.fns.made(key));
+        for e in exports.iter_mut().filter(|e| !of_memory.contains(&Some(e.func))) {
             let Some((name, types, ret)) = self.fns.funcs[e.func.0 as usize].as_ref().map(|f| {
                 let types = f.locals[..f.params as usize].to_vec();
                 (f.name.clone(), types, f.ret)

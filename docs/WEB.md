@@ -1073,7 +1073,7 @@ world tally {
   export proc now() -> i64 { time.now() }      // import wasi:clocks/wall-clock@0.2.0;
   ```
 
-  An export that closed a connection returns when the other side has taken everything, or after 10 seconds: nobody may call the component again.
+  An export that closed a connection returns when the host has sent everything or says that the connection is over, or after 10 seconds: nobody may call the component again.
   A component whose exports only compute imports nothing. Files bring in `wasi:clocks/wall-clock`, too, whose type their times have.
 - Threads are `E3900`, and so are more than 16 parameters (a string counts as two) and an `extern proc` with a string.
 - What would end a program is a trap, without a message.

@@ -1,5 +1,6 @@
 // A component whose exports write to a server that reads slowly, and close the connection.
 import "std/net.vow";
+import "std/env.vow";
 
 type Talk : Own { mk(h: io.Handle, sent: i64), none(code: i64) }
 
@@ -42,9 +43,17 @@ export proc sent(ref t: Talk) -> i64 {
     none(code) => 0 - code,
   }
 }
-export proc send(port: i64) -> Str {
+// How much it sent, and the variable with the name. The host gives that back in memory of the component while the connection is still sending.
+export proc send(port: i64, ref name: Str) -> Str {
   let t = open(port);
   let n = sent(t);
   Talk.free(t);
-  $"{n}"
+  let found = match env.var(name) {
+    value(s) => s,
+    missing => "missing",
+    error(code) => $"error {code}",
+  };
+  let said = $"{n} {found}";
+  Str.drop(found);
+  said
 }
