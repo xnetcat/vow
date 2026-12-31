@@ -25,7 +25,8 @@ use vow_core::Diag;
 #[global_allocator]
 static MEMORY: vow_cli::pool::Pools = vow_cli::pool::Pools;
 
-const TARGETS: &str = "wasm, wasi, wasi2, component, linux-x86_64, linux-arm64, macos-arm64, macos-x86_64, windows-x86_64, windows-arm64 or web";
+const TARGETS: &str =
+    "wasm, wasi, wasi2, component, linux-x86_64, linux-arm64, macos-arm64, macos-x86_64, windows-x86_64, windows-arm64 or web";
 
 /// `vow run` statuses that are not the program's own.
 const RUN_NOT_BUILT: u8 = 125;

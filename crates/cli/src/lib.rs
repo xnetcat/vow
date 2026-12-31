@@ -1240,7 +1240,7 @@ pub enum Target {
 
 impl Target {
     /// Every target with the name that `--target` takes.
-    pub const ALL: [(&str, Target); 9] = [
+    pub const ALL: [(&str, Target); 10] = [
         ("wasm", Target::Wasm),
         ("wasi", Target::Wasi),
         ("wasi2", Target::Wasi2),
