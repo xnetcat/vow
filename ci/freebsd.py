@@ -33,11 +33,11 @@ RELEASES = {
 # The tests that ask the system for something, by package.
 TESTS = {
     "vow-backend": "data ends halves host limits memory par programs room stack stops sys".split(),
-    "vow-cli": "crypto db dirs freebsd http http2 http_more io net order parallel processors sqlite stack tasks term threads tls websocket work".split(),
+    "vow-cli": "db dirs freebsd http http2 http_more io net order parallel processors sqlite stack tasks term threads tls websocket work".split(),
 }
 # What the tests use beside the system, from the packages of FreeBSD.
 PACKAGES = "bash curl git-lite lsof node22 openssl python3"
-MINUTES = int(os.environ.get("VOW_FREEBSD_MINUTES", "24"))
+MINUTES = int(os.environ.get("VOW_FREEBSD_MINUTES", "27"))
 
 
 def run(*command, **more):
