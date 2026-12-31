@@ -8,7 +8,7 @@ A program that `vow check` accepts is right as far as these parts are right. Lin
 | the search for proofs, in `crates/kernel` too (not trusted) | 2,878 lines | miss a proof; the kernel and the second checker check each proof that it finds |
 | what writes out `x with { .. }`, `match ref x` and a last arm `other => ..`, in `crates/kernel` too | 444 lines | change what a program means, such as copy the wrong field: neither checker notices. No false proof gets through, because both check what it writes |
 | `crates/recheck`, the second checker | 10,808 lines | written separately; it checks every declaration that the first one accepts |
-| `crates/arith`, the solver behind `auto` | 5,061 lines | accept a false fact, if the reader of certificates does too |
+| `crates/arith`, the solver behind `auto` | 5,064 lines | accept a false fact, if the reader of certificates does too |
 | what writes certificates, in `crates/arith` too (not trusted) | 2,436 lines | give a proof that the second checker does not follow, which refuses the program |
 | the reader of certificates, in `crates/recheck` (`READER` in `ci/trusted.py`) | 1,092 lines | nothing alone: the solver has to claim the same false fact |
 | what writes plans for `apps/vcheck`, in `crates/recheck` too (`PLANS` in `ci/trusted.py`, not trusted) | 1,300 lines | nothing in `vow check`, which does not use it |

@@ -316,13 +316,13 @@ proc watch.look_once(ref h: io.Handle, ns: i64) -> io.Value {
 // Whether there is something to read on `h`, or it is over, within `ns` nanoseconds.
 proc watch.readable(ref h: io.Handle, ns: i64) -> Bool {
   let end = if ns <= 0 { 0 } else { time.after(time.monotonic(), ns) };
-  loop (ns: i64 = if ns < 0 { 0 } else { ns }, rounds: i64 = 0) -> Bool {
+  // `rounds` only grows, so the loop ends.
+  loop (ns: i64 = std.max(0, ns), rounds: i64 = 0) -> Bool {
     match watch.look_once(h, ns) {
       ok(count) => break(0 < count),
-      error(code) => if code == io.interrupted() {
+      error(code) => if code == io.interrupted() && 0 < ns {
         // A signal came. There is one look more when the time is over.
-        let left = std.max(0, end - time.monotonic());
-        continue(if end == 0 { 0 } else { left }, rounds + 1)
+        continue(std.max(0, end - time.monotonic()), rounds + 1)
       } else {
         break(false)
       },

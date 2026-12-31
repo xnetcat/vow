@@ -170,7 +170,7 @@ type websocket.Out : Own {
   out(i: http.In, m: websocket.Masks, live: Bool, begun: Bool, later: Str),
 }
 
-// So many bytes wait at most for the end of a message in pieces.
+// So many bytes wait at most for the end of a message in pieces: whole frames, whose heads take up to 14 bytes.
 fn websocket.most_later() -> i64 { 16777216 }
 
 type websocket.Put : Own { put(o: websocket.Out, code: i64) }
@@ -220,7 +220,7 @@ proc websocket.put_between(o: websocket.Out, kind: i64, ref s: Str) -> websocket
   let out(i, m, live, begun, later) = o;
   if !live || !begun {
     websocket.put(websocket.Out.out(i, m, live, begun, later), kind, true, s)
-  } else if websocket.most_later() - Str.len(later) < Str.len(s) {
+  } else if websocket.most_later() - Str.len(later) - 14 < Str.len(s) {
     websocket.Put.put(websocket.Out.out(i, m, live, begun, later), io.too_long())
   } else {
     match websocket.mask(m) {
@@ -392,8 +392,8 @@ proc websocket.ping(c: websocket.Conn(true)) -> websocket.Sent {
   websocket.send_as(c, websocket.ping_frame(), true, "")
 }
 
-// A message that is sent in pieces, because it is long or not known yet. Nothing else is sent before
-// `websocket.done`: the connection is in here, and what a `websocket.Sender` sends waits.
+// A message that is sent in pieces, because it is long or not known yet. Nothing else is sent between the first
+// piece and `websocket.done`: the connection is in here, and what a `websocket.Sender` sends waits.
 type websocket.Piece : Own {
   piece(c: websocket.Conn(true), text: Bool, first: Bool),
   failed(code: i64),
@@ -789,8 +789,8 @@ proc websocket.close(c: websocket.Conn(true)) -> io.Done {
 // ----- Sending from other threads -----
 
 // A handle with which any thread can send on a connection, while another waits in `websocket.next`. When the connection is
-// closed every use of it is the error `io.broken_pipe()`. What it sends while the connection is in a `websocket.Piece` goes out after
-// `websocket.done`; when more than 16 MiB wait for that, it is the error `io.too_long()`.
+// closed every use of it is the error `io.broken_pipe()`. What it sends after the first piece of a `websocket.Piece` goes out after
+// `websocket.done`; when more than 16 MiB would wait for that, it is the error `io.too_long()`.
 type websocket.Sender : Own { sender(c: shared.Cell(websocket.Out)) }
 
 type websocket.Shared : Own {

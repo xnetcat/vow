@@ -599,6 +599,10 @@ fn missing(hyps: &[Fact], goal: &Fact, samples: &[Values]) -> Vec<Fact> {
                 break;
             }
             let new: Vec<Fact> = new.into_iter().filter(|f| !known(f)).collect();
+            // Without steps left nobody knows whether these are known.
+            if left == 0 {
+                break;
+            }
             if !new.is_empty() {
                 return new;
             }

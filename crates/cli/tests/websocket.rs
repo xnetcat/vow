@@ -77,5 +77,5 @@ proc leave(c: websocket.Conn(true)) {{
 fn what_waits_ends_with_the_connection() {
     let ran = run(&mut program("crates/cli/tests/websocket/held.vow").command(Target::Native), b"");
     // Two bytes in front of the ten.
-    assert_eq!((ran.text(), ran.status), ("0\n12\n0\ntrue\n", Some(0)));
+    assert_eq!((ran.text(), ran.status), ("0\n12\ntrue\n12\n0\ntrue\n", Some(0)));
 }

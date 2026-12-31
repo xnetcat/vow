@@ -406,8 +406,15 @@ fn a_hint_names_what_is_not_known() {
         let dir = TempDir::new("hints-enough");
         std::fs::write(dir.path("main.vow"), text(&format!(" && {hint}"))).expect("write");
         let out = vow(&["check", s(&dir.path("main.vow")), "--no-cache"]);
-        let place = |e: &str| e.lines().next().and_then(|l| l.split("error[").nth(1)).map(str::to_string);
-        assert!(out.status == Some(0) || place(&out.stderr) != place(&e), "`{hint}` is not enough:\n{e}\n{}", out.stderr);
+        // Right, or what is wrong now stands behind it. The condition with the hint is longer.
+        let place = |e: &str| {
+            let mut at = e.lines().next().unwrap_or_default().split("main.vow:").nth(1).unwrap_or_default().split(':');
+            let mut number = || at.next().and_then(|n| n.parse::<usize>().ok()).unwrap_or_else(|| panic!("no place:\n{e}"));
+            (number(), number())
+        };
+        let (line, column) = place(&e);
+        let enough = out.status == Some(0) || (line, column + hint.len() + 4) < place(&out.stderr);
+        assert!(enough, "`{hint}` is not enough:\n{e}\n{}", out.stderr);
     }
     assert!(4 <= said, "{said}");
 }

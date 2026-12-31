@@ -366,6 +366,13 @@ fn the_reader_sees_them() {
     let json = vow_at(&dir, "app", &["check", "--json", "main.vow"]).stdout;
     let mine = "{\"package\":\"\",\"name\":\"sum\",\"runs\":\"sum.fast\",\"lemma\":\"sum.fast_is\",\"file\":\"";
     assert!(json.contains(mine) && json.contains("own.vow\",\"line\":6}"), "{json}");
+    // In a row of lemmas the last function runs, for each of those before it.
+    let row = "fn sum.last(n: i64) -> i64 { if n <= 0 { 0 } else { sum.onto(n, 0) } }\n\
+        compile fn sum.last_is(n: i64) -> Eq(i64, sum.fast(n), sum.last(n)) { auto }\nproc main() { print_line(sum(3)); }\n";
+    put(&dir, "app/main.vow", &format!("{SUM}{FAST}{row}"));
+    let out = vow_at(&dir, "app", &["check", "main.vow"]);
+    let both = "program: 2 functions\n  sum runs as sum.last (sum.fast_is)\n  sum.fast runs as sum.last (sum.last_is)\n";
+    assert!(out.status == Some(0) && out.stdout.ends_with(both), "{}{}", out.stdout, out.stderr);
     // Without a `compile fn` there is no line, and JSON has those of the parts of the library that the program loads.
     put(&dir, "app/main.vow", "proc main() { print_line(std.Ord.le(\"a\", \"b\")); }\n");
     let out = vow_at(&dir, "app", &["check", "main.vow"]);

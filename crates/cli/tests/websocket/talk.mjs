@@ -299,7 +299,12 @@ const mixed = async () => {
   check("messages were sent in pieces beside others", pieces > count && got[1].length > 10 && got[2].length > 10, `${pieces} ${got[1].length} ${got[2].length}`);
   same("messages between the pieces of another", between, 0);
   same("answers in pieces beside other senders", got.t, texts);
-  for (const name of ["1", "2"]) same(`what thread ${name} sent beside pieces`, got[name], Array.from({ length: got[name].length }, (_, i) => `${name}:${i}`));
+  for (const name of ["1", "2"]) {
+    // As many as the thread says, also those that waited for the last answer.
+    let sent;
+    for (let i = 0; i < 4000 && !sent; i++) { sent = new RegExp(`thread ${name} sent (\\d+)\\.`).exec(s.err)?.[1]; await sleep(5); }
+    same(`what thread ${name} sent beside pieces`, got[name], Array.from({ length: Number(sent) }, (_, i) => `${name}:${i}`));
+  }
 };
 
 // Two threads send while the one that reads answers pings and messages, and then the goodbye: every frame is whole, each sender's are in order,

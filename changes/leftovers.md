@@ -21,8 +21,8 @@
 ### The standard library
 
 - A signal no longer makes a limit of time start again. `net.accept`, reads, writes and `net.connect` with a limit, on Linux, waited for ever in a program that
-  got a signal more often than its limit is long. Such an operation now ends within twice its limit, or later if another thread takes the connection that
-  it waited for, and without signals as before. `net.connect` gives `io.timed_out()` also where the system calls it "already in progress", and `watch.readable` no longer says "no" early because of a signal.
+  got a signal more often than its limit is long. Such an operation now ends within twice its limit, a write within three times, or later if another
+  thread takes the connection that it waited for, and without signals as before. `net.connect` gives `io.timed_out()` also where the system calls it "already in progress", and `watch.readable` no longer says "no" early because of a signal.
 - `ui.after` and `ui.every` with a time that is longer than 2^31 ms wait that long. In a page they were over at once.
 - `jpeg.read` passes over restart markers in front of the picture, as other programs do, and reads progressive files in about 12 % less time.
 - `std/laws/sort.vow` says that `sort.vec`, `sort.stable` and `sort.by_key` keep the length (`sort.vec_len` and so on), and of `sort.by_key` that it keeps the

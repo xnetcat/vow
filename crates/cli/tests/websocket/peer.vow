@@ -89,7 +89,10 @@ proc peer.push(s: websocket.Sender, name: i64) {
         time.sleep(1000000);
         continue(i + 1)
       },
-      error(code) => break(peer.ended("pushed until", code)),
+      error(code) => {
+        io.eprint_line($"thread {name} sent {i}.");
+        break(peer.ended("pushed until", code))
+      },
     }
   }
   websocket.drop_sender(s)

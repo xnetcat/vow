@@ -359,7 +359,7 @@ uses one.
 `instance sorted.Order(D) {}` beside its `std.Ord`. `sorted.u64(v)` sorts a `vec.Vec(u64)`. `sorted.order(T)` is the `sort.Preorder` that
 `ordered` asks for.
 
-Whole numbers are placed by their digits, and fewer than 80 go through a network of pairs. Per number that takes, in cycles (random numbers, x86-64):
+Whole numbers are placed by their digits, and fewer than 80 go through a network of pairs. Per number that takes, in cycles (random numbers, an AMD EPYC server):
 
 | numbers | `sort.vec` | `sorted.vec` | `sort_unstable` of Rust |
 |---:|---:|---:|---:|
@@ -371,7 +371,8 @@ Whole numbers are placed by their digits, and fewer than 80 go through a network
 | 10,000 | 66 | 21 | 41 |
 | 1,000,000 | 90 | 34 | 65 |
 
-It takes up to 512 KiB of memory for the time of the call. Numbers of which there are few different ones, 1,000,000 of them, in ms:
+It takes up to 512 KiB of memory for the time of the call. Numbers of which there are few different ones, 1,000,000 of them, in ms on
+the same machine:
 
 | 1,000,000 of | `sort.vec` | `sorted.vec` |
 |---|---:|---:|
@@ -2468,7 +2469,7 @@ Samples of 16 bits become the nearest of 8. Gamma, colour profiles, animation an
 picture of any size: `most` is compared with the claim, and memory is only taken once all rows are there, or for JPEG once the file is long enough for its blocks.
 A GIF file may lay a small picture on a large canvas, so `gif.open` takes four bytes for each pixel of the canvas at once: `most` is the only limit there.
 
-A picture of 2000 by 1500 pixels takes 24 ms as a baseline file and 55 ms as a progressive one of ten scans; libjpeg-turbo takes 20 and 38 ms without its vector code
+A picture of 2000 by 1500 pixels takes 24 ms as a baseline file and 55 ms as a progressive one of ten scans, on an AMD EPYC server; libjpeg-turbo takes 20 and 38 ms without its vector code
 and 9 and 29 ms with it. Two thirds of the time of a progressive file go into its Huffman codes.
 A progressive JPEG file brings each bit of a number once, which are at most 882 scans for each component, and each scan goes over the whole picture: 12 kB took
 2.5 s for 1000 by 1000 pixels. A JPEG file that is cut or damaged is an error, where other programs show half a picture: also one whose restarts are out of order, or that has data behind the last

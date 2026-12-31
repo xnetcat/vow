@@ -274,8 +274,9 @@ A connection is an `io.Handle`, so everything of `io` works on it.
   any free one, and `net.listener_address` says which. `net.accept` waits for the next connection, `net.close_listener` ends it.
 - **Limits of time.** `net.set_timeouts(h, reading, writing)` limits each single read and write; then the error is `io.timed_out()`. Set it on every
   connection with someone you do not trust. 0 is no limit. A signal that comes meanwhile does not end the operation: the limit is counted once more from
-  the first signal on, and the others do not change it, so an operation ends within twice its limit. Where several threads wait for the same listener or
-  connection, it is counted once more also when another one took what came.
+  the first signal on, and the others do not change it. So a read or `net.accept` ends within twice its limit, and a write within three times: when there is
+  room for a part of it, it waits for more with its limit again. Where several threads wait for the same listener or connection, the limit is counted once more
+  also when another one took what came.
 - **Ports** are 0 to 65535. With another number every operation is `io.invalid()`, and `net.parse_ip` gives `none`.
 - **Half closed.** `net.finish_writing(h)` tells the other side that nothing more comes, and lets it still answer.
 - **Datagrams.** `net.udp(address)`, `net.send_to`, `net.receive_from`.

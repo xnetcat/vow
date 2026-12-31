@@ -103,8 +103,9 @@ pub struct Replacement {
     pub package: Option<String>,
     /// The function that the program names.
     pub function: Name,
-    /// The one that runs.
+    /// The one that runs: of a row of lemmas the last.
     pub by: Name,
+    /// The one about `function`.
     pub lemma: Name,
     pub at: Span,
 }
@@ -117,6 +118,8 @@ pub fn replacements(env: &Env, packages: &Packages) -> Vec<Replacement> {
         Some(Replacement { package: packages.get(&f.span.file).cloned(), function, by, lemma: f.name.clone(), at: f.span })
     };
     let mut all: Vec<Replacement> = env.linked().into_iter().filter_map(one).collect();
+    let next = Replaced(all.iter().map(|r| (r.function.clone(), r.by.clone())).collect());
+    all.iter_mut().for_each(|r| r.by = next.get(&r.function).clone());
     all.sort_by(|a, b| (&a.package, &*a.function).cmp(&(&b.package, &*b.function)));
     all
 }

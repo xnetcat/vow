@@ -941,6 +941,10 @@ pub fn check_loaded(checker: Box<dyn DeclChecker>, loaded: &load::Loaded) -> Che
     let mut checked = check_parsed(checker, parsed);
     if checked.ok() {
         checked.diags = effects::check_limits(&effects::Effects::new(&checked, loaded));
+        // Of a program with errors nothing runs instead of anything.
+        if !checked.ok() {
+            checked.replaced.clear();
+        }
     }
     checked
 }

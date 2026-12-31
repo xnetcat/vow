@@ -25,6 +25,11 @@ proc talk(h: io.Handle) {
       let p = websocket.piece(websocket.start(c, true), "begun");
       print_line(code(websocket.post_text(s, "0123456789")));
       print_line(held(s));
+      // The content alone would still have room, but not its head.
+      let long = Bytes.to_str(Bytes.new(websocket.most_later() - 12, 97));
+      print_line(code(websocket.post_text(s, long)) == io.too_long());
+      Str.drop(long);
+      print_line(held(s));
       match p {
         failed(code) => print_line(code),
         piece(c, text, first) => websocket.abandon(c),

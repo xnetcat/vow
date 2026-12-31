@@ -3,7 +3,8 @@
 //! The system ends an operation with such a limit when a signal comes, and the same operation again would have all of its time again: with a
 //! signal in each second it would never be over. So who was interrupted waits here first, by one deadline, until the operation has something to
 //! do. Nothing is asked before that, so an operation that no signal ends costs nothing more. The time counts from the first
-//! signal, because nobody looked at the clock before the operation. And it counts anew when another thread takes what there was to do, such as
+//! signal, because nobody looked at the clock before the operation. A write that then finds room for a part of what it has waits for
+//! more with its own limit once more. And the time counts anew when another thread takes what there was to do, such as
 //! the connection that came to a listener: then the operation waits again, and nobody remembers the first signal.
 
 use super::rest::clock;
@@ -58,10 +59,10 @@ impl FnTable {
                     let ms = if_(lt(int(LONGEST * 1_000_000), left.clone()), int(LONGEST), ms, Ty::I64);
                     let ask = vec![store(b.clone(), asked.clone()), store(add(b.clone(), int(8)), int(0xFFFF_FFFF))];
                     let poll = fb.let_(Ty::I64, sys(SysOp::Poll, vec![b.clone(), int(2), ms]), |_, r| {
-                        let again = call(me, vec![b, asked, end]);
+                        let not_ready = if_(eq(left, int(0)), int(OVER), call(me, vec![b, asked, end]), Ty::I64);
+                        let none = if_(eq(r.clone(), int(0)), Expr::Bool(true), eq(r, int(INTERRUPTED)), Ty::Bool);
                         // After another error the operation itself says what is wrong.
-                        let not_ready = if_(eq(left, int(0)), int(OVER), again.clone(), Ty::I64);
-                        if_(eq(r.clone(), int(0)), not_ready, if_(eq(r, int(INTERRUPTED)), again, int(AGAIN), Ty::I64), Ty::I64)
+                        if_(none, not_ready, int(AGAIN), Ty::I64)
                     });
                     fb.seqs(ask, poll)
                 })
