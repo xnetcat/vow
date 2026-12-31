@@ -2651,7 +2651,7 @@ pub(crate) fn emit(
     let mut asm = Asm::default();
     asm.anywhere = crate::library::is_lent_memory(program);
     if let System::Windows(settings) = system {
-        x86win::start(&mut asm, &uses, settings, program.initial_memory());
+        x86win::start(&mut asm, &uses, settings, program.initial_memory(), library.is_some());
     }
     if program.calls_c() || mac.is_some() {
         x86c::start(&mut asm, program, (false, mac.is_some()), library);
@@ -2683,7 +2683,6 @@ pub(crate) fn emit(
     let around = Around { uses: &uses, io: &rt.io, place: x86rt::Place::Fixed, fault: rt.fault, handler: true, records: &records };
     let (on_fault, end_of_handler) = (asm.label(), asm.label());
     let mut data = Vec::new();
-    let moves = asm.foreign.is_none() && mac.is_none() && !windows;
     let segment = x86rt::segment(&uses, uses.memory || uses.crypt() || uses.secret != 0 || threads.is_some());
     let origin = if windows {
         x86win::ORIGIN
@@ -2710,7 +2709,7 @@ pub(crate) fn emit(
         } else {
             emit_memory_setup(&mut asm, abort_134, program.initial_memory());
         }
-        data = x86::emit_data(&mut asm, program, moves, |asm, at| address(asm, RDI, i64::from(HEAP) + at));
+        data = x86::emit_data(&mut asm, program, |asm, at| address(asm, RDI, i64::from(HEAP) + at));
     }
     x86rt::emit_draw_secret(&mut asm, &uses);
     if uses.crypt() {
@@ -2758,7 +2757,7 @@ pub(crate) fn emit(
         x86rt::emit_exit(&mut asm);
         asm.bind(rt.fault);
         x86rt::emit_call_flush(&mut asm, &uses, &rt.io, threads);
-        asm.bytes(&[0x0F, 0x0B]); // ud2
+        x86rt::emit_stop(&mut asm);
     }
     if uses.stops {
         asm.bind(rt.overflow);
@@ -2882,7 +2881,7 @@ pub(crate) fn emit(
         x86win::routines(&mut asm, &uses, &rt.io, threads.map(|t| (t, &around)));
     }
     // Functions no longer called have no code; nothing refers to them either.
-    x86::emit_data_bytes(&mut asm, program, &data, moves.then_some(origin));
+    x86::emit_data_bytes(&mut asm, program, &data, origin);
     if options.validate {
         let ends = [rt.fault, rt.io.quit, abort_134];
         let gs = asm.gs();
@@ -2930,7 +2929,7 @@ pub(crate) fn emit(
     let need = nested.need(&frames, program, routines(&asm, library.is_some()));
     emit_thread_stack(&mut asm, &need, threads);
     if windows {
-        return Ok((x86win::finish(asm, &need)?, need));
+        return Ok((x86win::finish(asm, &need, library)?, need));
     }
     if let Some(library) = library {
         return Ok((x86c::finish_library(asm, library)?, need));

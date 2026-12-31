@@ -420,7 +420,7 @@ impl Env {
         env.globals.insert(PROC.into(), Global { ty, kind: Kind::Opaque, decl: None, checked: true });
         let ctor = |name: &str| CtorDecl { name: name.into(), fields: Vec::new(), span: Span::NONE };
         for (name, ctors) in [(BOOL, vec![ctor("true"), ctor("false")]), (UNIT, vec![ctor("unit")])] {
-            let d = DataDecl { name: name.into(), params: Vec::new(), sort: Sort::Type(0), ctors, ends: None, span: Span::NONE };
+            let d = DataDecl { name: name.into(), params: Vec::new(), sort: Sort::Type(0), ctors, ends: Vec::new(), span: Span::NONE };
             // Cannot fail: the declarations are closed and well formed.
             let _ = env.check_decl(&Decl::Data(d));
         }
@@ -767,8 +767,8 @@ impl Env {
         }
     }
 
-    /// `check` with the budget of a declaration of its own, for a member of a group: being in one
-    /// rejects no proc for its size. As in `check_decl`, running out is a rejection.
+    /// `check` with the budget of a declaration of its own, for a member of a group (being in one
+    /// rejects no proc for its size) and for the lemma of a function. As in `check_decl`, running out is a rejection.
     fn on_own_budget<T>(&mut self, span: Span, check: impl FnOnce(&Env) -> Result<T, Vec<Diag>>) -> Result<T, Vec<Diag>> {
         let whole = std::mem::replace(&mut self.budget, Budget::watching(STEP_LIMIT, self.watch.clone(), self.finds.clone()));
         let r = check(self);
@@ -1055,7 +1055,8 @@ impl Env {
         let rc = Rc::new(Decl::Fn(elab.clone()));
         self.within_budget(f.span)?;
         if let Some(lemma) = lemma {
-            let ty = self.lemma_type(&elab)?;
+            // The lemma says the whole body once more, and that is a check of its own.
+            let ty = self.on_own_budget(f.span, |env| env.lemma_type(&elab))?;
             let g = Global { ty, kind: Kind::Opaque, decl: Some(rc.clone()), checked: true };
             self.globals.insert(lemma.clone(), g);
             self.derived.insert(lemma);
@@ -1336,8 +1337,8 @@ impl Env {
         let positive = structural::Fields { data: &d.name, nparams: np, former: &former };
         let mut ck = Checker::with_budget(&self.globals, false, self.budget.clone());
         let mut ctors = Vec::new();
-        let mut ends = None;
-        for c in &d.ctors {
+        let mut ends = Vec::new();
+        for (at, c) in d.ctors.iter().enumerate() {
             let mut cctx = ctx.clone();
             let mut fields = Vec::new();
             for (i, f) in c.fields.iter().enumerate() {
@@ -1380,11 +1381,14 @@ impl Env {
                 }
                 let v = ck.eval(&cctx, &e);
                 cctx.push_var(f.name.clone(), mult, v);
+                if mult != Mult::Ghost && ck.diags.is_empty() && !refine::is_refinement(d) {
+                    ends.extend(ck.ends_of_field(&mut cctx, &e).map(|of| narrow::between(at, i, of)));
+                }
                 fields.push(Param { mult, ty: e, ..f.clone() });
             }
             let c = CtorDecl { fields, ..c.clone() };
             if ck.diags.is_empty() && c.fields.len() == d.ctors[0].fields.len() && refine::is_refinement(d) {
-                ends = ck.ends_of(&mut cctx, &c);
+                ends.extend(ck.ends_of(&mut cctx, &c).map(|of| narrow::between(at, 0, of)));
             }
             ctors.push(c);
         }

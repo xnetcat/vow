@@ -14,7 +14,7 @@ use vow_ir::foreign::{self as abi, CNumber, CValue, Pass};
 use vow_ir::{CtorDef, Expr, FuncId, Import, ImportId, LocalId, MatchArm, PrimOp, SysOp, Ty, TypeDef, TypeId};
 
 use crate::codes::*;
-use crate::rt::{add, call, eq, if_, int, load, lt, prim, store8, Fb, FnTable, STR_BYTES};
+use crate::rt::{add, call, eq, if_, int, load, load8, lt, prim, store8, Fb, FnTable, STR_BYTES};
 use crate::types::Declared;
 use crate::{err, internal, ir, ArgPos, Cx, LResult, Lowerer, Rt};
 
@@ -27,7 +27,9 @@ pub(crate) const LIBC: &str = "c";
 /// How C sees the scalar `t`.
 pub(crate) fn number(t: &CType) -> CNumber {
     match t {
-        CType::Int { bytes, signed } => CNumber { bytes: *bytes, signed: *signed, float: false, truth: false },
+        CType::Int { bytes, signed } | CType::Long { bytes, signed } => {
+            CNumber { bytes: *bytes, signed: *signed, float: false, truth: false }
+        }
         CType::Bool => CNumber::TRUTH,
         CType::Float => CNumber::FLOAT,
         CType::Double => CNumber::DOUBLE,
@@ -117,7 +119,11 @@ impl Lowerer<'_> {
             if ty != scalar(t) {
                 return Err(internal(span, "a number of C has another representation"));
             }
-            out.push(v);
+            out.push(match t {
+                // The checkers know nothing of it: to them a `long` is any `i64`.
+                CType::Long { .. } => self.fits(cx, t, v, "a number does not fit into a `long` of C, which has 32 bits on Windows\n"),
+                _ => v,
+            });
             return Ok(());
         };
         let fields = self.struct_fields(s.fields.len(), ty, span)?;
@@ -128,6 +134,16 @@ impl Lowerer<'_> {
             self.take_apart(cx, t, ty, Expr::Local(binders[k]), opened, out, span)?;
         }
         Ok(())
+    }
+
+    /// `n`, or the end of the program with `message` if the number of C with the type `t` cannot be `n`.
+    fn fits(&mut self, cx: &mut Cx, t: &CType, n: Expr, message: &str) -> Expr {
+        let Some((lo, hi)) = t.range() else { return n };
+        let wrong = self.fns.c_failure(message, Ty::I64);
+        cx.bind(n, |_, n| {
+            let below = if_(lt(int(hi), n.clone()), call(wrong, Vec::new()), n.clone(), Ty::I64);
+            if_(lt(n, int(lo)), call(wrong, Vec::new()), below, Ty::I64)
+        })
     }
 
     /// If `ty` is a number with a condition: which field the number is, and its type.
@@ -246,6 +262,7 @@ impl Lowerer<'_> {
         want: Rt,
         span: Span,
     ) -> LResult<Expr> {
+        let f = &f.with_long(self.c_long);
         let mut open = Vec::new();
         // The parameters, as for a function of the program that has them: this knows their types.
         let like = FnDecl {
@@ -621,17 +638,10 @@ impl Lowerer<'_> {
         let result = match &c.ret {
             None if ty == Ty::Unit => made,
             Some(CType::Data) if ty == Ty::I64 => made,
-            Some(t) if ty == scalar(t) => match t.range() {
-                // What does not fit would be another number for C.
-                Some((lo, hi)) => {
-                    let wrong = self.fns.c_failure("a proc that C called gave a number that does not fit the type in C\n", Ty::I64);
-                    cx.bind(made, |_, n| {
-                        let below = if_(lt(int(hi), n.clone()), call(wrong, Vec::new()), n.clone(), Ty::I64);
-                        if_(lt(n, int(lo)), call(wrong, Vec::new()), below, Ty::I64)
-                    })
-                }
-                None => made,
-            },
+            // What does not fit would be another number for C.
+            Some(t) if ty == scalar(t) => {
+                self.fits(&mut cx, t, made, "a proc that C called gave a number that does not fit the type in C\n")
+            }
             _ => return Err(internal(span, "the result of a proc for C has another representation")),
         };
         let drop = self.fns.str_drop();
@@ -704,7 +714,10 @@ impl FnTable {
                 });
                 let room = lt(len.clone(), load(add(s.clone(), int(8))));
                 fb.let_(Ty::I64, if_(room, s.clone(), new, Ty::I64), |fb, ready| {
-                    let zero = store8(add(data(&ready), len.clone()), int(0));
+                    // Not where there is one: a text that the program was compiled with has one, and may lie in memory
+                    // that nobody can write to.
+                    let end = add(data(&ready), len.clone());
+                    let zero = if_(eq(load8(end.clone()), int(0)), Expr::Unit, store8(end, int(0)), Ty::Unit);
                     let found = Expr::CallImport { import: strlen, args: vec![data(&ready)] };
                     let whole = if_(eq(found, len.clone()), ready, call(wrong, Vec::new()), Ty::I64);
                     fb.seq(zero, whole)

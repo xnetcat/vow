@@ -228,6 +228,7 @@ const TESTED: &[&str] = &[
     "vt.vow",
     "watch.vow",
     "websocket.vow",
+    "winpath.vow",
     "xml.vow",
     "xz.vow",
     "yaml.vow",
@@ -398,6 +399,7 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("csv.vow", include_str!("../../../std/csv.vow")),
     ("log.vow", include_str!("../../../std/log.vow")),
     ("path.vow", include_str!("../../../std/path.vow")),
+    ("winpath.vow", include_str!("../../../std/winpath.vow")),
     ("uuid.vow", include_str!("../../../std/uuid.vow")),
     ("semver.vow", include_str!("../../../std/semver.vow")),
     ("gzip.vow", include_str!("../../../std/gzip.vow")),
@@ -762,7 +764,12 @@ impl vow_lower::Places for Checked {
 impl Checked {
     /// The program, for [`vow_lower`].
     pub fn given(&self) -> vow_lower::Given<'_> {
-        vow_lower::Given { env: self.checker.env(), own: Some(&self.own_files), packages: None, at: Some(self) }
+        vow_lower::Given { env: self.checker.env(), own: Some(&self.own_files), packages: None, at: Some(self), c_long: 8 }
+    }
+
+    /// The same for code for `target`.
+    pub fn given_for(&self, target: Target) -> vow_lower::Given<'_> {
+        vow_lower::Given { c_long: if target == Target::WindowsX86_64 { 4 } else { 8 }, ..self.given() }
     }
 
     pub fn ok(&self) -> bool {
@@ -916,7 +923,7 @@ fn parse_for(loaded: &load::Loaded, tests: bool, cache: Option<vow_cache::Cache>
 /// The rules about the whole of a program whose declarations are right, for each way of checking one. `own`: the files of the user.
 /// `packages`: [`load::Loaded::packages`]. `window`: it was loaded with its window ([`load::load_window`]); a program may have a proc with the name of that start itself.
 pub(crate) fn check_whole(env: &vow_kernel::Env, own: &HashSet<u32>, packages: &vow_lower::Packages, window: bool) -> Vec<Diag> {
-    let given = vow_lower::Given { env, own: Some(own), packages: Some(packages), at: None };
+    let given = vow_lower::Given { env, own: Some(own), packages: Some(packages), at: None, c_long: 8 };
     vow_lower::check_whole(given, window.then_some(load::WINDOW_START))
 }
 
@@ -1297,7 +1304,7 @@ pub fn build(checked: &Checked, target: Target, options: &vow_backend::Options) 
         let program = vow_lower::lower_wasi(checked.given())?;
         return emit_module(checked, &program, target, options);
     }
-    let (program, nesting) = vow_lower::lower_counted(checked.given())?;
+    let (program, nesting) = vow_lower::lower_counted(checked.given_for(target))?;
     native_code(checked, program, &nesting, target, options)
 }
 
@@ -1352,7 +1359,7 @@ pub fn build_tests(
     if !checked.ok() {
         return Err(checked.diags.clone());
     }
-    let (program, nesting) = vow_lower::lower_tests_counted(checked.given(), names, i64::from(pass), i64::from(fail))?;
+    let (program, nesting) = vow_lower::lower_tests_counted(checked.given_for(target), names, i64::from(pass), i64::from(fail))?;
     native_code(checked, program, &nesting, target, options)
 }
 
@@ -1409,9 +1416,6 @@ fn native_by<T>(
 ) -> Result<T, Vec<Diag>> {
     if let Some(import) = program.imports.iter().find(|i| i.c.is_none()) {
         return Err(vec![extern_without_host(checked, target, &import.module, &import.name)]);
-    }
-    if let Some(import) = program.imports.iter().find(|i| i.c.is_some() && target == Target::WindowsX86_64) {
-        return Err(vec![foreign::not_on_windows(checked, &import.module, &import.name)]);
     }
     foreign::find_libraries(checked, &mut program, target)?;
     let options = vow_backend::Options { nested: nesting.nested.clone(), ..options.clone() };
@@ -1478,7 +1482,7 @@ pub fn build_with_symbols(
     if !checked.ok() {
         return Err(checked.diags.clone());
     }
-    let (program, nesting) = vow_lower::lower_counted(checked.given())?;
+    let (program, nesting) = vow_lower::lower_counted(checked.given_for(target))?;
     let mut lines: HashMap<&str, Place> = HashMap::new();
     for (name, span) in checked.user_decls.iter().flat_map(Decl::named) {
         if let Some(source) = checked.sources.get(span.file as usize) {

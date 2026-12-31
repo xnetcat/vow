@@ -5,12 +5,18 @@
 
 dll kernel32 {
   u64 AddVectoredExceptionHandler(first, handler);
+  u32 RemoveVectoredExceptionHandler(handler);
   u32 SetThreadStackGuarantee(size);
+  u32 GetCurrentThreadStackLimits(low, high);
+  u64 VirtualQuery(at, about, size);
   u64 VirtualAlloc(at, size, kind, protection);
+  u32 VirtualFree(at, size, kind);
+  u32 VirtualProtect(at, size, protection, before);
   u32 DiscardVirtualMemory(at, size);
   u64 GetModuleHandleW(name);
   u64 GetCurrentProcess();
   u64 GetCurrentThread();
+  u32 GetCurrentThreadId();
   u32 TerminateProcess(process, status);
   u32 ExitProcess(status);
   u32 GetLastError();
@@ -63,6 +69,7 @@ dll kernel32 {
   u32 Sleep(milliseconds);
   u64 LoadLibraryExW(name, zero, flags);
   u64 GetProcAddress(library, name);
+  u32 GetModuleFileNameW(module, to, room);
   u64 GetCommandLineW();
   u64 GetEnvironmentStringsW();
   u32 GetEnvironmentVariableW(name, to, room);
@@ -197,8 +204,10 @@ const EINPROGRESS = 115;
 const FRONT = 0x20000;            // in front of the memory: what `x86rt.rs` holds back, and the state page
 const RESERVE = 0x2000;
 const COMMIT = 0x1000;
+const RELEASE = 0x8000;
 const READ_WRITE = 4;
 const NO_ACCESS = 1;
+const READ_ONLY = 2;
 const SLOT = 0x1000 - 3072;       // `SLOT` of `x86win.rs`, from the memory downwards
 
 state heap[8];
@@ -208,7 +217,12 @@ state room[8];
 // The result is where it starts.
 fn start(most, least) {
   AddVectoredExceptionHandler(1, &fault);
-  keep_stack();
+  keep_stack(0x10000);
+  return memory(most, least);
+}
+
+// Room for a memory of `most` bytes, or less, of which `least` can be used at once.
+fn memory(most, least) {
   let base = VirtualAlloc(0, FRONT + most, RESERVE, NO_ACCESS);
   while base == 0 {
     most = most >> 1 & -0x10000;
@@ -223,18 +237,44 @@ fn start(most, least) {
 
 fn no_memory() {
   complain("out of memory\n");
-  ExitProcess(134);
+  quit(134);
 }
 
-// After the stack ran out there are so many bytes left to say so.
-fn keep_stack() {
+// So many bytes of the stack are left when it is full. Windows writes the registers there before it calls anybody: 3 KiB, and 12 KiB on a processor with
+// AMX, which is more than a thread keeps of its own. Without room for them the process ends with 0xC0000005 and no handler runs. Windows refuses what
+// does not lie below the part that is in use, so this asks for less then. A thread keeps the most that anybody asked for.
+fn keep_stack(bytes) {
   let size[8];
-  u32[size] = 0x10000;
-  SetThreadStackGuarantee(size);
+  while bytes >= 0x4000 {
+    u32[size] = bytes;
+    if SetThreadStackGuarantee(size) { return 1; }
+    bytes = bytes - 0x1000;
+  }
+  return 0;
+}
+
+// The same for a thread of C that calls the library. Whether the guard of its stack is used up: C caught a full stack and went on. The next one would end with
+// 0xC0000005, so the caller of this makes a new guard.
+fn keep_stack_of_c() {
+  let kept[8];
+  u32[kept] = 0;
+  SetThreadStackGuarantee(kept);
+  let low[8];
+  let high[8];
+  GetCurrentThreadStackLimits(low, high);
+  let used_up = u64[low] + 0x1000;
+  if u32[kept] >= 0x8000 && stack_end() != used_up { return 0; }
+  // A program that switches between stacks of its own may have them from `malloc`. A guard would stay in that memory when it is free again.
+  let about[48];
+  if VirtualQuery(kept, about, 48) == 0 || u64[about + 8] != u64[low] { return 0; }
+  keep_stack(0x8000);
+  return stack_end() == used_up;
 }
 
 fn quit(status) {
   if TERMINAL { leave_terminal(); }
+  // `ExitProcess` ends the other threads and then calls every DLL of the process, whose code may wait for one of them, or for this library.
+  if LIBRARY { TerminateProcess(GetCurrentProcess(), status & 255); }
   ExitProcess(status & 255);
 }
 
@@ -266,6 +306,247 @@ fn fault(info) {
   TerminateProcess(GetCurrentProcess(), code);
 }
 
+// An exception of C, or a `longjmp` in it, has got to a function of the program that called C, whose frames nothing would take apart.
+fn uncaught(record, frame, context, dispatch) {
+  let code = u32[record];
+  // Of a full stack there is not enough left for more.
+  if code != STACK_OVERFLOW {
+    flush_held();
+    if TERMINAL { leave_terminal(); }
+  }
+  // What the processor or the system says is the status, as for a fault of the program.
+  if code >> 28 != 0xC { complain("an exception or a longjmp of C reached a call of the program\n"); code = 133; }
+  TerminateProcess(GetCurrentProcess(), code);
+}
+
+// ---------------------------------------------------------------------------------------
+// A library for C
+
+state gate[8];                    // one thread at a time is in the library
+state inside[8];                  // which one, or 0
+state depth[8];                   // how many of its calls have not returned
+state ready[8];                   // whether the memory and what else the library needs is there
+
+// Before each function that C calls. No other thread writes the number of this one there. The result: whether the stack needs a new guard.
+fn enter_library() {
+  let thread = GetCurrentThreadId();
+  let again = 0;
+  if u32[inside] != thread {
+    AcquireSRWLockExclusive(gate);
+    u32[inside] = thread;
+    again = keep_stack_of_c();
+    if u32[ready] == 0 {
+      set_up();
+      u32[ready] = 1;
+    }
+  }
+  u64[depth] = u64[depth] + 1;
+  return again;
+}
+
+// Behind each of them.
+fn leave_library() {
+  u64[depth] = u64[depth] - 1;
+  if u64[depth] == 0 {
+    u32[inside] = 0;
+    ReleaseSRWLockExclusive(gate);
+  }
+}
+
+// A full stack ends the process while its thread is in the library. Whoever called could catch it, and would go on with a library that is locked
+// for ever. `uncaught` does not see all of them: Windows looks for it by the unwind data, which the routines of `x86rt.rs` do not have.
+state watcher[8];
+
+fn watch_stack() {
+  u64[watcher] = AddVectoredExceptionHandler(1, &full_stack);
+  // Windows had no memory for it.
+  if u64[watcher] == 0 { no_memory(); }
+}
+
+fn unwatch_stack() {
+  if u64[watcher] { RemoveVectoredExceptionHandler(u64[watcher]); }
+  u64[watcher] = 0;
+}
+
+fn full_stack(info) {
+  if u32[u64[info]] == STACK_OVERFLOW && u32[inside] == GetCurrentThreadId() { TerminateProcess(GetCurrentProcess(), STACK_OVERFLOW); }
+  return 0;
+}
+
+const UNLOADED = 0;
+
+// What Windows calls when it loads and unloads the library, and when a thread starts or ends. `ending`: the whole process ends.
+fn loaded(library, why, ending) {
+  // A process can load the library again and again: its memory does not stay behind.
+  if why & 0xFFFFFFFF == UNLOADED && ending == 0 {
+    unwatch_stack();
+    if u64[heap] { VirtualFree(u64[heap] - FRONT, 0, RELEASE); }
+  }
+  return 1;
+}
+
+// ---------------------------------------------------------------------------------------
+// Functions of C
+
+const UNITS = 8192;               // what a path may have in UTF-16, and twice that in bytes
+const IS_DIRECTORY = 0x10;
+const BESIDE_ITSELF = 0x100;      // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR: also where the library itself is, for what it needs
+const USUAL = 0x1000;             // LOAD_LIBRARY_SEARCH_DEFAULT_DIRS: beside the program, and in the directory of the system
+
+// Fills the table at `to`. In `list` is the name of each library, and behind it its functions: the place in the table plus 1 in 16 bits, and the name.
+// A number 0 is behind the last function, and an empty name behind the last library.
+fn bind(list, to) {
+  while u8[list] {
+    let name = list;
+    let library = open_library(name);
+    list = list + length(list) + 1;
+    while u16[list] {
+      let at = GetProcAddress(library, list + 2);
+      if at == 0 {
+        complain("the library ");
+        complain(name);
+        complain(" has no function ");
+        complain(list + 2);
+        no_library();
+      }
+      u64[to + 8 * (u16[list] - 1)] = at;
+      list = list + 2;
+      list = list + length(list) + 1;
+    }
+    list = list + 2;
+  }
+}
+
+fn no_library() {
+  complain("\n");
+  ExitProcess(127);
+}
+
+// A name with a directory is that file, from the directory of the program on if it does not say the disk. Any other one is looked for beside the
+// program, in the directory of the system and in those of `PATH`. The directory that the program is in at the moment is nowhere among them:
+// a file in a directory that somebody else can write to is no library of this program.
+fn open_library(name) {
+  let units[8200];
+  if !units_of(name, length(name) + 1, units, 4096) {
+    complain("the name of the library ");
+    complain(name);
+    complain(" is not UTF-8");
+    no_library();
+  }
+  let k = 0;
+  let path = 0;
+  while u16[units + 2 * k] {
+    if slash(u16[units + 2 * k]) { path = 1; }
+    k = k + 1;
+  }
+  let library = 0;
+  let to = allocate(65536);
+  if to == 0 { no_memory(); }
+  if path {
+    if is_whole(units) { library = open_file(units, to); } else {
+      let at = own_directory(to, UNITS);
+      let count = wide_length(units);
+      SetLastError(126);
+      // `C:a` and `\a` are where the system has a place of its own for them.
+      if at && at + count < UNITS && !slash(u16[units]) && u16[units + 2] != ':' {
+        let joined[16400];
+        copy(joined, to, 2 * at);
+        copy(joined + 2 * at, units, 2 * count + 2);
+        library = open_file(joined, to);
+      }
+    }
+  } else {
+    library = LoadLibraryExW(units, 0, USUAL);
+    if library == 0 && GetLastError() == 126 {
+      let room = GetEnvironmentVariableW(L"PATH", 0, 0);
+      let size = 0;
+      if room {
+        let paths = allocate(2 * room);
+        if paths == 0 { no_memory(); }
+        u16[paths] = 0;
+        GetEnvironmentVariableW(L"PATH", paths, room);
+        size = in_path(paths, units, to);
+        free(paths);
+      }
+      // A failure of these says nothing about the library.
+      if size { library = LoadLibraryExW(to, 0, USUAL | BESIDE_ITSELF); } else { SetLastError(126); }
+    }
+  }
+  if library == 0 {
+    let code = GetLastError();
+    complain("the library ");
+    complain(name);
+    if code == 126 { complain(" is not there, or one that it needs"); }
+    else if code == 193 { complain(" is not for this processor"); }
+    else {
+      complain(" cannot be loaded: error ");
+      complain_number(code);
+    }
+    no_library();
+  }
+  free(to);
+  return library;
+}
+
+// Whether a path says the disk or the machine, and all from its root on.
+fn is_whole(units) {
+  return slash(u16[units]) && slash(u16[units + 2]) || letter(u16[units]) && u16[units + 2] == ':' && slash(u16[units + 4]);
+}
+
+// Windows wants `\` between the names here.
+fn open_file(units, to) {
+  let size = GetFullPathNameW(units, 32768, to, 0);
+  if size == 0 || size >= 32768 { return 0; }
+  return LoadLibraryExW(to, 0, USUAL | BESIDE_ITSELF);
+}
+
+// The directory of the program with a `\` behind it, in `room` units at `to`: how many it has, or 0.
+fn own_directory(to, room) {
+  let size = GetModuleFileNameW(0, to, room);
+  if size >= room { return 0; }
+  while size && !slash(u16[to + 2 * size - 2]) { size = size - 1; }
+  return size;
+}
+
+// The first file `name` in the directories of `paths`, as text at `to`: 1, or 0 if there is none. What is empty or not whole there would be in the
+// directory that the program is in, and is left out.
+fn in_path(paths, name, to) {
+  let count = wide_length(name);
+  let ending = 1;
+  let k = 0;
+  while k < count {
+    if u16[name + 2 * k] == '.' { ending = 0; }
+    k = k + 1;
+  }
+  while u16[paths] {
+    let size = 0;
+    while u16[paths + 2 * size] && u16[paths + 2 * size] != ';' { size = size + 1; }
+    if is_whole(paths) && size + count < 32000 {
+      copy(to, paths, 2 * size);
+      u16[to + 2 * size] = '\';
+      copy(to + 2 * size + 2, name, 2 * count + 2);
+      if ending { copy(to + 2 * (size + 1 + count), L".dll", 10); }
+      // Not a directory with this name.
+      if GetFileAttributesW(to) & IS_DIRECTORY == 0 { return 1; }
+    }
+    paths = paths + 2 * size;
+    if u16[paths] { paths = paths + 2; }
+  }
+  return 0;
+}
+
+fn complain_number(n) {
+  let digits[24];
+  let at = digits + 23;
+  u8[at] = 0;
+  while at == digits + 23 || n {
+    at = at - 1;
+    u8[at] = '0' + n % 10;
+    n = n / 10;
+  }
+  complain(at);
+}
+
 // ---------------------------------------------------------------------------------------
 // Memory
 
@@ -278,6 +559,12 @@ fn map(at, size) {
 fn commit(at, size) {
   if VirtualAlloc(at, size, COMMIT, READ_WRITE) { return 0; }
   return -ENOMEM;
+}
+
+// If Windows refuses, what is there can be written to, and all goes on.
+fn protect(at, size) {
+  let before[8];
+  return VirtualProtect(at, size, READ_ONLY, before);
 }
 
 fn sys_discard(at, size, advice) {
@@ -811,10 +1098,8 @@ fn sys_nonblock(number, request, on) {
 // ---------------------------------------------------------------------------------------
 // Paths
 
-const UNITS = 8192;               // what a path may have in UTF-16, and twice that in bytes
 const NO_FILE = 0xFFFFFFFF;
 const IS_READ_ONLY = 1;
-const IS_DIRECTORY = 0x10;
 const IS_LINK = 0x400;
 const SYMBOLIC = 0xA000000C;
 const STANDS_FOR_ANOTHER = 0x20000000; // in a tag
@@ -2449,7 +2734,7 @@ fn found(library, name) {
 
 // The page with the state of the runtime, right below the memory, says where a thread has the address of its block.
 fn own_block(block) {
-  keep_stack();
+  keep_stack(0x10000);
   let gs = u64[u64[heap] - SLOT];
   TlsSetValue((gs - 0x1480) / 8, block);
   return u64[heap];

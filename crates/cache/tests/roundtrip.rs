@@ -8,8 +8,8 @@ use std::rc::Rc;
 
 use vow_cache::{testing, CachedEnv};
 use vow_core::{
-    Arm, AxiomDecl, CtorDecl, DataDecl, Decl, Ends, ExternDecl, FnDecl, FnKind, Link, LoopVar, Motive, Mult, Name, Param, RecDecl, Rounds,
-    Run, Sort, Span, Term, TermRef, TypeConstDecl,
+    Arm, AxiomDecl, Between, CtorDecl, DataDecl, Decl, Ends, ExternDecl, FnDecl, FnKind, Link, LoopVar, Motive, Mult, Name, Param, RecDecl,
+    Rounds, Run, Sort, Span, Term, TermRef, TypeConstDecl,
 };
 
 fn mk(t: Term) -> TermRef {
@@ -187,12 +187,19 @@ fn every_decl_and_term_shape_by_hand() {
                 CtorDecl { name: "c".into(), fields: ps.clone(), span: sp(300) },
                 CtorDecl { name: "e".into(), fields: vec![], span: Span::NONE },
             ],
-            ends: Some((-1, i64::MAX)),
+            ends: vec![Between { ctor: 0, field: 1, from: -1, to: i64::MAX }, Between { ctor: 1, field: 0, from: 0, to: 255 }],
             span: BASE,
         }),
-        Decl::Data(DataDecl { name: "Empty".into(), params: vec![], sort: Sort::Type(0), ctors: vec![], ends: None, span: BASE }),
-        Decl::Data(DataDecl { name: "Lin".into(), params: vec![], sort: Sort::Own, ctors: vec![], ends: None, span: BASE }),
-        Decl::Data(DataDecl { name: "Top".into(), params: vec![], sort: Sort::Type(u32::MAX), ctors: vec![], ends: None, span: BASE }),
+        Decl::Data(DataDecl { name: "Empty".into(), params: vec![], sort: Sort::Type(0), ctors: vec![], ends: Vec::new(), span: BASE }),
+        Decl::Data(DataDecl { name: "Lin".into(), params: vec![], sort: Sort::Own, ctors: vec![], ends: Vec::new(), span: BASE }),
+        Decl::Data(DataDecl {
+            name: "Top".into(),
+            params: vec![],
+            sort: Sort::Type(u32::MAX),
+            ctors: vec![],
+            ends: Vec::new(),
+            span: BASE,
+        }),
         f(FnKind::Total, "f", false, None),
         lending("l", vec![3]),
         f(FnKind::Total, "g", true, Some(t.clone())),
@@ -419,7 +426,7 @@ impl Rng {
             0 => {
                 let n = self.below(3);
                 let ctors = (0..n).map(|_| CtorDecl { name: self.name(), fields: self.params(), span: self.span() }).collect();
-                Decl::Data(DataDecl { name, params: self.params(), sort: self.sort(), ctors, ends: None, span: BASE })
+                Decl::Data(DataDecl { name, params: self.params(), sort: self.sort(), ctors, ends: Vec::new(), span: BASE })
             }
             1 => Decl::Fn(self.function(name)),
             2 => {

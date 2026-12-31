@@ -209,23 +209,36 @@ fn a_program_says_what_the_system_should_know() {
     }
 }
 
+/// Every machine builds a program for Windows that calls C. The file of a library is its name with `.dll`, or the one in the manifest.
 #[test]
-fn a_program_that_calls_c_is_refused() {
-    let dir = outside::Dir::new("refused");
+fn a_program_that_calls_c_names_its_libraries() {
+    let dir = outside::Dir::new("calls-c");
     let main = dir.path("main.vow");
-    std::fs::write(dir.path("vow.pkg"), "package t\nversion 0.1.0\nffi\n").expect("write");
-    let text = "extern \"C\" proc t.abs(x: c.int) -> c.int = \"msvcrt\" \"abs\";\nproc main() -> i64 { t.abs(7) }\n";
+    std::fs::write(dir.path("vow.pkg"), "package t\nversion 0.1.0\nffi\nlink other windows \"some/where.dll\"\n").expect("write");
+    let text =
+        "extern \"C\" proc t.abs(x: c.int) -> c.int = \"msvcrt\" \"abs\";\nextern \"C\" proc t.f(x: c.long) -> c.long = \"other\" \"f\";\n\
+                proc main() -> i64 { t.abs(7) + t.f(1) }\n";
     std::fs::write(&main, text).expect("write");
-    let vow = |target: &str| {
+    for more in [&[][..], &["--no-opt"]] {
         let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_vow"));
-        c.arg("build").arg(&main).args(["--target", target, "--no-cache", "-o"]).arg(dir.path("out"));
-        c.output().expect("run")
-    };
-    let out = vow("windows-x86_64");
-    let said = String::from_utf8_lossy(&out.stderr);
-    assert_eq!((out.status.code(), said.matches("error[").count()), (Some(1), 1), "{said}");
-    assert!(said.contains("error[E4070]: `t.abs` is a function of C, and a program for Windows cannot call C yet"), "{said}");
-    assert!(!dir.path("out").exists());
+        c.arg("build").arg(&main).args(["--target", "windows-x86_64", "--no-cache", "-o"]).arg(dir.path("out")).args(more);
+        let out = c.output().expect("run");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let bytes = std::fs::read(dir.path("out")).expect("read");
+        for name in ["msvcrt.dll\0", "some/where.dll\0", "abs\0"] {
+            assert!(bytes.windows(name.len()).any(|w| w == name.as_bytes()), "{name} {more:?}");
+        }
+    }
+}
+
+/// A program can ask whether `term.suspend` stops it. On Windows it does not.
+#[test]
+fn a_program_knows_whether_it_can_be_suspended() {
+    let p = outside::source("suspends", "import \"std/term.vow\";\nproc main() { print_line(term.can_suspend()); }\n");
+    for target in [Target::Native, Target::Plain] {
+        let dir = outside::Dir::new("suspends");
+        assert_eq!(p.run(target, &[""; 0], b"", &dir.0).text(), format!("{}\n", !cfg!(windows)));
+    }
 }
 
 /// `fs.resize` through handles of every kind. The position stays, and what is new is zeros.
@@ -1274,7 +1287,7 @@ proc main() -> i64 {
         for (typed, shown) in [
             ("a", "key(\"a\", \"a\")"),
             ("\x03", "key(\"Ctrl+c\", \"\")"),
-            // Nothing stops the program: the screen is closed and opened again. An older Windows may not show what was there last.
+            // Nothing stops the program, and its screen stays.
             ("\x1a", "back 100x50"),
             ("\r", "key(\"Enter\", \"\")"),
             ("\t", "key(\"Tab\", \"\")"),
@@ -1291,6 +1304,7 @@ proc main() -> i64 {
         }
         c.resize(90, 30);
         c.shows("size(90, 30)");
+        assert_eq!(c.text().matches("\x1b[?1049l").count(), 0, "{:?}", c.text());
         c.types("q");
         assert_eq!(c.status(), 0, "{:?}", c.text());
     }

@@ -15,6 +15,12 @@ pub enum CType {
     },
     /// `size_t`: 8 bytes without a sign; an argument is not negative.
     Size,
+    /// `long`, which has another size on Windows. What a declaration says is the same for every target: an `i64` without a
+    /// condition, and `bytes` is 8. [`CType::with_long`] makes it 4 for Windows, where the code around a call tests that a number fits.
+    Long {
+        bytes: u8,
+        signed: bool,
+    },
     Bool,
     Float,
     Double,
@@ -104,6 +110,13 @@ impl Foreign {
     pub fn message(&self) -> Option<Message<'_>> {
         message(&self.symbol)
     }
+
+    /// The function where a `long` has so many bytes.
+    #[must_use]
+    pub fn with_long(&self, bytes: u8) -> Foreign {
+        let ret = self.ret.as_ref().map(|t| t.with_long(bytes));
+        Foreign { library: self.library.clone(), symbol: self.symbol.clone(), args: args_with_long(&self.args, bytes), ret }
+    }
 }
 
 pub fn message(symbol: &str) -> Option<Message<'_>> {
@@ -118,7 +131,29 @@ pub fn message(symbol: &str) -> Option<Message<'_>> {
     (name(class) && !selector.is_empty() && parts.split(':').all(name)).then_some(Message { to_class, class, selector })
 }
 
+impl CFunction {
+    fn with_long(&self, bytes: u8) -> CFunction {
+        CFunction { args: args_with_long(&self.args, bytes), ret: self.ret.as_ref().map(|t| t.with_long(bytes)) }
+    }
+}
+
+fn args_with_long(args: &[CArg], bytes: u8) -> Vec<CArg> {
+    args.iter().map(|a| a.with_long(bytes)).collect()
+}
+
 impl CArg {
+    fn with_long(&self, bytes: u8) -> CArg {
+        match self {
+            CArg::Value(t) => CArg::Value(t.with_long(bytes)),
+            CArg::In(t) => CArg::In(t.with_long(bytes)),
+            CArg::Out(t) => CArg::Out(t.with_long(bytes)),
+            CArg::Borrowed(t) => CArg::Borrowed(t.with_long(bytes)),
+            CArg::InOut(t) => CArg::InOut(t.with_long(bytes)),
+            CArg::Function(f) => CArg::Function(Rc::new(f.with_long(bytes))),
+            CArg::Text | CArg::Lent | CArg::Buffer | CArg::Is(_) | CArg::Rest => self.clone(),
+        }
+    }
+
     /// Whether a call in Vow has an argument for it.
     pub fn passed(&self) -> bool {
         !matches!(self, CArg::Out(_) | CArg::Is(_) | CArg::Rest)
@@ -126,10 +161,10 @@ impl CArg {
 }
 
 impl CType {
-    /// The size and the alignment on the targets there are, which agree on them.
+    /// The size and the alignment on the targets there are, which agree on them but for a `long`.
     pub fn size_align(&self) -> (u32, u32) {
         match self {
-            CType::Int { bytes, .. } => (u32::from(*bytes), u32::from(*bytes)),
+            CType::Int { bytes, .. } | CType::Long { bytes, .. } => (u32::from(*bytes), u32::from(*bytes)),
             CType::Bool => (1, 1),
             CType::Float => (4, 4),
             CType::Struct(s) => {
@@ -138,6 +173,16 @@ impl CType {
                 (end.next_multiple_of(align), align)
             }
             CType::Double | CType::Size | CType::Handle { .. } | CType::Text { .. } | CType::Address | CType::Data => (8, 8),
+        }
+    }
+
+    /// The type where a `long` has so many bytes.
+    #[must_use]
+    pub fn with_long(&self, bytes: u8) -> CType {
+        match self {
+            CType::Long { signed, .. } => CType::Long { bytes, signed: *signed },
+            CType::Struct(s) => CType::Struct(Rc::new(s.with_long(bytes))),
+            other => other.clone(),
         }
     }
 
@@ -152,8 +197,8 @@ impl CType {
     /// The least and the greatest number of Vow that it holds, where that is not every one.
     pub fn range(&self) -> Option<(i64, i64)> {
         match self {
-            CType::Int { bytes: 8, .. } => None,
-            CType::Int { bytes, signed } => {
+            CType::Int { bytes: 8, .. } | CType::Long { bytes: 8, .. } => None,
+            CType::Int { bytes, signed } | CType::Long { bytes, signed } => {
                 let bits = 8 * u32::from(*bytes);
                 Some(if *signed { (-(1 << (bits - 1)), (1 << (bits - 1)) - 1) } else { (0, (1 << bits) - 1) })
             }
@@ -164,6 +209,12 @@ impl CType {
 }
 
 impl CStruct {
+    /// The struct where a `long` has so many bytes.
+    #[must_use]
+    pub fn with_long(&self, bytes: u8) -> CStruct {
+        CStruct { name: self.name.clone(), fields: self.fields.iter().map(|(n, t)| (n.clone(), t.with_long(bytes))).collect() }
+    }
+
     /// Every field with its place.
     pub fn offsets(&self) -> Vec<(u32, CType)> {
         let mut at = 0;
@@ -188,6 +239,7 @@ impl Display for CType {
         match self {
             CType::Int { bytes, signed } => write!(f, "{}int{}_t", if *signed { "" } else { "u" }, 8 * u32::from(*bytes)),
             CType::Size => f.write_str("size_t"),
+            CType::Long { signed, .. } => f.write_str(if *signed { "long" } else { "unsigned long" }),
             CType::Bool => f.write_str("bool"),
             CType::Float => f.write_str("float"),
             CType::Double => f.write_str("double"),
@@ -286,6 +338,8 @@ impl CType {
                 out.push(char::from(b'0' + bytes));
             }
             CType::Size => out.push('z'),
+            // The size is that of the declaration.
+            CType::Long { signed, .. } => out.push(if *signed { 'l' } else { 'm' }),
             CType::Bool => out.push('b'),
             CType::Float => out.push('f'),
             CType::Double => out.push('d'),
@@ -406,6 +460,7 @@ impl Reader<'_> {
                 CType::Int { bytes, signed: c == 'i' }
             }
             'z' => CType::Size,
+            c @ ('l' | 'm') => CType::Long { bytes: 8, signed: c == 'l' },
             'b' => CType::Bool,
             'f' => CType::Float,
             'd' => CType::Double,
@@ -484,6 +539,32 @@ mod tests {
         assert_eq!(INT.range(), Some((-2147483648, 2147483647)));
     }
 
+    /// A `long` has no condition in a declaration, and on Windows 4 bytes: also in a struct, and where that is a parameter or a result.
+    #[test]
+    fn a_long_has_the_size_of_the_target() {
+        let long = |bytes, signed| CType::Long { bytes, signed };
+        let made = |n| structure("s", &[CType::Bool, long(n, true), structure("t", &[long(n, false)]), long(n, true), CType::Double]);
+        let places = |t: &CType| {
+            let mut all = Vec::new();
+            t.scalars(0, &mut all);
+            (t.size_align(), all.iter().map(|(o, _)| *o).collect::<Vec<_>>())
+        };
+        assert_eq!(places(&made(8)), ((40, 8), vec![0, 8, 16, 24, 32]));
+        assert_eq!(places(&made(4)), ((24, 8), vec![0, 4, 8, 12, 16]));
+        assert_eq!([long(8, true).range(), long(8, false).range()], [None; 2]);
+        assert_eq!(long(4, true).range(), INT.range());
+        assert_eq!(long(4, false).range(), Some((0, 4_294_967_295)));
+        let f = |n: u8| {
+            let step = CFunction { args: vec![CArg::Value(made(n)), CArg::In(long(n, true))], ret: Some(long(n, false)) };
+            let all = [CArg::Value, CArg::In, CArg::Out, CArg::Borrowed, CArg::InOut].map(|c| c(made(n)));
+            let args = [&all[..], &[CArg::Function(Rc::new(step)), CArg::Is(1), CArg::Text]].concat();
+            Foreign { library: "l".into(), symbol: "f".into(), args, ret: Some(long(n, true)) }
+        };
+        assert_eq!(f(8).with_long(4), f(4));
+        assert_eq!(f(8).with_long(8), f(8));
+        assert_eq!([long(8, true).to_string(), long(4, false).to_string()], ["long", "unsigned long"]);
+    }
+
     /// A person compares these with the header of C.
     #[test]
     fn a_prototype_says_who_owns_a_pointer() {
@@ -538,6 +619,8 @@ mod tests {
             CArg::Rest,
             CArg::Value(CType::Bool),
             CArg::Value(CType::Address),
+            CArg::Value(CType::Long { bytes: 8, signed: true }),
+            CArg::Out(CType::Long { bytes: 8, signed: false }),
         ];
         for ret in [None, Some(CType::Text { maybe: true })] {
             let f = Foreign { library: "z".into(), symbol: "do \"it\"".into(), args: args.clone(), ret };

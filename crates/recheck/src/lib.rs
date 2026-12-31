@@ -405,7 +405,7 @@ impl Core {
                 params: Vec::new(),
                 sort: Sort::Type(0),
                 ctors: ctors.collect(),
-                ends: None,
+                ends: Vec::new(),
                 span: Span::NONE,
             };
             // Closed and well formed: cannot fail.
@@ -667,7 +667,8 @@ impl Core {
     fn check_ctors(&self, d: &DataDecl) -> R<()> {
         let np = d.params.len();
         let mut ck = self.checker(d.span, false);
-        for c in &d.ctors {
+        let mut answers = 0;
+        for (at, c) in d.ctors.iter().enumerate() {
             let mut ctx = Ctx::default();
             for p in &d.params {
                 ctx.push(p.name.clone(), p.ty.clone(), p.mult);
@@ -692,8 +693,20 @@ impl Core {
                     return err(E_LINEAR_FIELD, f.span, format!("linear field `{}` in a data type of sort Type", f.name));
                 }
                 ctx.push(f.name.clone(), f.ty.clone(), f.mult);
+                // What a refinement says about its number is known behind the proof.
+                let field = match (statement::is_refinement(d), i) {
+                    (true, 0) => continue,
+                    (true, _) => 0,
+                    _ => i,
+                };
+                for of in d.ends.iter().filter(|b| (b.ctor as usize, b.field as usize) == (at, field)) {
+                    ck.ends_hold(&ctx, d, of)?;
+                    answers += 1;
+                }
             }
-            ck.ends_hold(&mut ctx, d)?;
+        }
+        if answers != d.ends.len() {
+            return err(E_AUTO_UNPROVED, d.span, format!("`{}` was said to have the ends of a field that it does not have", d.name));
         }
         Ok(())
     }

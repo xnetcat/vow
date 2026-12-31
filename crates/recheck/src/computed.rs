@@ -247,6 +247,8 @@ where
             Expr::Own => mk(Term::Own { span: Span::NONE }),
             Expr::Auto => mk(Term::Auto { span: Span::NONE }),
             Expr::Unit => global(UNIT_UNIT),
+            // Only the value of a constant has one, and nothing is computed with it.
+            Expr::List(_) => return None,
             Expr::Arrow(params, to) => return self.arrow(m, ctx, params, Some(to), false),
             Expr::Proc(params, to) => return self.arrow(m, ctx, params, to.as_deref(), true),
             Expr::Call(..) => return self.call_term(m, ctx, e),

@@ -13,6 +13,11 @@
 //! else the same. Nothing on Linux uses `gs`, but another library made by Vow does. So the code around each function
 //! for C sets it, and gives back what was there. What gets a pointer (the kernel, C, the string
 //! instructions) needs the sum, which [`moved`] makes.
+//!
+//! On Windows nothing has a fixed address, and `r15` leads to the memory and to the state in front of it (`x86win.rs`). C keeps that register, so a call
+//! of C needs nothing for it, and what C calls loads it from the data of the file. `x86win.rs` looks up the functions of C before the
+//! program starts, and has the table of pointers. The convention is another one (`cabi.rs`): C gives back `rdi`, `rsi` and `xmm6` to `xmm15` as they were,
+//! which the code around a function for C does, too.
 
 use crate::cabi::{image, only_numbers, plan, shape, Abi, Back, Given, Imports, Piece, Shape, To};
 use crate::check::Uses;
@@ -26,7 +31,8 @@ use crate::state::c as state;
 use crate::x86::{self, Asm, Label, BASE};
 use crate::x86opt::{alu_imm, based, emit_complain, enc, mov_r_imm, mov_r_rm, mov_rm_r, Code as _, Reach, Rm, COMMITTED, HEAP, LEA, SIZE};
 use crate::x86rt::Labels;
-use crate::{macho, object, x86mac, x86rt, BackendError, Target};
+use crate::x86win::Step;
+use crate::{macho, object, x86mac, x86rt, x86win, BackendError, Target};
 use vow_core::foreign::Message;
 use vow_ir::foreign::{CNumber, CValue, Entry, Foreign as Import, Pass};
 use vow_ir::Program;
@@ -46,6 +52,10 @@ pub(crate) const KEPT: [u8; 5] = [RBX, R12, R13, R14, R15];
 
 /// The registers in which C gets integers and gives them.
 const INTS: [u8; 6] = [RDI, RSI, RDX, RCX, R8, R9];
+const WINDOWS_INTS: [u8; 4] = [RCX, RDX, R8, R9];
+/// What a function on Windows gives back as it was, besides [`CALLEE_SAVED`]: these, and the floats from the first one on.
+const WINDOWS_SAVED: [u8; 2] = [RDI, RSI];
+const WINDOWS_FLOATS: std::ops::Range<u8> = XMM0 + 6..XMM0 + 16;
 const BACK: [u8; 2] = [RAX, RDX];
 
 /// What a program has that uses a shared library.
@@ -54,6 +64,9 @@ pub(crate) struct Foreign {
     /// Whether the code is that of `x86.rs`.
     pub(crate) plain: bool,
     pub(crate) macos: bool,
+    pub(crate) windows: bool,
+    /// On Windows, functions of C that its C library does not have: `x86win.rs` has them.
+    pub(crate) made: Vec<(String, Label)>,
     /// Whether the program is a library (`library.rs`): these say where the functions are that are called before and
     /// after each of its own, the code of each of its own, and the number of pointers, which is known at the end.
     library: Option<Lib>,
@@ -69,6 +82,7 @@ pub(crate) struct Foreign {
 }
 
 struct Lib {
+    shared: bool,
     /// Where the code starts: in a file at a multiple of the size of a page.
     start: u64,
     enter: Label,
@@ -84,6 +98,8 @@ impl Foreign {
             imports,
             plain,
             macos,
+            windows: asm.windows.is_some(),
+            made: Vec::new(),
             library: None,
             threads: false,
             start: asm.label(),
@@ -91,6 +107,11 @@ impl Foreign {
             null: asm.label(),
             selectors: Vec::new(),
         }
+    }
+
+    /// In a library, the code of each of its functions.
+    pub(crate) fn exports(&self) -> &[Label] {
+        self.library.as_ref().map_or(&[], |l| &l.functions)
     }
 
     /// The bytes behind the pointers.
@@ -133,7 +154,73 @@ fn call_at(asm: &mut Asm, m: Rm) {
     enc(asm, false, false, &[0xFF], 2, m);
 }
 
-/// Calls a function of the C library, by its name in C. The stack pointer is a multiple of 16.
+/// The convention of C.
+fn abi(asm: &mut Asm) -> Abi {
+    if used(asm).windows {
+        Abi::Microsoft
+    } else {
+        Abi::SystemV
+    }
+}
+
+/// Where what [`keep_memory`] keeps is.
+fn memory_state(asm: &mut Asm) -> i32 {
+    if used(asm).windows {
+        crate::state::x86::FOREIGN_MEMORY
+    } else {
+        MEMORY
+    }
+}
+
+/// Calls the function `name` of `library`, or of the C library, on Windows. The stack has the 32 bytes for it.
+pub(crate) fn call_on_windows(asm: &mut Asm, library: Option<&str>, name: &str) {
+    let f = used(asm);
+    let library = library.map_or_else(|| f.imports.libraries[0].clone(), String::from);
+    let of_c = library == f.imports.libraries[0];
+    if of_c && x86win::is_made(name) {
+        let known = f.made.iter().find(|(n, _)| n == name).map(|(_, l)| *l);
+        let l = known.unwrap_or_else(|| {
+            let l = asm.label();
+            used(asm).made.push((name.into(), l));
+            l
+        });
+        return asm.call(l);
+    }
+    let k = f.imports.pointer(&library, if of_c { x86win::name_of_c(name) } else { name });
+    x86win::call_pointer(asm, k);
+}
+
+/// The function number `k` of those that `x86win.rs` has to have.
+pub(crate) fn made(asm: &mut Asm, k: usize) -> Option<(String, Label)> {
+    used(asm).made.get(k).cloned()
+}
+
+/// What `bind` in `system.rt` reads: every library that has functions here, each with their places in the table.
+pub(crate) fn list_of_functions(asm: &mut Asm) -> Vec<u8> {
+    let f = used(asm);
+    let mut out = Vec::new();
+    for (l, library) in f.imports.libraries.iter().enumerate() {
+        out.extend(library.bytes().chain([0]));
+        for (k, (_, name)) in f.imports.functions.iter().enumerate().filter(|(_, (of, _))| *of == l) {
+            out.extend((k as u16 + 1).to_le_bytes());
+            out.extend(name.bytes().chain([0]));
+        }
+        out.extend([0; 2]);
+    }
+    out.push(0);
+    out
+}
+
+/// At the start, in a program of `x86.rs` that has threads or is a library: from now on the state has what it knows of the memory.
+pub(crate) fn keep_first_memory(asm: &mut Asm) {
+    let f = used(asm);
+    if f.plain && (f.threads || f.library.is_some()) {
+        let to = memory_state(asm);
+        KEPT.iter().zip(0..).for_each(|(r, k)| mov_rm_r(asm, Rm::Abs(to + 8 * k), *r));
+    }
+}
+
+/// Calls a function of the C library, by its name in C. The stack pointer is a multiple of 16. (Not on Windows.)
 pub(crate) fn libc(asm: &mut Asm, name: &str) {
     let f = used(asm);
     let symbol = f.symbol(name);
@@ -151,13 +238,15 @@ pub(crate) fn system(asm: &mut Asm, symbol: &str) {
 /// With threads the state of the runtime always has it, since any of them may make the memory larger.
 fn keep_memory(asm: &mut Asm) {
     if !used(asm).threads {
-        KEPT.iter().zip(0..).for_each(|(r, k)| mov_rm_r(asm, Rm::Abs(MEMORY + 8 * k), *r));
+        let to = memory_state(asm);
+        KEPT.iter().zip(0..).for_each(|(r, k)| mov_rm_r(asm, Rm::Abs(to + 8 * k), *r));
     }
 }
 
 /// Takes it back.
 fn take_memory(asm: &mut Asm) {
-    KEPT.iter().zip(0..).for_each(|(r, k)| mov_r_rm(asm, *r, Rm::Abs(MEMORY + 8 * k)));
+    let from = memory_state(asm);
+    KEPT.iter().zip(0..).for_each(|(r, k)| mov_r_rm(asm, *r, Rm::Abs(from + 8 * k)));
     if used(asm).threads {
         mov_r_rm(asm, R12, COMMITTED);
         mov_r_rm(asm, R14, SIZE);
@@ -237,8 +326,11 @@ fn take_mode(asm: &mut Asm, was: Rm, room: Rm) {
     asm.bind(usual);
 }
 
-/// The same where nobody needs the old one.
+/// The same where nobody needs the old one. On Windows the 8 bytes at the stack pointer are free.
 pub(crate) fn usual_mode(asm: &mut Asm) {
+    if asm.windows.is_some() {
+        return take_mode(asm, sp(0), sp(4));
+    }
     // Below the stack pointer, where neither a signal nor the kernel writes.
     take_mode(asm, based(RSP, -8), based(RSP, -8));
 }
@@ -308,8 +400,18 @@ enum Arg<'a> {
     Selector(&'a str),
 }
 
+/// The registers for integers, in the order of C.
+fn ints(abi: Abi) -> &'static [u8] {
+    if abi == Abi::Microsoft {
+        &WINDOWS_INTS
+    } else {
+        &INTS
+    }
+}
+
 struct Stub<'a, 'b> {
     asm: &'a mut Asm,
+    abi: Abi,
     plain: bool,
     /// The code for each function that C may call, which has to be written.
     entries: &'a mut Vec<(Label, &'b Entry)>,
@@ -320,9 +422,9 @@ fn sp(at: u32) -> Rm {
     based(RSP, at as i32)
 }
 
-fn reg(to: To) -> Option<u8> {
+fn reg(abi: Abi, to: To) -> Option<u8> {
     match to {
-        To::Int(r) => Some(INTS[r as usize]),
+        To::Int(r) => Some(ints(abi)[r as usize]),
         To::Float(r) => Some(XMM0 + r),
         To::Stack(_) => None,
     }
@@ -366,17 +468,22 @@ impl<'b> Stub<'_, 'b> {
         }
         let f = used(self.asm);
         let at = if let Some(at) = target {
-            at
+            Some(at)
+        } else if f.windows {
+            None
         } else if message {
-            f.pointer(Some(OBJC), if memory { "_objc_msgSend_stret" } else { "_objc_msgSend" })
+            Some(f.pointer(Some(OBJC), if memory { "_objc_msgSend_stret" } else { "_objc_msgSend" }))
         } else {
             let symbol = f.symbol(&import.name);
-            f.pointer(Some(&import.module), &symbol)
+            Some(f.pointer(Some(&import.module), &symbol))
         };
         if self.plain {
             keep_memory(self.asm);
         }
-        call_at(self.asm, at);
+        match at {
+            Some(at) => call_at(self.asm, at),
+            None => call_on_windows(self.asm, Some(&import.module), &import.name),
+        }
         usual_mode(self.asm);
         if self.plain {
             take_memory(self.asm);
@@ -394,6 +501,12 @@ impl<'b> Stub<'_, 'b> {
     }
 
     fn write(&mut self, import: &'b vow_ir::Import, c: &'b Import) {
+        let start = self.asm.code.len();
+        self.body(import, c);
+        x86win::framed_for_c(self.asm, start);
+    }
+
+    fn body(&mut self, import: &'b vow_ir::Import, c: &'b Import) {
         let message = message_of(import);
         let mut args: Vec<Arg> = c.args.iter().map(Arg::Pass).collect();
         if let Some(Message { to_class, class, selector }) = message {
@@ -403,15 +516,21 @@ impl<'b> Stub<'_, 'b> {
             args.insert(1, Arg::Selector(selector));
         }
         let shapes: Vec<Shape> = args.iter().map(|a| if let Arg::Pass(p) = a { shape(p) } else { Shape::Word }).collect();
-        let plan = plan(Abi::SystemV, &shapes, c.ret.as_ref());
+        let plan = plan(self.abi, &shapes, c.ret.as_ref());
         args.retain(|a| !matches!(a, Arg::Pass(Pass::Rest | Pass::Target)));
         let from = places(self.plain, c.takes().map(class));
         let results = places(self.plain, results(c));
-        let floats = plan.variadic.then_some(plan.floats);
+        let floats = (plan.variadic && self.abi == Abi::SystemV).then_some(plan.floats);
         // rbp has the stack pointer of the program, which need not be a multiple of 16.
         x86rt::push(self.asm, RBP);
         mov_r_rm(self.asm, RBP, Rm::R(RSP));
-        if !self.plain && only_numbers(c) && plan.stack == 0 && on_stack(&from) == 0 {
+        let shadow = self.abi.shadow();
+        // On Windows a float of a function with `...` is in two registers.
+        let twice = plan.variadic && shadow != 0;
+        if !self.plain && only_numbers(c) && plan.stack == shadow && on_stack(&from) == 0 && !twice {
+            if shadow != 0 {
+                alu_imm(self.asm, 5, Rm::R(RSP), shadow as i32);
+            }
             alu_imm(self.asm, 4, Rm::R(RSP), -16);
             let given: Vec<To> =
                 plan.given.iter().map(|g| if let Given::Pieces(p) = g { p[0].to } else { unreachable!("a number") }).collect();
@@ -437,9 +556,12 @@ impl<'b> Stub<'_, 'b> {
 
         // The images of the arguments and of the result, behind what C gets on the stack.
         let mut room = plan.stack.next_multiple_of(16);
+        let unit = if self.abi == Abi::Microsoft { 16 } else { 8 };
         let mut take = |bytes: u32| {
-            room += bytes;
-            room - bytes
+            // Windows wants each copy of a struct at such a place.
+            let at = room.next_multiple_of(unit);
+            room = at + bytes;
+            at
         };
         let value = |a: &Arg<'b>| match a {
             Arg::Pass(Pass::Value(v) | Pass::In(v) | Pass::Out(v) | Pass::InOut(v)) => Some(v),
@@ -448,6 +570,7 @@ impl<'b> Stub<'_, 'b> {
         let images: Vec<u32> = args.iter().map(|a| take(value(a).map_or(8, image))).collect();
         let result = take(c.ret.as_ref().map_or(0, image));
         let target = (c.args.first() == Some(&Pass::Target)).then(|| sp(take(8)));
+        let room = room.next_multiple_of(16);
         touch(self.asm, room as i32);
         alu_imm(self.asm, 5, Rm::R(RSP), room as i32);
         alu_imm(self.asm, 4, Rm::R(RSP), -16);
@@ -489,12 +612,22 @@ impl<'b> Stub<'_, 'b> {
         }
 
         for ((a, given), at) in args.iter().zip(&plan.given).zip(&images) {
-            let Given::Pieces(pieces) = given else { unreachable!("x86-64 has no copies") };
+            let pieces = match given {
+                Given::Pieces(pieces) => pieces,
+                Given::Copy(to) => {
+                    let r = reg(self.abi, *to).unwrap_or(RAX);
+                    lea(self.asm, r, sp(*at));
+                    if let To::Stack(k) = to {
+                        mov_rm_r(self.asm, sp(*k), RAX);
+                    }
+                    continue;
+                }
+            };
             if matches!(a, Arg::Pass(Pass::Value(_) | Pass::Address)) {
                 pieces.iter().for_each(|p| self.pass(p, *at));
                 continue;
             }
-            let r = reg(pieces[0].to).unwrap_or(RAX);
+            let r = reg(self.abi, pieces[0].to).unwrap_or(RAX);
             match a {
                 Arg::Pass(Pass::In(_) | Pass::Out(_) | Pass::InOut(_)) => lea(self.asm, r, sp(*at)),
                 a => self.fixed(r, *a, &import.module),
@@ -504,7 +637,7 @@ impl<'b> Stub<'_, 'b> {
             }
         }
         if plan.back == Back::Memory {
-            lea(self.asm, INTS[0], sp(result));
+            lea(self.asm, ints(self.abi)[0], sp(result));
         }
         self.call(import, target, message.is_some(), plan.back == Back::Memory, floats);
 
@@ -551,7 +684,7 @@ impl<'b> Stub<'_, 'b> {
     /// Puts a part of the image at `rsp + at` where C has it.
     fn pass(&mut self, p: &Piece, at: u32) {
         let from = sp(at + p.at);
-        match (p.to, reg(p.to)) {
+        match (p.to, reg(self.abi, p.to)) {
             (To::Float(_), Some(r)) => load_as(self.asm, CNumber { bytes: p.bytes, ..CNumber::DOUBLE }, r, from),
             (_, Some(r)) => mov_r_rm(self.asm, r, from),
             (To::Stack(k), _) => {
@@ -565,12 +698,13 @@ impl<'b> Stub<'_, 'b> {
 
     /// Puts the arguments, which are numbers in registers on both sides, where C has them. No two of these moves
     /// are in each other's way in both directions: C has an integer in the register that the
-    /// program has it in, or in one further on in the order of C.
+    /// program has it in, or in one further on in the order of C. The same holds for floats, which on System V stay where they are.
     fn in_registers(&mut self, import: &vow_ir::Import, args: &[Arg<'b>], given: &[To], from: &[Place]) {
         let mut from = from.iter();
         let mut moves: Vec<(u8, u8, bool)> = Vec::new();
+        let mut floats: Vec<(u8, u8, u8)> = Vec::new();
         for (a, to) in args.iter().zip(given) {
-            let to = reg(*to).expect("nothing is on the stack");
+            let to = reg(self.abi, *to).expect("nothing is on the stack");
             let (n, address) = match a {
                 Arg::Pass(Pass::Value(v)) => (v.numbers[0].1, false),
                 Arg::Pass(Pass::Address) => (CNumber::WORD, true),
@@ -579,8 +713,15 @@ impl<'b> Stub<'_, 'b> {
             let Some(Place::Reg(r)) = from.next() else { unreachable!("a register for each number") };
             if !n.float {
                 moves.push((to, *r, address));
-            } else if n.bytes == 4 {
-                narrow(self.asm, to, *r);
+            } else {
+                floats.push((to, *r, n.bytes));
+            }
+        }
+        for (to, r, bytes) in floats.into_iter().rev() {
+            if bytes == 4 {
+                narrow(self.asm, to, r);
+            } else if to != r {
+                mov_r_rm(self.asm, to, Rm::R(r));
             }
         }
         while !moves.is_empty() {
@@ -594,7 +735,7 @@ impl<'b> Stub<'_, 'b> {
         }
         for (a, to) in args.iter().zip(given) {
             if !matches!(a, Arg::Pass(Pass::Value(_) | Pass::Address)) {
-                self.fixed(reg(*to).expect("nothing is on the stack"), *a, &import.module);
+                self.fixed(reg(self.abi, *to).expect("nothing is on the stack"), *a, &import.module);
             }
         }
     }
@@ -605,7 +746,7 @@ fn memory_address(asm: &mut Asm, plain: bool, r: u8) {
     let null = asm.label();
     enc(asm, true, false, &[0x85], r, Rm::R(r)); // test
     asm.jcc(0x4, null);
-    if plain {
+    if plain || asm.reach() == Reach::R15 {
         enc(asm, true, false, &[0x2B], r, Rm::R(R15)); // sub
     } else {
         own(asm, 0x2B, r, OWN + GS);
@@ -660,9 +801,9 @@ fn give_struct(asm: &mut Asm, v: &CValue, back: &Back, at: u32, wanted: Option<u
 
 /// What C calls for a function of the program, whose code is at `to`.
 fn entry(asm: &mut Asm, e: &Entry, to: Label) {
-    let plain = used(asm).plain;
+    let (plain, abi, start) = (used(asm).plain, abi(asm), asm.code.len());
     let shapes: Vec<Shape> = e.args.iter().map(shape).collect();
-    let plan = plan(Abi::SystemV, &shapes, e.ret.as_ref());
+    let plan = plan(abi, &shapes, e.ret.as_ref());
     let kinds: Vec<_> = e.args.iter().flat_map(|a| a.takes().iter().map(|(_, n)| class(*n))).collect();
     let places = places(plain, kinds);
     let given = on_stack(&places) as u32;
@@ -685,22 +826,52 @@ fn entry(asm: &mut Asm, e: &Entry, to: Label) {
     let result = room;
     room += structure.map_or(0, |v| image(v) + 8);
     let wanted = structure.filter(|_| plan.back == Back::Memory).map(|v| result + image(v));
+    let windows = abi == Abi::Microsoft;
+    // Unwind data says only multiples of 16.
+    let floats = if windows { room.next_multiple_of(16) } else { room };
+    room = floats + if windows { 16 * WINDOWS_FLOATS.len() as u32 } else { 0 };
+    let mut steps = Vec::new();
     x86rt::push(asm, RBP);
+    steps.push((1, Step::Push(RBP)));
     mov_r_rm(asm, RBP, Rm::R(RSP));
-    let saved = CALLEE_SAVED.iter().filter(|r| **r != RBP);
-    saved.clone().for_each(|r| x86rt::push(asm, *r));
-    touch(asm, room as i32);
-    alu_imm(asm, 5, Rm::R(RSP), room as i32);
-    alu_imm(asm, 4, Rm::R(RSP), -16);
+    let more = if windows { &WINDOWS_SAVED[..] } else { &[] };
+    let saved = CALLEE_SAVED.iter().filter(|r| **r != RBP).chain(more);
+    for r in saved.clone() {
+        x86rt::push(asm, *r);
+        steps.push(((asm.code.len() - start) as u8, Step::Push(*r)));
+    }
+    let mut start = start;
+    if windows {
+        // C may look for its callers through this function, and finds all that it keeps by `rsp`, which stays where it is from here on.
+        let above = 8 * (steps.len() as u32 + 1);
+        room = (room + above).next_multiple_of(16) - above;
+        touch(asm, room as i32);
+        alu_imm(asm, 5, Rm::R(RSP), room as i32);
+        start = x86win::framed_for_c_as(asm, start, &steps);
+        steps.push((0, Step::Lower(room as i32)));
+        // movups
+        WINDOWS_FLOATS.zip(0..).for_each(|(r, k)| enc(asm, false, false, &[0x0F, 0x11], r, sp(floats + 16 * k)));
+        steps.iter_mut().for_each(|s| s.0 = 0);
+        start = x86win::framed_for_c_as(asm, start, &steps);
+        steps.extend(WINDOWS_FLOATS.zip(0..).map(|(r, k)| (0, Step::Float(r - XMM0, (floats + 16 * k) as i32))));
+    } else {
+        touch(asm, room as i32);
+        alu_imm(asm, 5, Rm::R(RSP), room as i32);
+        alu_imm(asm, 4, Rm::R(RSP), -16);
+    }
 
     // What C gave goes to the frame, since the next call destroys the registers.
     if let Some(at) = wanted {
-        mov_rm_r(asm, sp(at), INTS[0]);
+        mov_rm_r(asm, sp(at), ints(abi)[0]);
     }
     for (given, at) in plan.given.iter().zip(&images) {
-        let Given::Pieces(pieces) = given else { unreachable!("x86-64 has no copies") };
-        for p in pieces {
-            let r = reg(p.to).unwrap_or(RAX);
+        let pointer = |to: &To| vec![Piece { at: 0, bytes: 8, to: *to }];
+        for p in &(match given {
+            Given::Pieces(pieces) => pieces.clone(),
+            // The pointer to the struct.
+            Given::Copy(to) => pointer(to),
+        }) {
+            let r = reg(abi, p.to).unwrap_or(RAX);
             if let To::Stack(k) = p.to {
                 mov_r_rm(asm, RAX, based(RBP, 16 + k as i32));
             }
@@ -713,6 +884,20 @@ fn entry(asm: &mut Asm, e: &Entry, to: Label) {
     if let Some((enter, _)) = library {
         asm.call(enter);
         mov_rm_r(asm, sp(kept), RAX);
+        if windows {
+            x86win::load_memory(asm);
+        }
+    } else if windows {
+        x86win::load_memory(asm);
+        if used(asm).threads {
+            x86win::load_block(asm, RAX);
+            enc(asm, true, false, &[0x85], RAX, Rm::R(RAX)); // test
+            asm.jcc(0x4, stranger);
+        } else {
+            x86win::this_thread(asm);
+            enc(asm, true, false, &[0x3B], RAX, Rm::Abs(crate::state::x86::FOREIGN_THREAD)); // cmp
+            asm.jcc(0x5, stranger);
+        }
     } else if used(asm).macos {
         x86mac::if_stranger(asm, stranger);
     } else {
@@ -726,7 +911,7 @@ fn entry(asm: &mut Asm, e: &Entry, to: Label) {
     }
 
     let mut place = places.iter();
-    for (a, at) in e.args.iter().zip(&images) {
+    for ((a, at), given) in e.args.iter().zip(&images).zip(&plan.given) {
         if let Pass::In(_) = a {
             mov_r_rm(asm, R11, sp(*at));
             enc(asm, true, false, &[0x85], R11, Rm::R(R11)); // test
@@ -739,7 +924,7 @@ fn entry(asm: &mut Asm, e: &Entry, to: Label) {
                 Place::Stack(_) if n.float => FTEMP,
                 Place::Stack(_) => RAX,
             };
-            let from = if let Pass::In(_) = a {
+            let from = if matches!(a, Pass::In(_)) || matches!(given, Given::Copy(_)) {
                 mov_r_rm(asm, R11, sp(*at));
                 based(R11, *offset as i32)
             } else {
@@ -779,10 +964,18 @@ fn entry(asm: &mut Asm, e: &Entry, to: Label) {
     if let Some(v) = structure {
         give_struct(asm, v, &plan.back, result, wanted);
     }
-    lea(asm, RSP, based(RBP, -8 * (CALLEE_SAVED.len() as i32 - 1)));
+    if windows {
+        WINDOWS_FLOATS.zip(0..).for_each(|(r, k)| enc(asm, false, false, &[0x0F, 0x10], r, sp(floats + 16 * k)));
+    }
+    if windows {
+        alu_imm(asm, 0, Rm::R(RSP), room as i32);
+    } else {
+        lea(asm, RSP, based(RBP, -8 * saved.clone().count() as i32));
+    }
     saved.rev().for_each(|r| x86rt::pop(asm, *r));
     x86rt::pop(asm, RBP);
     asm.bytes(&[0xC3]);
+    x86win::framed_for_c_as(asm, start, &steps);
 }
 
 /// The entry point of an executable for Linux that uses the C library, which wants to call the program itself:
@@ -808,7 +1001,12 @@ pub(crate) fn enter(asm: &mut Asm) {
 
 /// Before the first instruction of a program that calls C, or of any for macOS.
 pub(crate) fn start(asm: &mut Asm, program: &Program, (plain, macos): (bool, bool), library: Option<&Library>) {
-    let mut imports = foreign::imports(if macos { Target::X86_64Macos } else { Target::X86_64Linux });
+    let windows = asm.windows.is_some();
+    let mut imports = foreign::imports(match (macos, windows) {
+        (true, _) => Target::X86_64Macos,
+        (_, true) => Target::X86_64Windows,
+        _ => Target::X86_64Linux,
+    });
     if macos {
         // Where the code starts depends on the libraries.
         for i in program.imports.iter().filter(|i| i.c.is_some()) {
@@ -821,10 +1019,11 @@ pub(crate) fn start(asm: &mut Asm, program: &Program, (plain, macos): (bool, boo
     let mut f = Foreign::new(asm, imports, plain, macos);
     if let Some(l) = library {
         let start = if l.kind == Kind::Shared { elfdyn::code_start(0) } else { 0 };
-        f.library = Some(Lib { start, enter: asm.label(), leave: asm.label(), functions: Vec::new(), count: 0 });
+        f.library =
+            Some(Lib { shared: l.kind == Kind::Shared, start, enter: asm.label(), leave: asm.label(), functions: Vec::new(), count: 0 });
     }
     asm.foreign = Some(f);
-    if !macos && library.is_none() {
+    if !macos && !windows && library.is_none() {
         enter(asm);
     }
 }
@@ -886,7 +1085,7 @@ pub(crate) fn finish(mut asm: Asm, segment: Option<Zeros>, memory: bool, stack: 
 /// The stubs of the imports `called`, whose labels are in `labels` from `first` on, the functions that C calls, and what
 /// both need.
 pub(crate) fn code(asm: &mut Asm, program: &Program, called: &[usize], labels: &[Label], first: usize, quit: Label) {
-    let plain = used(asm).plain;
+    let (plain, abi) = (used(asm).plain, abi(asm));
     let mut entries = Vec::new();
     for k in called {
         let import = &program.imports[*k];
@@ -895,28 +1094,34 @@ pub(crate) fn code(asm: &mut Asm, program: &Program, called: &[usize], labels: &
         if library::is_list(import) {
             asm.bytes(&[0xC3]);
             let functions = c.args.iter().filter_map(|a| if let Pass::Function(e) = a { Some(e) } else { None });
-            let made = functions.map(|e| Stub { asm: &mut *asm, plain, entries: &mut entries }.entry(e)).collect();
+            let made = functions.map(|e| Stub { asm: &mut *asm, abi, plain, entries: &mut entries }.entry(e)).collect();
             used(asm).library.as_mut().expect("a program that is a library").functions = made;
             continue;
         }
-        Stub { asm, plain, entries: &mut entries }.write(import, c);
+        Stub { asm, abi, plain, entries: &mut entries }.write(import, c);
     }
     // In a library every thread is welcome.
     let any = !entries.is_empty() && used(asm).library.is_none();
     let null = entries.iter().any(|(_, e)| e.args.iter().any(|a| matches!(a, Pass::In(_))));
     for (label, e) in entries {
+        if asm.windows.is_some() {
+            x86win::called_by_c(asm, label);
+        }
         asm.bind(label);
         entry(asm, e, labels[e.func.0 as usize]);
     }
     // `rsp` is a multiple of 16 where this is called.
     let start = used(asm).start;
+    if asm.windows.is_some() {
+        x86win::functions_of_c(asm, start, any);
+        ends(asm, null, any, quit);
+        return;
+    }
     asm.bind(start);
     // The start of a shared library may have changed it.
     usual_mode(asm);
     alu_imm(asm, 5, Rm::R(RSP), 8);
-    if plain && (used(asm).threads || used(asm).library.is_some()) {
-        KEPT.iter().zip(0..).for_each(|(r, k)| mov_rm_r(asm, Rm::Abs(MEMORY + 8 * k), *r));
-    }
+    keep_first_memory(asm);
     if any && used(asm).macos {
         // With threads each one has its block there.
         if !used(asm).threads {
@@ -952,6 +1157,11 @@ pub(crate) fn code(asm: &mut Asm, program: &Program, called: &[usize], labels: &
         asm.bytes(name.as_bytes());
         asm.bytes(&[0]);
     }
+    ends(asm, null, any, quit);
+}
+
+/// What ends the program: C gives a null pointer where a value has to be, if it can (`null`), or calls a proc on a thread of its own, if there is any.
+fn ends(asm: &mut Asm, null: bool, any: bool, quit: Label) {
     let (stranger, no_value) = (used(asm).stranger, used(asm).null);
     asm.bind(no_value);
     if null {
@@ -1015,12 +1225,16 @@ pub(crate) fn is_library(asm: &Asm) -> bool {
     asm.foreign.as_ref().is_some_and(|f| f.library.is_some())
 }
 
+/// Whether it is a shared one, a file of its own.
+pub(crate) fn is_shared(asm: &Asm) -> bool {
+    asm.foreign.as_ref().and_then(|f| f.library.as_ref()).is_some_and(|l| l.shared)
+}
+
 /// In a library and on Windows: the address in `r` becomes the real one. Destroys the flags.
 pub(crate) fn moved(asm: &mut Asm, r: u8) {
     if asm.reach() == Reach::R15 {
         lea(asm, r, Rm::M { base: Some(R15), index: Some((r, 0)), disp: -HEAP });
-    }
-    if is_library(asm) {
+    } else if is_library(asm) {
         own(asm, 0x03, r, OWN + GS); // add
     }
 }
@@ -1066,6 +1280,9 @@ fn gs(asm: &mut Asm, set: bool) {
 /// the state. Then `rbx` is the size that is reserved, at the end of this.
 pub(crate) fn setup(asm: &mut Asm, uses: &Uses, io: &Labels, heap: Option<i64>) {
     let (enter, leave) = used(asm).library.as_ref().map(|l| (l.enter, l.leave)).expect("a library");
+    if asm.windows.is_some() {
+        return x86win::setup(asm, uses, io, (enter, leave));
+    }
     let (again, setup) = (asm.label(), asm.label());
     asm.bind(enter);
     alu_imm(asm, 5, Rm::R(RSP), 8);
@@ -1198,6 +1415,9 @@ pub(crate) fn setup(asm: &mut Asm, uses: &Uses, io: &Labels, heap: Option<i64>) 
 
 /// The end of the function that sets a library up.
 pub(crate) fn end_of_setup(asm: &mut Asm) {
+    if asm.windows.is_some() {
+        return x86win::end_of_setup(asm);
+    }
     // `enter` reads it again.
     mov_r_rm(asm, RSI, sp(0));
     gs(asm, true);
@@ -1238,7 +1458,7 @@ pub(crate) fn finish_library(mut asm: Asm, library: &Library) -> Result<Vec<u8>,
         return Ok(elfdyn::library(&code, &imports, &place, &library.name, &symbols));
     }
     let refs = refs.iter().map(|(at, to)| Ref { at: *at as u64, to: Data::of(*to, ROOM as u64) }).collect();
-    let code = Code { bytes: code, symbols, refs, imports, state: library::STATE };
+    let code = Code { bytes: code, align: library::ALIGN, symbols, refs, imports, state: library::STATE };
     let object = object::elf(Machine::X86_64, &code);
     Ok(if library.kind == Kind::Archive { object::archive(&object, &code.symbols, false) } else { object })
 }
