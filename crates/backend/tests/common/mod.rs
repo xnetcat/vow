@@ -1138,7 +1138,7 @@ pub fn runs_natively(i: usize, n: usize) -> bool {
 fn library_mode(i: usize) -> Option<(bool, bool)> {
     (host() == Target::X86_64Linux || i % 16 == 7)
         .then_some(NATIVE_MODES[i % 3])
-        .filter(|_| !matches!(host(), Target::X86_64Macos | Target::X86_64Windows | Target::X86_64FreeBsd))
+        .filter(|_| !matches!(host(), Target::X86_64Macos | Target::X86_64Windows | Target::Arm64Windows | Target::X86_64FreeBsd))
 }
 
 /// Runs every program on all three implementations and asserts that they agree: the

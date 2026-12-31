@@ -4,11 +4,29 @@ use super::{foreign, pe};
 use crate::cabi::Imports;
 use crate::BackendError;
 
-const AMD64: u16 = 0x8664;
-/// How a field gets the address of a symbol: 64 bits of it, 32 bits from the start of the file, or how far it is from the end of the field.
-const ADDRESS: u16 = 1;
-const IN_FILE: u16 = 3;
-const DISTANCE: u16 = 4;
+/// What depends on the processor: its number, and how a field gets the address of a symbol.
+#[derive(Clone, Copy)]
+struct Machine {
+    number: u16,
+    /// 64 bits of it.
+    address: u16,
+    /// 32 bits from the start of the file.
+    in_file: u16,
+    /// What instructions have: how far it is from the end of the field, or on ARM64 the pages in between for `adrp`, and for the `add`
+    /// behind it the place in the page.
+    code: &'static [u16],
+}
+
+const X86_64: Machine = Machine { number: 0x8664, address: 1, in_file: 3, code: &[4] };
+const ARM64: Machine = Machine { number: 0xAA64, address: 14, in_file: 2, code: &[4, 6] };
+
+fn machine(arm64: bool) -> Machine {
+    if arm64 {
+        ARM64
+    } else {
+        X86_64
+    }
+}
 
 const CODE: u32 = 0x6000_0020;
 const CONSTANT: u32 = 0x4000_0040;
@@ -49,8 +67,8 @@ impl Section {
     }
 }
 
-#[derive(Default)]
 struct Object {
+    machine: Machine,
     sections: Vec<Section>,
     symbols: Vec<u8>,
     count: u32,
@@ -58,6 +76,10 @@ struct Object {
 }
 
 impl Object {
+    fn new(machine: Machine) -> Object {
+        Object { machine, sections: Vec::new(), symbols: Vec::new(), count: 0, names: Vec::new() }
+    }
+
     /// `name` in 8 bytes, or where it is among the long ones.
     fn name(&mut self, name: &str, slash: bool) -> [u8; 8] {
         let mut out = [0; 8];
@@ -91,7 +113,7 @@ impl Object {
 
     fn file(mut self) -> Vec<u8> {
         let mut out = Vec::new();
-        half(&mut out, AMD64);
+        half(&mut out, self.machine.number);
         half(&mut out, self.sections.len() as u16);
         word(&mut out, 0); // no date, so that the same program is the same file
         let sections = std::mem::take(&mut self.sections);
@@ -134,9 +156,10 @@ impl Object {
 /// the user of the library links.
 pub(super) fn object(p: &pe::Program, functions: &Imports, exports: &[(String, u64)]) -> Result<Vec<u8>, BackendError> {
     let limit = || BackendError::limit("the library exceeds the code size limit");
-    let mut o = Object::default();
+    let arm64 = matches!(p.unwind, pe::Unwinding::Arm64(_));
+    let Machine { address, in_file, code: in_code, .. } = machine(arm64);
+    let mut o = Object::new(machine(arm64));
     let mut code = p.code.clone();
-    let mut write = |at: usize, v: u32| code[at..at + 4].copy_from_slice(&v.to_le_bytes());
     // Its functions that others may call through a pointer are in a table (Control Flow Guard).
     o.symbol("@feat.00", 0x800, -1, false, STATIC);
     let sections = [".text", ".rdata", ".bss", ".xdata"].iter().zip(1..).map(|(n, k)| o.symbol(n, 0, k, false, STATIC)).collect::<Vec<_>>();
@@ -149,11 +172,13 @@ pub(super) fn object(p: &pe::Program, functions: &Imports, exports: &[(String, u
     // The pointers to the functions of C, and behind them the one to what checks pointers. Those here come from Windows itself.
     let check = 8 * of_c.len() as u64;
     let mut table = Section::new(".rdata", CONSTANT, 8, vec![0; check as usize]);
-    table.fields = of_c.iter().zip(0..).map(|(s, k)| (8 * k, *s, ADDRESS)).collect();
+    table.fields = of_c.iter().zip(0..).map(|(s, k)| (8 * k, *s, address)).collect();
     table.bytes.extend(p.unchecked.to_le_bytes());
-    table.fields.push((check as u32, text, ADDRESS));
+    table.fields.push((check as u32, text, address));
 
     let mut fields = Vec::new();
+    // The two instructions of ARM64 have no room for a distance from a symbol. So each place that they refer to has a symbol of its own there.
+    let mut places = std::collections::HashMap::new();
     for (at, to) in &p.refs {
         let (symbol, more) = match *to {
             pe::CHECK => (constants, check),
@@ -161,24 +186,38 @@ pub(super) fn object(p: &pe::Program, functions: &Imports, exports: &[(String, u
             to if to >= pe::STATE => (state, to - pe::STATE),
             to => (system[to as usize / 8], 0),
         };
-        write(*at, u32::try_from(more).map_err(|_| limit())?);
-        fields.push((*at as u32, symbol, DISTANCE));
+        let more = u32::try_from(more).map_err(|_| limit())?;
+        if arm64 {
+            let section = if symbol == state { 3 } else { 2 };
+            let place = || o.symbol(&format!("vow${section}${more:x}"), more, section, false, STATIC);
+            let symbol = if symbol == state || symbol == constants { *places.entry((symbol, more)).or_insert_with(place) } else { symbol };
+            // What an instruction has in its field is added to the address: nothing here, `adrp` with bits in two places.
+            for (k, bits) in [0x60FF_FFE0, 0x003F_FC00].into_iter().enumerate() {
+                let word = u32::from_le_bytes(std::array::from_fn(|b| code[at + 4 * k + b]));
+                code[at + 4 * k..at + 4 * k + 4].copy_from_slice(&(word & !bits).to_le_bytes());
+                fields.push(((at + 4 * k) as u32, symbol, in_code[k]));
+            }
+            continue;
+        }
+        code[*at..at + 4].copy_from_slice(&more.to_le_bytes());
+        fields.push((*at as u32, symbol, in_code[0]));
     }
     let mut zeros = Section::new(".bss", ZEROS, 16, Vec::new());
     zeros.size = u32::try_from(p.state).map_err(|_| limit())?;
 
     // What the unwinder reads: as in a program, with the places left to the linker.
     let (mut infos, mut pieces) = (Section::new(".xdata", CONSTANT, 4, Vec::new()), Section::new(".pdata", CONSTANT, 4, Vec::new()));
-    for (start, end, info) in pe::pieces(p, 0, |bytes, guard| {
+    let all = pe::all_pieces(&p.unwind, p.guard, 0, |bytes, guard| {
         let at = infos.bytes.len() as u32;
         infos.bytes.extend(bytes);
         if guard {
-            infos.fields.push((infos.bytes.len() as u32 - 4, text, IN_FILE));
+            infos.fields.push((infos.bytes.len() as u32 - 4, text, in_file));
         }
         at
-    }) {
-        for (v, symbol) in [(start, text), (end, text), (info, unwind)] {
-            pieces.fields.push((pieces.bytes.len() as u32, symbol, IN_FILE));
+    });
+    for (start, end, info) in all {
+        for (v, symbol) in [Some((start, text)), end.map(|e| (e, text)), Some((info, unwind))].into_iter().flatten() {
+            pieces.fields.push((pieces.bytes.len() as u32, symbol, in_file));
             word(&mut pieces.bytes, v);
         }
     }
@@ -189,7 +228,8 @@ pub(super) fn object(p: &pe::Program, functions: &Imports, exports: &[(String, u
     let others = p.imports.libraries.iter().zip(0..).filter(|(l, k)| *l != "kernel32.dll" && p.imports.functions.iter().any(|f| f.0 == *k));
     let wishes: String = others.map(|(l, _)| format!(" /DEFAULTLIB:{}", l.replace(".dll", ".lib"))).collect();
 
-    let mut main = Section::new(".text", CODE, 64, code);
+    // `adrp` counts pages.
+    let mut main = Section::new(".text", CODE, if arm64 { 4096 } else { 64 }, code);
     main.fields = fields;
     o.sections = vec![main, table, zeros, infos, pieces, guard];
     if !wishes.is_empty() {
@@ -265,15 +305,17 @@ pub(super) fn archive(object: &[u8], symbols: &[(String, u64)]) -> Vec<u8> {
 /// # Errors
 ///
 /// When there are more than 60000 functions.
-pub fn import_library(dll: &str, symbols: &[String]) -> Result<Vec<u8>, BackendError> {
+pub fn import_library(dll: &str, symbols: &[String], target: crate::Target) -> Result<Vec<u8>, BackendError> {
     if symbols.len() > 60000 {
         return Err(BackendError::limit("the library has too many functions"));
     }
+    let machine = machine(target.arm64());
+    let in_file = machine.in_file;
     let stem = dll.strip_suffix(".dll").unwrap_or(dll);
     let (head, end, last) = (format!("__IMPORT_DESCRIPTOR_{stem}"), "__NULL_IMPORT_DESCRIPTOR", format!("\u{7f}{stem}_NULL_THUNK_DATA"));
 
     // The entry of the library: where its names are asked for, its own name, and where the addresses are to be.
-    let mut o = Object::default();
+    let mut o = Object::new(machine);
     o.symbol(&head, 0, 1, false, EXTERNAL);
     o.symbol(".idata$2", 0, 1, false, SECTION);
     let name = o.symbol(".idata$6", 0, 2, false, STATIC);
@@ -282,18 +324,18 @@ pub fn import_library(dll: &str, symbols: &[String]) -> Result<Vec<u8>, BackendE
     o.symbol(end, 0, 0, false, EXTERNAL);
     o.symbol(&last, 0, 0, false, EXTERNAL);
     let mut entry = Section::new(".idata$2", DATA, 4, vec![0; 20]);
-    entry.fields = vec![(12, name, IN_FILE), (0, wanted, IN_FILE), (16, found, IN_FILE)];
+    entry.fields = vec![(12, name, in_file), (0, wanted, in_file), (16, found, in_file)];
     let mut text: Vec<u8> = dll.bytes().chain([0]).collect();
     text.resize(text.len().next_multiple_of(2), 0);
     o.sections = vec![entry, Section::new(".idata$6", DATA, 2, text)];
     let first = o.file();
 
-    let mut o = Object::default();
+    let mut o = Object::new(machine);
     o.symbol(end, 0, 1, false, EXTERNAL);
     o.sections = vec![Section::new(".idata$3", DATA, 4, vec![0; 20])];
     let second = o.file();
 
-    let mut o = Object::default();
+    let mut o = Object::new(machine);
     o.symbol(&last, 0, 1, false, EXTERNAL);
     o.sections = vec![Section::new(".idata$5", DATA, 8, vec![0; 8]), Section::new(".idata$4", DATA, 8, vec![0; 8])];
     let third = o.file();
@@ -303,7 +345,7 @@ pub fn import_library(dll: &str, symbols: &[String]) -> Result<Vec<u8>, BackendE
     sorted.sort_unstable();
     for (hint, name) in sorted.into_iter().enumerate() {
         let mut out = Vec::new();
-        [0, 0xFFFF, 0, AMD64, 0, 0].iter().for_each(|v| half(&mut out, *v));
+        [0, 0xFFFF, 0, machine.number, 0, 0].iter().for_each(|v| half(&mut out, *v));
         word(&mut out, (name.len() + dll.len() + 2) as u32);
         half(&mut out, hint as u16);
         half(&mut out, 1 << 2); // a function, by its name
@@ -321,10 +363,10 @@ mod tests {
     #[test]
     fn a_section_with_many_fields() {
         for n in [1, 0xFFFE, 0xFFFF, 70000] {
-            let mut o = Object::default();
+            let mut o = Object::new(X86_64);
             let a = o.symbol("a", 0, 1, false, STATIC);
             let mut section = Section::new(".rdata", CONSTANT, 8, vec![0; 16]);
-            section.fields = vec![(8, a, ADDRESS); n];
+            section.fields = vec![(8, a, X86_64.address); n];
             o.sections = vec![section];
             let file = o.file();
             let word = |at: usize| u32::from_le_bytes(file[at..at + 4].try_into().expect("4 bytes"));

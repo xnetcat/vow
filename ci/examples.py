@@ -26,6 +26,7 @@ VOW = os.path.abspath(os.environ.get("VOW", os.path.join(ROOT, "target", "releas
 RUNNER = os.path.join(ROOT, "crates", "cli", "tests", "run_wasm.mjs")
 TARGETS = {("Linux", "x86_64"): "linux-x86_64", ("Linux", "aarch64"): "linux-arm64", ("Darwin", "arm64"): "macos-arm64",
            ("Darwin", "x86_64"): "macos-x86_64", ("Windows", "AMD64"): "windows-x86_64",
+           ("Windows", "ARM64"): "windows-arm64",
            ("FreeBSD", "amd64"): "freebsd-x86_64"}
 NATIVE = TARGETS.get((platform.system(), platform.machine()))
 
@@ -79,7 +80,7 @@ def refused(path, target, out, env):
     name = os.path.relpath(path, EXAMPLES)
     # A call of C in WebAssembly, and a library that the system does not have. On Windows any library may be there, but no Objective-C.
     # A program for FreeBSD cannot call C yet.
-    code = "E3900" if target in ("wasm", "windows-x86_64", "freebsd-x86_64") else "E4046"
+    code = "E3900" if target == "wasm" or target.startswith(("windows-", "freebsd-")) else "E4046"
     expect(codes == {code}, f"{name}: must be refused for {target}, has {codes}", done)
 
 

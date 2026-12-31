@@ -135,6 +135,7 @@ fn test(asm: &mut Asm, r: u8) {
 /// The first instructions of the program.
 pub(crate) fn start(asm: &mut Asm, uses: &Uses, settings: Settings) {
     let has = lang::Has {
+        arm64: false,
         sockets: uses.has_sys(SysOp::Socket),
         locks: uses.has_sys(SysOp::Lock),
         terminal: uses.holds(),

@@ -34,12 +34,12 @@ pub fn kind(name: &str) -> Option<Kind> {
 /// Whether there are libraries for `target`. The memory of a program for x86-64 macOS is below 4 GiB, which that keeps for
 /// itself in programs that are not Vow's.
 pub fn possible(target: Target) -> bool {
-    matches!(target, Target::LinuxX86_64 | Target::LinuxArm64 | Target::MacosArm64 | Target::WindowsX86_64)
+    matches!(target, Target::LinuxX86_64 | Target::LinuxArm64 | Target::MacosArm64 | Target::WindowsX86_64 | Target::WindowsArm64)
 }
 
 /// The usual name of the file of the library `name`.
 pub fn file_name(name: &str, kind: Kind, target: Target) -> String {
-    if target == Target::WindowsX86_64 {
+    if target.is_windows() {
         // As its linkers call them, which look for `NAME.lib` where it says `NAME`.
         return format!(
             "{name}.{}",
@@ -112,7 +112,7 @@ pub fn build(
         }
     }
     // Programs that are linked with it look for it in the places that they list, as is usual for each system.
-    let import = (target == Target::WindowsX86_64 && kind == Kind::Shared).then(|| vow_backend::import_library(file, &symbols));
+    let import = (target.is_windows() && kind == Kind::Shared).then(|| vow_backend::import_library(file, &symbols, target.backend()));
     let import = import
         .transpose()
         .map_err(|e| vec![Diag::new(codes::E_UNSUPPORTED_ON_TARGET, Span::NONE, format!("not supported on this target: {}", e.message))])?;

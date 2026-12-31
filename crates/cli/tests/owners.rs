@@ -125,7 +125,7 @@ fn on_real_threads() {
         let out = vow(&[&["run", s(&main)], more].concat());
         assert_eq!((&*out.stdout, out.status), ("20\n", Some(0)), "{more:?}: {}", out.stderr);
     }
-    for target in ["linux-arm64", "macos-arm64", "windows-x86_64", "freebsd-x86_64", "linux-x86_64"] {
+    for target in ["linux-arm64", "macos-arm64", "windows-x86_64", "windows-arm64", "freebsd-x86_64", "linux-x86_64"] {
         let out = vow(&["build", s(&main), "--target", target, "-o", s(&dir.path("out"))]);
         assert_eq!(out.status, Some(0), "{target}: {}", out.stderr);
     }

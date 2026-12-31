@@ -10,7 +10,7 @@
 //! There are no unwind tables: an exception that nobody catches before it gets to code of the program
 //! ends it, as the C++ runtime then calls `terminate`.
 
-use crate::a64::{self, load, mov, pair, store, Asm, Cc, Else, Label, Mem, Step, F1, LR, SP, V0, X16, X17, ZR};
+use crate::a64::{self, addsub_imm, load, mov, pair, store, Asm, Cc, Else, Label, Mem, Step, F1, LR, SP, V0, X16, X17, ZR};
 use crate::a64low::{ARM64, FTEMP, MEMORY};
 use crate::a64par::BLOCK;
 use crate::a64rt::Runtime;
@@ -18,6 +18,7 @@ use crate::cabi::{image, only_numbers, plan, shape, Abi, Back, Given, Piece, Pla
 use crate::foreign::{self, class, message_of, results, NO_VALUE, OBJC};
 use crate::library::{self, DEPTH, LOCK, OWNER, STARTED};
 use crate::ra::{on_stack, Place};
+use crate::x86win::arm64::{self, unwind::Pieces};
 use vow_core::foreign::Message;
 use vow_ir::foreign::{CNumber, CValue, Entry, Foreign as Import, Pass};
 use vow_ir::Program;
@@ -41,15 +42,35 @@ pub(crate) struct Foreign {
     /// In a library, before and after a function of it that C calls.
     enter: Label,
     leave: Label,
+    /// On Windows: the functions of C, for `bind_libraries` in `system.rt`.
+    pub(crate) list: Label,
     /// The code of each function of a library that C may call, in their order.
     pub(crate) functions: Vec<Label>,
     selectors: Vec<String>,
+    /// On Windows, what `x86win/arm64/foreign.rs` has besides.
+    pub(crate) of_c: arm64::OfC,
 }
 
 impl Foreign {
     pub(crate) fn new(asm: &mut Asm) -> Foreign {
-        let [start, thread, stranger, null, enter, leave] = std::array::from_fn(|_| asm.label());
-        Foreign { start, thread, stranger, null, enter, leave, functions: Vec::new(), selectors: Vec::new() }
+        let [start, thread, stranger, null, enter, leave, list] = std::array::from_fn(|_| asm.label());
+        Foreign {
+            start,
+            thread,
+            stranger,
+            null,
+            enter,
+            leave,
+            list,
+            functions: Vec::new(),
+            selectors: Vec::new(),
+            of_c: arm64::OfC::default(),
+        }
+    }
+
+    /// `enter` and `leave`.
+    pub(crate) fn around(&self) -> (Label, Label) {
+        (self.enter, self.leave)
     }
 
     /// The bytes of the state.
@@ -69,9 +90,50 @@ impl Foreign {
 fn abi(rt: &Runtime) -> Abi {
     if rt.linux() {
         Abi::Arm64
+    } else if rt.windows() {
+        Abi::WindowsArm64
     } else {
         Abi::AppleArm64
     }
+}
+
+/// The bytes of a frame with `room` below what [`open`] saves; `entry`: C calls this.
+fn frame(rt: &Runtime, room: u32, entry: bool) -> i64 {
+    i64::from(match (rt.windows(), entry) {
+        (true, false) => room.next_multiple_of(16) + 16,
+        // With the word for the mode, at -40.
+        (true, true) => (room + 16).next_multiple_of(16) + 32,
+        (false, false) => (room + 8).next_multiple_of(16),
+        (false, true) => (room + 32).next_multiple_of(16),
+    })
+}
+
+/// Makes a frame, with the return address at its end. For an entry the registers of the program are in front of that.
+fn open(rt: &mut Runtime, asm: &mut Asm, frame: i64, entry: bool) -> Option<Pieces> {
+    if rt.windows() {
+        return Some(arm64::open_for_c(rt, asm, frame, entry));
+    }
+    asm.add_imm(SP, SP, -frame);
+    at_sp(asm, false, Mem::X, LR, frame - 8);
+    if entry {
+        at_sp(asm, false, Mem::X, BLOCK, frame - 16);
+        at_sp(asm, false, Mem::X, MEMORY, frame - 24);
+    }
+    None
+}
+
+/// Undoes it, and returns.
+fn close(rt: &mut Runtime, asm: &mut Asm, frame: i64, entry: bool, pieces: Option<Pieces>) {
+    if let Some(pieces) = pieces {
+        return arm64::close_for_c(rt, asm, frame, entry, pieces);
+    }
+    if entry {
+        at_sp(asm, true, Mem::X, MEMORY, frame - 24);
+        at_sp(asm, true, Mem::X, BLOCK, frame - 16);
+    }
+    at_sp(asm, true, Mem::X, LR, frame - 8);
+    asm.add_imm(SP, SP, frame);
+    asm.put(a64::RET);
 }
 
 /// A load or store at `sp + at`. Destroys `x17` if that is far away.
@@ -214,6 +276,9 @@ impl<'b> Stub<'_, 'b> {
 
     /// `x16` = the function.
     fn function(&mut self, library: &str, name: &str, message: bool) {
+        if self.rt.windows() {
+            return arm64::function_of_c(self.rt, self.asm, Some(library), name);
+        }
         if message {
             return self.rt.pointer(self.asm, X16, Some(OBJC), "_objc_msgSend");
         }
@@ -253,10 +318,10 @@ impl<'b> Stub<'_, 'b> {
         let result = take(c.ret.as_ref().map_or(0, image));
         // The pointer to the function, if the program has it.
         let target = (c.args.first() == Some(&Pass::Target)).then(|| take(8));
-        let frame = i64::from((room + 8).next_multiple_of(16));
+        let frame = frame(self.rt, room, false);
+        let pieces = open(self.rt, self.asm, frame, false);
+        let words = plan.variadic && self.rt.windows();
         let asm = &mut *self.asm;
-        asm.add_imm(SP, SP, -frame);
-        at_sp(asm, false, Mem::X, LR, frame - 8);
 
         // The numbers go to their images while they are still in their registers.
         let mut from = places.iter();
@@ -286,6 +351,10 @@ impl<'b> Stub<'_, 'b> {
                     r = X16;
                 }
                 let structure = !matches!(p, Pass::Value(v) if !v.structure);
+                if words && !structure && n.float && n.bytes == 4 {
+                    // It goes on in a register that is twice as wide.
+                    at_sp(asm, false, Mem::X, ZR, *at);
+                }
                 store_number(asm, *n, structure && **p != Pass::Address, r, at + i64::from(*offset));
             }
         }
@@ -349,9 +418,7 @@ impl<'b> Stub<'_, 'b> {
         if !tag.is_empty() {
             asm.mov_imm(0, 0);
         }
-        at_sp(asm, true, Mem::X, LR, frame - 8);
-        asm.add_imm(SP, SP, frame);
-        asm.put(a64::RET);
+        close(self.rt, self.asm, frame, false, pieces);
     }
 
     /// Puts a part of the image at `sp + at` where C has it.
@@ -369,7 +436,7 @@ impl<'b> Stub<'_, 'b> {
 
     /// The stub of a function whose arguments are numbers in registers on both sides. An integer of the program is
     /// never in a higher register than C has it in, since C gets all of them in the same order and
-    /// some that the program does not know: so moving them from the last to the first loses none.
+    /// some that the program does not know, or floats in between: so moving them from the last to the first loses none.
     #[allow(clippy::too_many_arguments)]
     fn in_registers(&mut self, import: &'b vow_ir::Import, c: &'b Import, args: &[Arg<'b>], plan: &Plan, places: &[Place], message: bool) {
         let mut from = places.iter().rev();
@@ -390,6 +457,14 @@ impl<'b> Stub<'_, 'b> {
                 continue;
             };
             let Some(Place::Reg(r)) = from.next() else { unreachable!("a register for each number") };
+            if n.float && !a64::is_float(to) {
+                let from = if n.bytes == 4 { FTEMP } else { *r };
+                if n.bytes == 4 {
+                    self.asm.put(a64::float1(F1::Narrow, FTEMP, *r));
+                }
+                self.asm.put(a64::to_bits(to, from));
+                continue;
+            }
             debug_assert!(*r <= to);
             if n.float {
                 debug_assert_eq!(*r, to);
@@ -403,12 +478,18 @@ impl<'b> Stub<'_, 'b> {
             }
         }
         self.function(&import.module, &import.name, message);
-        self.asm.put(pair(false, LR, ZR, SP, -16, Step::Before));
+        let pieces = self.rt.windows().then(|| arm64::open_for_c(self.rt, self.asm, 16, false));
+        if pieces.is_none() {
+            self.asm.put(pair(false, LR, ZR, SP, -16, Step::Before));
+        }
         self.asm.put(a64::blr(X16));
         usual_mode(self.asm);
         if let Some(v) = &c.ret {
             let n = v.numbers[0].1;
             extend(self.asm, n, if n.float { V0 } else { 0 });
+        }
+        if let Some(pieces) = pieces {
+            return arm64::close_for_c(self.rt, self.asm, 16, false, pieces);
         }
         self.asm.put(pair(true, LR, X17, SP, 16, Step::After));
         self.asm.put(a64::RET);
@@ -501,11 +582,9 @@ fn entry(rt: &mut Runtime, asm: &mut Asm, e: &Entry, to: Label) {
     let result = i64::from(room);
     room += structure.map_or(0, |v| image(v) + 8);
     let wanted = structure.filter(|_| plan.back == Back::Memory).map(|v| result + i64::from(image(v)));
-    let frame = i64::from((room + 32).next_multiple_of(16));
-    asm.add_imm(SP, SP, -frame);
-    at_sp(asm, false, Mem::X, LR, frame - 8);
-    at_sp(asm, false, Mem::X, BLOCK, frame - 16);
-    at_sp(asm, false, Mem::X, MEMORY, frame - 24);
+    let frame = frame(rt, room, true);
+    let pieces = open(rt, asm, frame, true);
+    let mode_at = frame - if rt.windows() { 40 } else { 32 };
     if let Some(at) = wanted {
         at_sp(asm, false, Mem::X, 8, at);
     }
@@ -534,14 +613,18 @@ fn entry(rt: &mut Runtime, asm: &mut Asm, e: &Entry, to: Label) {
     }
     let state = rt.foreign_state();
     usual_mode(asm);
-    at_sp(asm, false, Mem::X, 9, frame - 32);
+    at_sp(asm, false, Mem::X, 9, mode_at);
     if rt.way.library {
         asm.call(rt.foreign.enter);
         asm.mov_imm(BLOCK, 0);
     } else {
         rt.state(asm, 9, state + KEY);
         asm.put(load(Mem::X, 0, 9, 0));
-        rt.libc(asm, "pthread_getspecific");
+        if rt.windows() {
+            arm64::of_the_thread(rt, asm, "TlsGetValue");
+        } else {
+            rt.libc(asm, "pthread_getspecific");
+        }
         asm.jump_zero(0, rt.foreign.stranger);
         // 1 stands for the 0 of a program without threads.
         asm.put(a64::cmp_imm(0, 1));
@@ -598,18 +681,14 @@ fn entry(rt: &mut Runtime, asm: &mut Asm, e: &Entry, to: Label) {
         asm.call(rt.foreign.leave);
     }
     let usual = asm.label();
-    at_sp(asm, true, Mem::X, 9, frame - 32);
+    at_sp(asm, true, Mem::X, 9, mode_at);
     asm.jump_zero(9, usual);
     set_mode(asm, 9);
     asm.bind(usual);
     if let Some(v) = structure {
         give_struct(asm, v, &plan.back, result, wanted);
     }
-    at_sp(asm, true, Mem::X, MEMORY, frame - 24);
-    at_sp(asm, true, Mem::X, BLOCK, frame - 16);
-    at_sp(asm, true, Mem::X, LR, frame - 8);
-    asm.add_imm(SP, SP, frame);
-    asm.put(a64::RET);
+    close(rt, asm, frame, true, pieces);
 }
 
 /// `x9` = what is different for each thread.
@@ -702,12 +781,18 @@ pub(crate) fn code(rt: &mut Runtime, asm: &mut Asm, program: &Program, called: &
     for (label, e) in entries {
         asm.align(16);
         asm.bind(label);
+        if rt.windows() {
+            rt.foreign.of_c.entries.push(label);
+        }
         entry(rt, asm, e, labels[e.func.0 as usize]);
     }
     let state = rt.foreign_state();
     asm.align(16);
     asm.bind(rt.foreign.start);
     asm.put(pair(false, 19, LR, SP, -16, Step::Before));
+    if rt.windows() && !rt.way.library {
+        arm64::bind(rt, asm);
+    }
     // The start of a shared library may have changed it.
     usual_mode(asm);
     if any || rt.way.library {
@@ -716,10 +801,19 @@ pub(crate) fn code(rt: &mut Runtime, asm: &mut Asm, program: &Program, called: &
     }
     if any {
         rt.state(asm, 0, state + KEY);
-        asm.mov_imm(1, 0);
-        rt.libc(asm, "pthread_key_create");
         let made = asm.label();
-        asm.jump_zero(0, made);
+        if rt.windows() {
+            asm.put(mov(19, 0));
+            arm64::of_the_thread(rt, asm, "TlsAlloc");
+            asm.put(store(Mem::W, 0, 19, 0));
+            asm.put(a64::extract(true, 0, 0, 0, 32));
+            asm.put(addsub_imm(false, true, ZR, 0, 1)); // cmn x0, #1
+            asm.jump_if(Cc::Ne, made);
+        } else {
+            asm.mov_imm(1, 0);
+            rt.libc(asm, "pthread_key_create");
+            asm.jump_zero(0, made);
+        }
         rt.complain(asm, b"the C library has no room for a key for each thread\n");
         asm.mov_imm(0, 134);
         rt.exit(asm);
@@ -751,10 +845,17 @@ pub(crate) fn code(rt: &mut Runtime, asm: &mut Asm, program: &Program, called: &
         asm.put(load(Mem::X, 0, 9, 0));
         asm.put(a64::cmp_imm(BLOCK, 0));
         asm.put(a64::select(Else::Inc, 1, BLOCK, ZR, Cc::Ne));
-        rt.libc(asm, "pthread_setspecific");
+        if rt.windows() {
+            arm64::of_the_thread(rt, asm, "TlsSetValue");
+        } else {
+            rt.libc(asm, "pthread_setspecific");
+        }
         asm.put(pair(true, 19, LR, SP, 16, Step::After));
     }
     asm.put(a64::RET);
+    if rt.windows() {
+        arm64::functions_of_c(rt, asm);
+    }
     asm.bind(rt.foreign.null);
     if null {
         rt.complain(asm, NO_VALUE);

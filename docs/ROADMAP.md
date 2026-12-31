@@ -74,9 +74,7 @@ links. The order within a part is not a schedule. Times compared with other lang
 
 ## Targets
 
-- **Windows** ([`internals/windows.md`](internals/windows.md)): there is no target for ARM64: `x28` or another register would have to hold the start of
-  the memory, and `system.rt` a second translation. Windows 11 on ARM64 runs the programs for x86-64
-  ([what else is missing](internals/windows.md#what-is-missing)).
+- **Windows** ([`internals/windows.md`](internals/windows.md)): [what is missing there](internals/windows.md#what-is-missing).
 - **FreeBSD** ([`internals/freebsd.md`](internals/freebsd.md)): a program there cannot call C, there are no libraries for C, no windows for `std/ui`, no target for ARM64, and no
   `vow` in the releases. A program that calls C has to be linked dynamically and start its threads with `pthread_create`, as on macOS. The other BSDs have no target.
 - **Libraries for C** ([`FFI.md`](FFI.md#calling-vow-from-c)) start no threads, and there are none for Intel Macs and FreeBSD. Several threads of C can call one, and it runs one at a time.

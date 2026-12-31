@@ -99,7 +99,7 @@ def browser():
 def native():
     """Whether this system runs the native executables that the tests build."""
     return (platform.system(), platform.machine()) in (("Linux", "x86_64"), ("Linux", "aarch64"), ("Darwin", "arm64"), ("Darwin", "x86_64"),
-                                                          ("Windows", "AMD64"))
+                                                          ("Windows", "AMD64"), ("Windows", "ARM64"))
 
 
 def peers():
@@ -214,7 +214,7 @@ def main():
         return 0
 
     if not native():
-        sys.exit("the tests need Linux or macOS on x86-64 or ARM64, or Windows on x86-64")
+        sys.exit("the tests need Linux or macOS on x86-64 or ARM64, or Windows on x86-64 or ARM64")
     required = [t for t in args.require.split(",") if t]
     unknown = [t for t in required if t not in TOOLS]
     if unknown:

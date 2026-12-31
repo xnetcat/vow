@@ -1,11 +1,13 @@
 //! Runs functions of `system.rt` on every system, for tests: what they compute, and what they make of the answers of
-//! Windows, whose functions the test plays.
+//! Windows, whose functions the test plays. Within [`translated`] it runs their translation to ARM64.
 
+use super::arm64::machine;
 use super::lang::{Expr, Has, Module, Statement, Width};
+use std::cell::Cell;
 use std::collections::HashMap;
 
 /// The functions of Windows: the memory, the name and the arguments, and the result.
-type Windows<'a> = Box<dyn FnMut(&mut Memory, &str, &[i64]) -> i64 + 'a>;
+pub(super) type Windows<'a> = Box<dyn FnMut(&mut Memory, &str, &[i64]) -> i64 + 'a>;
 
 /// All memory there is. The state is at the start, then what the test puts there, and frames.
 pub(super) struct Memory(Vec<u8>);
@@ -50,15 +52,30 @@ enum Flow {
     Return(i64),
 }
 
+thread_local! {
+    static TRANSLATED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Runs a test with the translation to ARM64.
+pub(super) fn translated(test: impl FnOnce()) {
+    TRANSLATED.set(true);
+    test();
+    TRANSLATED.set(false);
+}
+
 pub(super) struct Machine<'a> {
     module: &'a Module,
+    /// Where the translation is, if it is the one to run.
+    code: Option<i64>,
     pub(super) memory: Memory,
     windows: Windows<'a>,
 }
 
 impl<'a> Machine<'a> {
     pub(super) fn new(module: &'a Module, windows: impl FnMut(&mut Memory, &str, &[i64]) -> i64 + 'a) -> Machine<'a> {
-        Machine { module, memory: Memory(vec![0; 16 + module.state_size as usize]), windows: Box::new(windows) }
+        let mut memory = Memory(vec![0; 16 + module.state_size as usize]);
+        let code = TRANSLATED.get().then(|| memory.put(module.translated().bytes()));
+        Machine { module, code, memory, windows: Box::new(windows) }
     }
 
     pub(super) fn state(&self, name: &str) -> i64 {
@@ -69,6 +86,11 @@ impl<'a> Machine<'a> {
         let f = &self.module.functions[name];
         assert_eq!(args.len(), f.params.len(), "{name}");
         let top = self.memory.0.len();
+        if let Some(code) = self.code {
+            let result = machine::call(self.module.translated(), code, &mut self.memory, &mut self.windows, name, args);
+            self.memory.0.truncate(top);
+            return result;
+        }
         let mut names: Vec<HashMap<&str, i64>> = vec![f.params.iter().map(String::as_str).zip(args.iter().copied()).collect()];
         let flow = self.block(&f.body, &mut names);
         self.memory.0.truncate(top);
@@ -112,7 +134,7 @@ impl<'a> Machine<'a> {
                 let v = self.expr(e, names);
                 *names.iter_mut().rev().find_map(|n| n.get_mut(name.as_str())).expect("a variable") = v;
             }
-            Statement::Store(w, p, e) => {
+            Statement::Store(w, p, e) | Statement::Publish(w, p, e) => {
                 let (at, v) = (self.expr(p, names), self.expr(e, names));
                 self.memory.set(at, &v.to_le_bytes()[..size(*w)]);
             }
@@ -151,7 +173,7 @@ impl<'a> Machine<'a> {
             }
             Expr::Text(t) => self.memory.put(t),
             Expr::Function(name) => panic!("the address of {name}"),
-            Expr::Load(w, p) => {
+            Expr::Load(w, p) | Expr::Shared(w, p) => {
                 let at = self.expr(p, names);
                 let mut b = [0; 8];
                 b[..size(*w)].copy_from_slice(self.memory.get(at, size(*w)));
@@ -187,6 +209,14 @@ impl<'a> Machine<'a> {
                 if name == "below" {
                     return ((args[0] as u64) < args[1] as u64).into();
                 }
+                if name == "swap" || name == "cas" {
+                    let old = extended(Width::U32, i32::from_le_bytes(self.memory.get(args[0], 4).try_into().expect("4 bytes")).into());
+                    let new = args[args.len() - 1];
+                    if name == "swap" || old == extended(Width::U32, args[1]) {
+                        self.memory.set(args[0], &new.to_le_bytes()[..4]);
+                    }
+                    return old;
+                }
                 match self.module.foreign.get(name) {
                     Some(f) => {
                         assert_eq!(args.len(), f.params, "{name}");
@@ -218,8 +248,29 @@ fn extended(w: Width, v: i64) -> i64 {
     }
 }
 
+/// The tests below, with the translation to ARM64.
+pub(super) fn on_arm64() {
+    tests::ALL.iter().for_each(translated);
+}
+
 mod tests {
     use super::*;
+
+    pub(super) const ALL: &[fn()] = &[
+        an_error_is_never_a_result,
+        names_that_are_no_text,
+        the_address_without_a_machine_is_this_one,
+        a_secret_leaves_the_cursor_where_it_was,
+        an_interrupted_read_is_not_the_end,
+        a_console_is_ready_when_a_line_is,
+        a_new_file_is_no_link,
+        a_link_is_no_directory,
+        many_sockets_are_waited_for,
+        a_wrong_time_to_wait,
+        the_permission_that_windows_has,
+        a_file_is_not_given_away,
+        the_access_list_of_another_file,
+    ];
 
     fn module() -> Module {
         Module::read(super::super::text(), Has::ALL)

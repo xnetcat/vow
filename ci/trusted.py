@@ -28,7 +28,7 @@ SEARCH = {
 # What is between a program and C, both ways.
 TO_C = [
     *(f"backend/src/{name}.rs" for name in ("a64c", "cabi", "elfdyn", "foreign", "library", "object", "x86c",
-                                         "x86win/coff", "x86win/foreign", "x86win/library")),
+                                         "x86win/coff", "x86win/foreign", "x86win/library", "x86win/arm64/foreign")),
     *(f"lower/src/{name}.rs" for name in ("foreign", "host", "library", "side", "cross")),
 ]
 

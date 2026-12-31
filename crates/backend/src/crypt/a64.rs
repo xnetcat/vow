@@ -6,6 +6,7 @@ use super::{Folding, ENOSYS, FOLDING, K, K1, K512, MOST_ROUNDS, POLY};
 use crate::a64::neon::{self, Bits, V3};
 use crate::a64::{self, Asm, Cc, Else, Logic, Mem, Shift, Step, V0};
 use crate::a64rt::Runtime;
+use crate::x86win::arm64;
 use vow_ir::processor::{AES, FOLD, SHA1, SHA256, SHA512, SHUFFLE};
 use vow_ir::SysOp;
 
@@ -88,10 +89,12 @@ fn store(t: u8, n: u8, i: i64) -> u32 {
 /// First of all in a program, while the stack is as the system made it, and for a library in its `setup`. Every Mac with an ARM64 processor has all of these.
 pub(crate) fn detect(rt: &mut Runtime, asm: &mut Asm) {
     const AT_HWCAP: u64 = 16;
-    if !rt.linux() {
+    if rt.mac() {
         asm.mov_imm(9, AES | SHA256 | SHA1 | SHA512 | FOLD | if rt.way.shuffle { SHUFFLE } else { 0 });
     } else {
-        if rt.way.library {
+        if rt.windows() {
+            arm64::features(rt, asm);
+        } else if rt.way.library {
             // The stack is that of whoever calls the library.
             asm.mov_imm(0, AT_HWCAP as i64);
             rt.libc(asm, "getauxval");

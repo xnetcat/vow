@@ -252,13 +252,21 @@ pub enum Target {
     Arm64Macos,
     X86_64Macos,
     X86_64Windows,
+    Arm64Windows,
     X86_64FreeBsd,
 }
 
 impl Target {
     /// Those that are programs for a machine.
-    pub const NATIVE: [Target; 6] =
-        [Target::X86_64Linux, Target::Arm64Linux, Target::Arm64Macos, Target::X86_64Macos, Target::X86_64Windows, Target::X86_64FreeBsd];
+    pub const NATIVE: [Target; 7] = [
+        Target::X86_64Linux,
+        Target::Arm64Linux,
+        Target::Arm64Macos,
+        Target::X86_64Macos,
+        Target::X86_64Windows,
+        Target::Arm64Windows,
+        Target::X86_64FreeBsd,
+    ];
 
     /// The one whose programs run where this code runs, if there is one.
     pub fn host() -> Option<Target> {
@@ -268,6 +276,7 @@ impl Target {
             ("macos", "aarch64") => Some(Target::Arm64Macos),
             ("macos", "x86_64") => Some(Target::X86_64Macos),
             ("windows", "x86_64") => Some(Target::X86_64Windows),
+            ("windows", "aarch64") => Some(Target::Arm64Windows),
             ("freebsd", "x86_64") => Some(Target::X86_64FreeBsd),
             _ => None,
         }
@@ -275,7 +284,7 @@ impl Target {
 
     /// Whether it is ARM64.
     pub fn arm64(self) -> bool {
-        matches!(self, Target::Arm64Linux | Target::Arm64Macos)
+        matches!(self, Target::Arm64Linux | Target::Arm64Macos | Target::Arm64Windows)
     }
 
     /// The name of a target in messages.
@@ -287,8 +296,13 @@ impl Target {
             Target::Arm64Macos => "ARM64 macOS",
             Target::X86_64Macos => "x86-64 macOS",
             Target::X86_64Windows => "x86-64 Windows",
+            Target::Arm64Windows => "ARM64 Windows",
             Target::X86_64FreeBsd => "x86-64 FreeBSD",
         }
+    }
+
+    pub(crate) fn windows(self) -> bool {
+        matches!(self, Target::X86_64Windows | Target::Arm64Windows)
     }
 
     pub(crate) fn macos(self) -> bool {
@@ -575,6 +589,7 @@ pub fn emit_native_and_stack(program: &Program, options: &Options, target: Targe
         Target::X86_64Linux => emit_x86_64(program, options, target),
         Target::Arm64Linux => emit_arm64(program, options, a64rt::Os::Linux, a64::Reach::FULL),
         Target::Arm64Macos => emit_arm64(program, options, a64rt::Os::Mac, a64::Reach::FULL),
+        Target::Arm64Windows => emit_arm64(program, options, a64rt::Os::Windows, a64::Reach::FULL),
         Target::X86_64Macos | Target::X86_64Windows | Target::X86_64FreeBsd => emit_x86_64(program, options, target),
     }
 }
@@ -585,6 +600,7 @@ fn emit_arm64(program: &Program, options: &Options, os: a64rt::Os, reach: a64::R
     let target = match os {
         a64rt::Os::Linux => Target::Arm64Linux,
         a64rt::Os::Mac => Target::Arm64Macos,
+        a64rt::Os::Windows => Target::Arm64Windows,
     };
     let way = a64opt::Way {
         os,
@@ -601,7 +617,7 @@ fn emit_arm64(program: &Program, options: &Options, os: a64rt::Os, reach: a64::R
     let arm = |origin: Vec<u32>, emit: &dyn Fn(&Nested) -> Result<Native, BackendError>| match os {
         a64rt::Os::Linux => nested(origin, options).emit(emit),
         // The file says how much `main` needs.
-        a64rt::Os::Mac => emit(&nested(origin, options)),
+        a64rt::Os::Mac | a64rt::Os::Windows => emit(&nested(origin, options)),
     };
     on_big_stack(|| {
         // A library has no threads.
@@ -640,7 +656,11 @@ fn emit_arm64(program: &Program, options: &Options, os: a64rt::Os, reach: a64::R
 /// real limits need. For tests.
 #[doc(hidden)]
 pub fn emit_arm64_with_long_branches(program: &Program, options: &Options, target: Target) -> Result<Vec<u8>, BackendError> {
-    let os = if target == Target::Arm64Macos { a64rt::Os::Mac } else { a64rt::Os::Linux };
+    let os = match target {
+        Target::Arm64Macos => a64rt::Os::Mac,
+        Target::Arm64Windows => a64rt::Os::Windows,
+        _ => a64rt::Os::Linux,
+    };
     emit_arm64(program, options, os, a64::Reach::NEAR).map(|(bytes, _)| bytes)
 }
 

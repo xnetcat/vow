@@ -27,9 +27,7 @@ function Install-Vow {
   if ([Environment]::OSVersion.Platform -ne 'Win32NT') { Fail 'this script is for Windows; elsewhere use install.sh' }
   # What the machine is, also where this PowerShell is a program for another one.
   $machine = [Environment]::GetEnvironmentVariable('PROCESSOR_ARCHITECTURE', 'Machine')
-  # Windows 11 on ARM64 runs programs for x86-64.
-  $emulates = $machine -eq 'ARM64' -and [Environment]::OSVersion.Version.Build -ge 22000
-  if ($machine -ne 'AMD64' -and -not $emulates) {
+  if ($machine -notin 'AMD64', 'ARM64') {
     Fail "there is no release for Windows on $machine; build from source: https://github.com/xnetcat/vow"
   }
   $tar = Join-Path ([Environment]::SystemDirectory) 'tar.exe'
@@ -82,6 +80,11 @@ function Install-Vow {
     $sums = @{}
     foreach ($line in Get-Content -LiteralPath "$work\SHA256SUMS") {
       if ($line -match '^([0-9a-fA-F]{64}) [ *](.+)$') { $sums[$Matches[2]] = $Matches[1] }
+    }
+    # Up to 0.3.1 a release has nothing for ARM64, where Windows 11 runs programs for x86-64.
+    $emulates = [Environment]::OSVersion.Version.Build -ge 22000
+    if ($machine -eq 'ARM64' -and ($sums['vow-aarch64-pc-windows-msvc.tar.gz'] -or -not $emulates)) {
+      $target = 'aarch64-pc-windows-msvc'
     }
     # Downloads an archive, checks its sum and unpacks it into a directory of its own.
     $fetch = {

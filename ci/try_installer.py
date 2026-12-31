@@ -24,7 +24,7 @@ WINDOWS = os.name == "nt"
 VOW = "vow.exe" if WINDOWS else "vow"
 TARGETS = {("Linux", "x86_64"): "x86_64-unknown-linux-musl", ("Linux", "aarch64"): "aarch64-unknown-linux-musl",
            ("Darwin", "arm64"): "aarch64-apple-darwin", ("Darwin", "x86_64"): "x86_64-apple-darwin",
-           ("Windows", "AMD64"): "x86_64-pc-windows-msvc"}
+           ("Windows", "AMD64"): "x86_64-pc-windows-msvc", ("Windows", "ARM64"): "aarch64-pc-windows-msvc"}
 
 
 class Quiet(http.server.SimpleHTTPRequestHandler):
