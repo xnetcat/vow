@@ -165,7 +165,7 @@ impl Gen<'_> {
                     }
                 };
             }
-            Act::Sum => unreachable!("only for ARM64"),
+            Act::Sum | Act::SumBoth => unreachable!("only for ARM64"),
         };
         if act == SimdOp::Splat {
             return self.splat(lanes, wide, d, self.src(args[0]));

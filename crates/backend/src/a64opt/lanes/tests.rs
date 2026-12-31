@@ -363,3 +363,22 @@ fn the_highest_bits_of_all_lanes_come_together() {
         }
     }
 }
+
+#[test]
+fn the_highest_bits_of_32_bytes_come_together_at_once() {
+    let mut seed = 9;
+    for (d, a, b) in [(1, 2, 3), (2, 2, 2), (0, 31, 1)] {
+        for _ in 0..500 {
+            let x = [operand(&mut seed, Lanes::U8), operand(&mut seed, Lanes::U8)];
+            let mut r = Regs { x: [0; 32], v: [0; 32] };
+            for (to, x) in [(b, &x[1]), (a, &x[0])] {
+                r.v[to as usize] = u128::from_le_bytes(std::array::from_fn(|k| if x[k] >> 7 == 1 { 1 << (k % 8) } else { 0 }));
+            }
+            let what = Lanewise { act: Act::SumBoth, lanes: Lanes::U8, wide: false };
+            let code = super::lanes(what, d, [Arg::R(a + V0), Arg::R(b + V0), Arg::Count(0)]);
+            code.iter().for_each(|i| step(&mut r, *i));
+            let second = &x[usize::from(a != b)];
+            assert_eq!(r.x[d as usize] as i64, meaning::bits(Lanes::U8, &x[0]) | meaning::bits(Lanes::U8, second) << 16);
+        }
+    }
+}

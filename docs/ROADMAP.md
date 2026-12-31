@@ -101,11 +101,11 @@ links. The order within a part is not a schedule. Times compared with other lang
   and written again in every round, because vectors of 32 bytes that a loop carries are split. AVX-512, VPCLMULQDQ and the x86-64 instructions for SHA-512 are not used.
 - **Which functions run in another way on some processors** is a table in the compiler ([`internals/speed.md`](internals/speed.md), 11). A program cannot add its own.
 - **gzip packs texts under 10 KB** at `usual` in 1.0 to 1.5 times the cycles of 0.2, up to 13% smaller. `Level.fast` packs as well as libdeflate's first level in 1.2 to 1.6 times its cycles.
-- **On ARM64 two operations on vectors that a program names take several instructions** ([`internals/arm64.md`](internals/arm64.md#vectors-that-a-program-names)).
 - **Maps lose to C**, because keys and values are kept apart from the index: a lookup is two dependent
   memory accesses.
-- **Straight-line code is vectorised four numbers at a time only with AVX2.** AVX-512 is not used. Divisions by unknown numbers are
-  not vectorised, and floats are only added in another order by `std/sums.vow`.
+- **Straight-line code is vectorised four numbers of 8 bytes at a time only with AVX2**, and four floats of 4 bytes only where they are written next to each other. The product of two matrices of four by four takes 2.7 times
+  the time of C. AVX-512 is not used, because CI cannot test it in every run ([`internals/vectors.md`](internals/vectors.md#avx-512-a-plan-not-built)).
+- **Integers above 2^50 are divided one at a time**, and on ARM64 all that are not known to have 32 bits.
 - **A quotient of 128 bits takes two divisions of 64 bits and their corrections on ARM64 and in WebAssembly** (`u64.div_wide`, for `i128.mul_div` and `i128.show`), which have no instruction for
   128 bits by 64. x86-64 has one. By a constant, as in `i128.show`, two products would do.
 - **The register allocator parts a value's life only at calls** and around loops. Between them a value is in one place.

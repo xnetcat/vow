@@ -422,7 +422,7 @@ fn ordered(act: Act) -> bool {
     use SimdOp::{Div, Join, Le, Lt, Narrow, Shuffle, Sub, SubSat};
     match act {
         Act::Ir(op) => matches!(op, Sub | SubSat | Div | Lt | Le | Narrow | Join | Shuffle),
-        Act::Blend | Act::AndNot | Act::Repeat | Act::Table | Act::Steps => true,
+        Act::Blend | Act::AndNot | Act::Repeat | Act::Table | Act::Steps | Act::SumBoth => true,
         Act::Spread | Act::Sum => false,
     }
 }

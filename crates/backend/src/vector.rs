@@ -26,24 +26,25 @@
 //!
 //! - `first.rs`: the first turns of a search, which stay scalar.
 //! - `graph.rs`: the loop's body as an expression graph.
-//! - `lower.rs`: from that to vector instructions.
+//! - `lower.rs`: from that to vector instructions; `quotient.rs`: divisions of integers.
 //! - `x86.rs`, `arm.rs` with `words.rs`, `wasm.rs`: registers and encodings.
 
 pub(crate) mod arm;
 mod first;
 mod graph;
 mod lower;
+mod quotient;
 pub(crate) mod wasm;
 mod words;
 pub(crate) mod x86;
 
 use crate::middle::{each_of, Module};
-use crate::mir::{BinOp, Block, Cc, Cfg, Class, Cond, ConvOp, Edge, Fun, Inst, Map, Op, Term, B, NONE, V};
+use crate::mir::{BinOp, Block, Cc, Cfg, Class, Cond, ConvOp, Edge, FBinOp, FUnOp, Fun, Inst, Map, Op, Term, B, NONE, V};
 use crate::mopt::disp_ok;
 use crate::range::{self, Range, ALL};
 use crate::{BackendError, Vectors, Workers};
 use first::First;
-use graph::{add_value, Body, Linear, ReduceOp, Sym, Update, DIVISION, FALSE, TRUE};
+use graph::{add_value, Body, Linear, ReduceOp, Sym, Update, DIVISION, FALSE, QUOTIENT, TRUE};
 use lower::Place;
 use std::sync::Arc;
 
@@ -170,6 +171,12 @@ enum Vop {
     Shl(Lane, u8),
     ShrU(Lane, u8),
     ShrS(Lane, u8),
+    /// `Shl`, `ShrU` or `ShrS` of each lane by its own number, which is below 64: one that no bit is left of gives 0, or the sign (AVX2).
+    /// On ARM64 the lowest byte of `b` counts, and there is only `Shl` and `ShrS`, which go to the right by a negative number.
+    By(BinOp, Lane),
+    /// The same with one number for all lanes, the integer in the lower half of `b` (SSE2), or in its lowest lane (Wasm, below the
+    /// bits of a lane).
+    All(BinOp, Lane),
     Eq(Lane),
     /// Signed.
     Greater(Lane),
@@ -289,6 +296,8 @@ enum Vop {
     FSub(Lane),
     FMul(Lane),
     FDiv(Lane),
+    /// The same for the lowest lanes. What is in the others does not matter, and neither does it for the operands.
+    First(FBinOp, Lane),
     /// On x86 the instruction, which is no `FMin`: see `Lower::float_bin`.
     FMin(Lane),
     FMax(Lane),
@@ -300,6 +309,10 @@ enum Vop {
     Round(Lane, u8),
     /// Signed numbers of 32 bits to floats; to binary64 those in the low half.
     FromI32(Lane),
+    /// Floats to signed integers of 32 bits, towards 0; from binary64 in the low half, and zeros above.
+    ToI32(Lane),
+    /// The same from binary64 to 64 bits (ARM64).
+    ToI64,
     /// From the low half: binary32 to binary64.
     FromF32,
     /// To binary32, in the low half.
@@ -312,6 +325,8 @@ enum Vop {
         exact: bool,
         before: u32,
     },
+    /// Ends the vector loop, with whole rounds done, if `a & b` has any bit (AVX2 and Wasm).
+    LeaveAny,
     /// Puts the lowest lane of `a` together with what the reduction is so far. For floats, which
     /// began with that, and for `ReduceOp::Last` it is the result.
     Out(Out),
@@ -476,7 +491,7 @@ fn hopeless(f: &Fun, blocks: &[B]) -> bool {
             return true;
         }
         // Also a word that threads share.
-        if !i.pure() && i.access().is_none() {
+        if !i.pure() && i.access().is_none() && !matches!(i, Inst::Div { .. }) {
             return true;
         }
     }
@@ -599,6 +614,13 @@ impl Front {
             });
         }
         all.map_or(Op::I(c), |a| self.bin(BinOp::Add, a, Op::I(c)))
+    }
+
+    /// A constant in a register, for those that an instruction has no room for.
+    fn constant(&mut self, val: i64) -> Op {
+        let dst = self.fresh();
+        self.insts.push(Inst::Const { dst, val });
+        Op::V(dst)
     }
 
     /// Goes on only if `c` holds; `None` if it never does.
@@ -783,6 +805,7 @@ fn plan(
 
     // The vector loops.
     let widths = lower::plan(&body)?;
+    let limits = quotient::limits(&body, &widths, &body.late)?;
     let mut values = Vec::new();
     // The best loop for each kind of vector, and the plain one for what that leaves.
     let mut found: Vec<(Option<Version>, Version)> = Vec::new();
@@ -794,12 +817,14 @@ fn plan(
         if *isa == Isa::Words && (!found.is_empty() || !widths.whole()) {
             continue;
         }
-        let Some(one) = lower::lower(&body, &widths, &places, *isa, 1, &mut values) else { continue };
-        if !fits(&one) || !always && !pays(&one, body.cost) || on_arm(*isa) && !arm::fits(&one) {
+        let Some(one) = lower::lower(&body, &widths, &limits, &places, *isa, 1, &mut values) else { continue };
+        if !fits(&one) || !always && saving(&body, &one).is_none() || on_arm(*isa) && !arm::fits(&one) {
             continue;
         }
         let copies: u32 = match weight(&one) {
             _ if search => 1,
+            // One addition waits for the other in every copy.
+            _ if body.updates.iter().any(|u| matches!(u, Update::Chain(_))) => 1,
             // Half as wide as the registers of AVX2, and twice as many.
             0..=10 if *isa == Isa::Neon => 4,
             0..=20 if on_arm(*isa) => 2,
@@ -811,7 +836,7 @@ fn plan(
         // The narrower loop of x86 only takes what the wide one leaves.
         let copies = if found.is_empty() { copies } else { 1 };
         let more = [4, 2].into_iter().filter(|c| *c <= copies).find_map(|c| {
-            lower::lower(&body, &widths, &places, *isa, c, &mut values)
+            lower::lower(&body, &widths, &limits, &places, *isa, c, &mut values)
                 .filter(|v| fits(v) && 2 * u128::from(v.turns) <= most && (!on_arm(*isa) || arm::fits(v)))
         });
         found.push((more, one));
@@ -834,10 +859,19 @@ fn plan(
     let last = versions.last()?;
     let rounds = u128::from(last.turns);
     // What is done once has to be worth it, too: the tests, the call, and what is around the loop.
-    let gain = f64::from(body.cost) - f64::from(weight(last)) / f64::from(last.turns);
+    let gain = saving(&body, last).unwrap_or(f64::from(body.cost) - f64::from(weight(last)) / f64::from(last.turns));
     let pairs = groups.iter().enumerate().map(|(k, a)| groups[k + 1..].iter().filter(|b| a.store || b.store).count()).sum::<usize>();
     let setup = (last.setup.len() + last.flush.len() + last.finish.len() + 12 + 2 * groups.len() + 5 * pairs) as f64;
-    let least = ((setup / gain).ceil() as i64).max(last.turns.into());
+    let mut least = ((setup / gain).ceil() as i64).max(last.turns.into());
+    if !limits.each.is_empty() {
+        // The first number may be one that ends the vector loop at once. Then what it has cost has to be little beside the scalar loop.
+        least = least.max((16.0 * setup / f64::from(body.cost)).ceil() as i64);
+    }
+    let shifts = |v: &Version| v.body.iter().any(|i| matches!(i.op, Vop::By(..) | Vop::All(..)));
+    if shifts(last) {
+        // Bytes that become one word are up to seven turns. One round and what is left over took longer than the scalar loop for them.
+        least = least.max(2 * i64::from(last.turns));
+    }
     if rounds > most || least as u128 > most {
         return None;
     }
@@ -888,6 +922,14 @@ fn plan(
     let stride = i64::try_from(step).ok()?;
     let enough = Op::I((least - 1).checked_mul(stride)?);
     front.test(Cond::cmp(if closed { Cc::Ge } else { Cc::G }, far, enough))?;
+    for (u, o) in body.updates.iter().zip(&entry) {
+        if matches!(u, Update::Chain(c) if c.test) {
+            let dst = front.fresh();
+            front.floats.push(dst);
+            front.insts.push(Inst::FUn { op: FUnOp::Narrow, dst, a: *o });
+            front.test(Cond::cmp(Cc::FEq, Op::V(dst), *o))?;
+        }
+    }
     let often = front.blocks.len();
     // The turns behind the first one, and that. `far` is not 0 here, and may be so large that
     // nothing can be added to it.
@@ -907,6 +949,13 @@ fn plan(
         front.bin(BinOp::Add, others, Op::I(1))
     };
     front.insts.extend(later);
+    // Such a value may be one of those that the loop computes in every turn.
+    for (v, r) in &limits.once {
+        let least = front.constant(r.lo);
+        let x = front.bin(BinOp::Sub, Op::V(*v), least);
+        let count = front.constant(r.hi - r.lo + 1);
+        front.test(Cond::cmp(Cc::UL, x, count))?;
+    }
 
     let ptrs: Vec<Op> = groups.iter().zip(&bases).map(|(g, b)| front.sum(&g.terms, *b)).collect();
     in_memory(&body, &groups, &bases, &ptrs, count, &mut front)?;
@@ -940,8 +989,9 @@ fn plan(
             Update::Step(_) => continue,
             Update::Reduce(r) => r.op,
             Update::Last(_) => ReduceOp::Last,
+            Update::Chain(_) => ReduceOp::Chain,
         };
-        args.push(bits(&mut front, *o, matches!(op, ReduceOp::FMin | ReduceOp::FMax)));
+        args.push(bits(&mut front, *o, op.float()));
         reductions.push(op);
     }
     let kernel = Kernel {
@@ -984,6 +1034,7 @@ fn weight(v: &Version) -> u32 {
         op if v.isa == Isa::Words => words::cost(op),
         // `movmskpd`, a test and a jump.
         Vop::Leave { .. } => 3,
+        Vop::LeaveAny => 2,
         Vop::MulHigh16 | Vop::MulHigh32 if v.isa == Isa::Neon => 3,
         // The address is one more.
         Vop::LoadLane(..) | Vop::Reverse(_) if v.isa == Isa::Neon => 2,
@@ -993,9 +1044,57 @@ fn weight(v: &Version) -> u32 {
     v.body.iter().map(own).sum::<u32>() + 2
 }
 
-/// Whether a version is a quarter faster than the scalar loop, at a guess.
-fn pays(v: &Version, scalar: u32) -> bool {
-    5 * weight(v) < 4 * scalar * v.turns
+/// The instructions that a version saves in a turn, if it is a quarter faster than the scalar loop, at a guess.
+fn saving(body: &Body, v: &Version) -> Option<f64> {
+    let turns = f64::from(v.turns);
+    if let Some((scalar, vector)) = in_order(body, v) {
+        return (scalar > 1.25 * vector).then_some((scalar - vector) * PER_CYCLE);
+    }
+    // ARM64 divides integers faster than most others do.
+    let cost = body.cost - if on_arm(v.isa) { body.quotients * (QUOTIENT - 6) } else { 0 };
+    (5 * weight(v) < 4 * cost * v.turns).then(|| f64::from(cost) - f64::from(weight(v)) / turns)
+}
+
+/// Instructions in a cycle, where nothing waits.
+const PER_CYCLE: f64 = 3.0;
+
+/// The cycles of a turn of the scalar loop and of the version, if floats go one after the other into a variable ([`Update::Chain`]).
+///
+/// Each step waits for the one before, in both loops. So a sum of numbers that are just there, or of products, gains nothing: the
+/// other work of the turn has to take longer than these steps, or be a division, for which there is one unit that takes them
+/// one after the other. The numbers are those of processors of the last ten years, towards the ones that gain less.
+fn in_order(body: &Body, v: &Version) -> Option<(f64, f64)> {
+    let arm = on_arm(v.isa);
+    // Cycles of a step, and how long a division keeps its unit busy, of one number and of a register of 16 bytes.
+    let (step, division) = if arm { (3.0, 2.0) } else { (3.5, 4.5) };
+    // Processors for ARM64 begin more at once.
+    let per_cycle = if arm { 5.0 } else { PER_CYCLE };
+    let (mut sure, mut all, mut any) = (0f64, 0f64, false);
+    let mut same = true;
+    for u in &body.updates {
+        let Update::Chain(c) = u else { continue };
+        let time = |always: bool| {
+            let each = c.links.iter().filter(|l| l.always || !always);
+            each.map(|l| if l.op == FBinOp::Div { 4.0 * step } else { step }).sum::<f64>()
+        };
+        any = true;
+        same &= c.links.iter().all(|l| l.always);
+        sure = sure.max(time(true));
+        all = all.max(time(false));
+    }
+    if !any {
+        return None;
+    }
+    let divisions = v.body.iter().filter(|i| matches!(i.op, Vop::FDiv(_) | Vop::FSqrt(_))).count() as f64;
+    let registers = f64::from(v.isa.bytes() / 16);
+    let plain = f64::from(weight(v)) - divisions * f64::from(DIVISION) * registers;
+    let vector = (plain / per_cycle).max(divisions * registers * division) / f64::from(v.turns);
+    // The scalar loop may have few turns that take a step under a condition, and what goes into it: only its instructions
+    // count then. (It rounds to binary32 as a part of the operation, but not in WebAssembly.)
+    let rounded = if v.isa == Isa::Wasm { 0 } else { body.roundings };
+    let plain = f64::from((body.cost - body.divisions * DIVISION).saturating_sub(rounded)) / per_cycle;
+    let scalar = if same { plain.max(f64::from(body.divisions) * division) } else { plain };
+    Some((scalar.max(sure), vector.max(all)))
 }
 
 /// Tests that what the vector loop may read though the scalar loop does not lies in the memory.
@@ -1171,17 +1270,18 @@ impl Made {
                     rets.push(front.fresh());
                     Op::V(front.nv - 1)
                 }
-                Update::Reduce(r) => {
+                Update::Reduce(_) | Update::Chain(_) => {
                     let ret = front.fresh();
                     rets.push(ret);
                     let mut x = Op::V(ret);
-                    if matches!(r.op, ReduceOp::FMin | ReduceOp::FMax) {
+                    let wrap = if let Update::Reduce(r) = u { r.wrap } else { None };
+                    if matches!(u, Update::Chain(_)) || matches!(u, Update::Reduce(r) if r.op.float()) {
                         let dst = front.fresh();
                         front.floats.push(dst);
                         insts.push(Inst::Conv { op: ConvOp::FromBits, dst, a: x });
                         x = Op::V(dst);
                     }
-                    if let Some(w) = r.wrap {
+                    if let Some(w) = wrap {
                         x = with(&mut front, &mut insts, |f| {
                             if w.signed {
                                 let up = Op::I(64 - i64::from(w.bits));

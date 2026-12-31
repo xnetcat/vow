@@ -245,3 +245,54 @@ fn a_division_by_zero_ends_the_program_also_without_a_result() {
     fails(divide(true, "1f 20 03 d5"), "the program has to end, and goes on");
     divide(false, "1f 20 03 d5").unwrap();
 }
+
+/// The conversions and the test that divisions of integers in lanes need.
+#[test]
+fn whole_numbers_of_lanes_are_those_of_the_floats() {
+    // A float from 4 up to 8, whose fraction is made of the operand: mov rax, rdi; shl rax, 12; or rax, 0x401; ror rax, 12;
+    // movq xmm0, rax; cvttpd2dq xmm0, xmm0; movd eax, xmm0; sub eax, 4
+    let two = |from: u8, text: &str| means(Arch::X86_64, Meaning::Extract { signed: false, from, width: 2 }, &[RDI, RAX], 1, text);
+    let long = |to: &str| format!("48 89 f8 48 c1 e0 0c 48 0d 01 04 00 00 48 c1 c8 0c 66 48 0f 6e c0 {to} 66 0f 7e c0 83 e8 04");
+    two(50, &long("66 0f e6 c0")).unwrap();
+    // The other two instructions with this code: cvtpd2dq, which rounds and which nobody here makes, and cvtdq2pd
+    fails(two(50, &long("f2 0f e6 c0")), "no instruction the validator knows");
+    fails(two(50, &long("f3 0f e6 c0")), OTHER);
+    // The same with 32 bits: cvttps2dq
+    let short = |to: &str| format!("89 f8 c1 e0 09 0d 81 00 00 00 c1 c8 09 66 0f 6e c0 {to} 66 0f 7e c0 83 e8 04");
+    two(21, &short("f3 0f 5b c0")).unwrap();
+    fails(two(21, &short("66 0f 5b c0")), "no instruction the validator knows");
+    fails(two(21, &short("0f 5b c0")), OTHER);
+    // vmovq xmm0, rdi; vmovq xmm1, rsi; vpxor xmm0, xmm0, xmm1; vptest xmm0, xmm0; sete al; movzx eax, al
+    let equal = Meaning::Ask(Asks::Whole(Test { and: false, is: Is::Same, made: false }));
+    let test = |jump: &str| x86(equal, &format!("c4 e1 f9 6e c7 c4 e1 f9 6e ce c5 f9 ef c1 c4 e2 79 17 c0 0f {jump} c0 0f b6 c0"));
+    test("94").unwrap();
+    fails(test("95"), OTHER);
+    // vmovq xmm0, rdi; vmovq xmm1, rsi; vpsllvq xmm0, xmm0, xmm1; vmovq rax, xmm0: a shift by 64 or more gives 0, so the number
+    // is taken modulo 64 first: and esi, 63
+    let by = |op: &str| x86(Meaning::Whole(Whole::Shl), &format!("83 e6 3f c4 e1 f9 6e c7 c4 e1 f9 6e ce {op} c4 e1 f9 7e c0"));
+    by("c4 e2 f9 47 c1").unwrap();
+    fails(by("c4 e2 79 47 c1"), OTHER);
+    fails(by("c4 e2 f9 45 c1"), OTHER);
+    // fcvtzs v0.2d, v0.2d; umov x0, v0.d[0]
+    let whole = |text: &str| means(Arch::Arm64, Meaning::ToInt, &[32, 0], 1, text);
+    whole("00 b8 e1 4e 00 3c 08 4e").unwrap();
+    // fcvtzs v0.4s
+    fails(whole("00 b8 a1 4e 00 3c 08 4e"), OTHER);
+}
+
+#[test]
+fn two_short_floats_are_put_next_to_each_other() {
+    // movd xmm0, edi; movd xmm1, esi; unpcklps xmm0, xmm1; movq rax, xmm0
+    let zip = |text: &str| x86(Meaning::Zip, &format!("66 0f 6e c7 66 0f 6e ce {text}"));
+    zip("0f 14 c1 66 48 0f 7e c0").unwrap();
+    // The other way round, two of 64 bits, and the first one alone.
+    fails(zip("0f 14 c8 66 48 0f 7e c8"), OTHER);
+    fails(zip("66 0f 14 c1 66 48 0f 7e c0"), "the code does not use operand 1");
+    fails(zip("66 48 0f 7e c0"), "the code does not use operand 1");
+    // zip1 v0.2s, v0.2s, v1.2s; umov x0, v0.d[0]
+    let zip = |text: &str| means(Arch::Arm64, Meaning::Zip, &[32, 33, 0], 1, &format!("{text} 00 3c 08 4e"));
+    zip("00 38 81 0e").unwrap();
+    // With its operands exchanged, and zip2, which takes the upper ones.
+    fails(zip("20 38 80 0e"), OTHER);
+    fails(zip("00 78 81 0e"), OTHER);
+}

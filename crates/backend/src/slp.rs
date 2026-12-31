@@ -27,6 +27,7 @@
 //!   this block. (Without proofs of the bounds, when each access is tested, the pass does not run.)
 
 pub(crate) mod four;
+pub(crate) mod short;
 
 use crate::freq::{frequencies, Asks};
 use crate::mir::{Addr, BinOp, Block, Cfg, Class, Edge, Elem, FBinOp, FUnOp, Fun, Inst, Lists, Map, Op, Term, WideOp, B, NONE, V};
@@ -518,6 +519,7 @@ impl Slp<'_> {
         let mut long: [Vec<V>; 2] = [Vec::new(), Vec::new()];
         for i in &f.blocks[b as usize].insts {
             match i {
+                _ if self.short(i) => {}
                 Inst::FBin { op: FBinOp::Div, dst, .. } if !self.four => long[0].push(*dst),
                 Inst::FUn { op: FUnOp::Sqrt, dst, .. } if !self.four => long[1].push(*dst),
                 Inst::Wide { op: WideOp::Float(FBinOp::Div), dst, .. } if self.four => long[0].push(*dst),
@@ -538,6 +540,28 @@ impl Slp<'_> {
                 }
             }
         }
+    }
+
+    /// Whether `i` is a division or a square root of floats of 32 bits, with a result that is only wanted with 32 bits. `single.rs` does
+    /// that in less time than one half of a pair takes with its conversions, and [`short`] four at a time.
+    fn short(&self, i: &Inst) -> bool {
+        let (dst, a, b) = match *i {
+            Inst::FBin { op: FBinOp::Div, dst, a, b } => (dst, a, b),
+            Inst::FUn { op: FUnOp::Sqrt, dst, a } => (dst, a, a),
+            _ => return false,
+        };
+        let of = |o: Op| match o {
+            Op::F(k) => crate::float::from_f32(crate::float::to_f32(k)) == k,
+            Op::V(v) => {
+                matches!(self.inst(v), Some((_, _, Inst::FUn { op: FUnOp::Narrow, .. } | Inst::LoadAs { elem: Elem::F32, .. })))
+            }
+            Op::I(_) => false,
+        };
+        let ends = |&(b, k): &(B, u32)| {
+            let i = self.f.blocks[b as usize].insts.get(k as usize);
+            matches!(i, Some(Inst::FUn { op: FUnOp::Narrow, .. } | Inst::StoreAs { elem: Elem::F32, .. }))
+        };
+        of(a) && of(b) && self.users[dst as usize].iter().all(ends)
     }
 
     fn seed_values(&mut self, lanes: [V; 2]) -> bool {

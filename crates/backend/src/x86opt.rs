@@ -1471,6 +1471,10 @@ impl Gen<'_> {
                 let m = self.a.mask(bits);
                 self.three(0, opcode, d, a, m);
             }
+            SingleOp::Zip => {
+                // `Inst::operands` asks for a register.
+                self.three(0, 0x14, d, a, Rm::R(in_reg(b))); // unpcklps
+            }
             SingleOp::Shorten | SingleOp::Lengthen => {
                 self.load(d, a, true);
                 let from = if op == SingleOp::Shorten { SD } else { SS };

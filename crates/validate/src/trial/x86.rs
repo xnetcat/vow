@@ -171,6 +171,15 @@ impl Flags {
     }
 }
 
+/// A float without its fraction as a whole number of 32 bits. The least number stands for what does not fit and for a NaN.
+fn whole(a: f64) -> u64 {
+    if (-2_147_483_648.0..2_147_483_648.0).contains(&a.trunc()) {
+        a as i32 as u32 as u64
+    } else {
+        1 << 31
+    }
+}
+
 impl Processor {
     pub(super) fn new() -> Processor {
         Processor { ints: [NEVER; 16], floats: [[NEVER; 4]; 16], flags: Flags::default() }
@@ -672,6 +681,15 @@ impl Processor {
                 self.flags = Flags::floats(float(get(&old, bits, 0), bits), float(get(&b, bits, 0), bits));
                 return Ok(());
             }
+            (2, 0x17) => {
+                // Whether they have no bit in common, and whether the first one has all bits of the second.
+                let b = self.wide(m, rm, all_bytes)?;
+                let words = 0..all_bytes / 8;
+                let none = |f: &dyn Fn(usize) -> u64| words.clone().all(|k| f(k) == 0);
+                self.flags = Flags { zero: Some(none(&|k| old[k] & b[k])), carry: Some(none(&|k| !old[k] & b[k])), ..Flags::of(1, 1) };
+                self.flags.parity = Some(false);
+                return Ok(());
+            }
             (1, 0x50 | 0xD7) => {
                 let bits = if op == 0xD7 {
                     8
@@ -782,6 +800,15 @@ impl Processor {
                 let a = self.wide(m, rm, all_bytes / 2)?;
                 each(64, all_bytes, |k| (signed(&a, 32, k) as f64).to_bits())
             }
+            // To whole numbers, without the fraction. What does not fit gives the least number.
+            (1, 0x5B) if x.pp == 2 => {
+                let a = self.wide(m, rm, all_bytes)?;
+                each(32, all_bytes, |k| whole(float(get(&a, 32, k), 32)))
+            }
+            (1, 0xE6) if x.pp == 1 => {
+                let a = self.wide(m, rm, all_bytes)?;
+                each(32, all_bytes / 2, |k| whole(f64::from_bits(a[k])))
+            }
             (1, 0x63 | 0x67 | 0x6B) => {
                 let b = self.wide(m, rm, all_bytes)?;
                 let from = if op == 0x6B { 32 } else { 16 };
@@ -840,6 +867,13 @@ impl Processor {
             (1, 0xD1..=0xD3 | 0xE1 | 0xE2 | 0xF1..=0xF3) => {
                 let by = self.wide(m, rm, 16)?[0];
                 shift(&first, 8 << (op & 3), all_bytes, by, usize::from((op >> 4) - 0xD))
+            }
+            (2, 0x45..=0x47) => {
+                let (by, bits) = (self.wide(m, rm, all_bytes)?, if c.p.wide { 64 } else { 32 });
+                each(bits, all_bytes, |k| {
+                    let one = [get(&first, bits, k), 0, 0, 0];
+                    shift(&one, bits, 8, get(&by, bits, k), usize::from(op - 0x45))[0]
+                })
             }
             (1, 0xC4) => {
                 let n = self.read(m, rm, if let Rm::R(_) = rm { 4 } else { 2 }, true)?;
