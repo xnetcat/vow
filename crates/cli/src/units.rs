@@ -463,6 +463,10 @@ pub fn check(dir: &Path, loaded: &Loaded, recheck: bool) -> Result<Checked, Stri
     // What is reached is read from the units, and what is damaged there [`damaged`] says.
     if checked.ok() {
         checked.diags = check_limits(&Effects::new(&checked, loaded));
+        // As in `check_loaded`.
+        if !checked.ok() {
+            checked.replaced.clear();
+        }
     }
     Ok(checked)
 }

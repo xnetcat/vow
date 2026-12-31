@@ -838,7 +838,9 @@ proc websocket.drop_sender(s: websocket.Sender) {
   shared.drop(c, websocket.drop_out)
 }
 
-proc websocket.post_as(ref s: websocket.Sender, kind: i64, ref t: Str) -> io.Done {
+// Sends a whole message. No other kind of frame goes this way: after a goodbye that waits for the end of a message more would follow.
+proc websocket.post_as(ref s: websocket.Sender, kind: i64, ref t: Str) -> io.Done
+  where kind == websocket.text_frame() || kind == websocket.binary_frame() {
   let code = shared.use(s.c, Unit.unit, proc(o, u) => {
     let put(o, code) = websocket.put_between(o, kind, t);
     shared.Did.did(o, code)

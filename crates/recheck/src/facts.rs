@@ -306,6 +306,10 @@ fn look(m: &Machine, t: &TermRef, scope: usize, under: u32, left: &mut u32, h: &
             h.write(field.as_bytes());
             part(scrut, 0, h)?;
         }
+        Term::Str { bytes, .. } => {
+            h.write_u8(9);
+            h.write(bytes);
+        }
         _ => h.write_u8(8),
     }
     Ok(())
@@ -454,5 +458,22 @@ mod tests {
         assert!(one((3, 0), (3, 0)) && one((3, 0), (5, 2)) && one((5, 4), (1, 0)));
         assert!(!one((3, 0), (3, 1)) && !one((3, 0), (5, 0)) && !one((3, 2), (5, 2)));
         assert!(!one((1, 2), (1, 2)) && !one((1, 2), (1, 5)) && !one((1, 5), (3, 0)));
+    }
+
+    /// Whatever stands apart in a call is looked up apart: else a proof about thousands of texts compares each with all before it.
+    #[test]
+    fn calls_with_other_arguments_are_looked_up_apart() {
+        let globals = Default::default();
+        let m = Machine::new(&globals, 1_000, Span::NONE);
+        let seen = |arg: TermRef| {
+            let mut h = FastHasher::default();
+            look(&m, &apps(mk(Term::Var { idx: 0, span: Span::NONE }), &[arg]), 1, 0, &mut LOOKED_AT.clone(), &mut h).expect("enough fuel");
+            h.finish()
+        };
+        let text = |s: &str| seen(mk(Term::Str { bytes: s.as_bytes().into(), span: Span::NONE }));
+        let number = |value| seen(mk(Term::Int { value, span: Span::NONE }));
+        assert_eq!((text("s0"), number(7)), (text("s0"), number(7)));
+        let all = [text(""), text("s0"), text("s1"), text("s00"), number(0), number(1)];
+        assert_eq!(all.iter().collect::<std::collections::HashSet<_>>().len(), all.len(), "{all:?}");
     }
 }

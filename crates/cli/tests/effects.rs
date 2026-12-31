@@ -519,15 +519,19 @@ fn what_is_kept_of_files_knows_the_limits() {
     for (app, deep, fine) in &cases {
         let dir = packages(app, DEEP, deep);
         let main = dir.path("app/main.vow");
+        let more = "fn one(n: i64) -> i64 { n + 0 }\nfn same(n: i64) -> i64 { n }\ncompile fn same.is(n: i64) -> Eq(i64, one(n), same(n)) { auto }\n";
+        put(&dir, "app/main.vow", &(std::fs::read_to_string(&main).expect("read") + more));
         vow_kernel::with_big_stack(|| {
             let loaded = vow_cli::load::load(&main.to_string_lossy(), None, vow_cli::FIRST_USER_FILE).expect("it loads");
             assert!(loaded.diags.is_empty() && !loaded.limits.is_empty(), "{:?}", loaded.diags);
             let all = vow_cli::check_loaded(Box::new(vow_cache::CachedEnv::with_recheck(None)), &loaded);
             assert_eq!(all.diags.is_empty(), *fine, "{:?}", all.diags);
             assert!(all.diags.iter().all(|d| d.code == "E5050"), "{:?}", all.diags);
+            // Of a program that is refused nothing runs instead of anything.
+            assert_eq!(all.replaced.len(), usize::from(*fine));
             for _ in 0..2 {
                 let kept = vow_cli::units::check(&dir.path("cache"), &loaded, true).expect("it is checked from the units");
-                assert_eq!((&kept.said, &kept.diags), (&all.said, &all.diags), "{app} | {deep}");
+                assert_eq!((&kept.said, &kept.diags, &kept.replaced), (&all.said, &all.diags, &all.replaced), "{app} | {deep}");
             }
         });
     }
