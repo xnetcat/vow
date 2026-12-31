@@ -507,7 +507,7 @@ impl<'g> Checker<'g> {
             fty = self.m.subst1(cod, a)?;
         }
         if let Some(name) = rec_call {
-            self.obligations(ctx, &name, &args, t.span())?;
+            self.obligations(ctx, t, &name, &args)?;
         }
         if mode == Mode::Runtime {
             self.projection_use(ctx, &head, args.len(), &fty, t.span(), pos)?;
@@ -930,27 +930,41 @@ impl<'g> Checker<'g> {
             Why::Unproved => return self.unproved(E_AUTO_UNPROVED, span, "the solver did not prove the goal of `auto`"),
             Why::NoFact => return err(E_AUTO_GOAL, span, "the goal of `auto` is not an arithmetic fact"),
         }
-        if let Some(all) = &self.m.g.reasons {
-            let reason = match why {
-                Why::Facts(form, from) => {
-                    let own = Machine::new(self.m.g, self.for_reasons, span);
-                    own.depth.set(self.m.depth.get());
-                    let found = unless_too_much(ctx, |ctx| reason(&own, ctx, goal, form, from));
-                    self.for_reasons = own.fuel();
-                    found?
-                }
-                _ => Some(Reason::Equal),
-            };
-            if let (Some(reason), Ok(scope)) = (reason, u32::try_from(ctx.len())) {
-                all.borrow_mut().insert((vow_core::written::address(t), scope), reason);
+        if self.m.g.reasons.is_some() {
+            if let Some(reason) = self.found(ctx, goal, why, span)? {
+                self.keep(t, ctx.len(), reason);
             }
         }
         Ok(())
     }
 
+    fn keep(&self, t: &TermRef, scope: usize, reason: Reason) {
+        if let Some(all) = &self.m.g.reasons {
+            let scope = u32::try_from(scope).unwrap_or(u32::MAX);
+            vow_core::written::note(&mut all.borrow_mut(), (vow_core::written::address(t), scope), reason);
+        }
+    }
+
+    /// The reason for `goal`, which holds for `why`.
+    fn found(&mut self, ctx: &mut Ctx, goal: &TermRef, why: Why, span: Span) -> R<Option<Reason>> {
+        let Why::Facts(form, from) = why else { return Ok(Some(Reason::Equal)) };
+        let own = Machine::new(self.m.g, self.for_reasons, span);
+        own.depth.set(self.m.depth.get());
+        let found = unless_too_much(ctx, |ctx| reason(&own, ctx, goal, form, from));
+        self.for_reasons = own.fuel();
+        Ok(found?.map(|found| match found {
+            Found::Reason(reason) => reason,
+            Found::Restated(r) => {
+                self.keep(&r.auto, r.scope, r.reason);
+                Reason::Term(r.term)
+            }
+        }))
+    }
+
     /// At a call of `name`, which is the function itself or one on a circle of calls with it: `m' < m` and `0 <= m'` (8.1), each a
     /// goal like those of `auto`, where `m` is the measure of the function that is checked and `m'` that of `name`.
-    fn obligations(&mut self, ctx: &mut Ctx, name: &str, args: &[TermRef], span: Span) -> R<()> {
+    fn obligations(&mut self, ctx: &mut Ctx, t: &TermRef, name: &str, args: &[TermRef]) -> R<()> {
+        let span = t.span();
         let Some((rec, (arity, called))) = self.rec.as_ref().and_then(|r| Some((r, r.called(name)?))) else { return Ok(()) };
         let (measure, called) = (rec.measure.clone(), called.clone());
         let Some(lift) = ctx.len().checked_sub(rec.arity).and_then(|l| u32::try_from(l).ok()) else {
@@ -959,10 +973,18 @@ impl<'g> Checker<'g> {
         let now = self.m.shift(&measure, lift)?;
         let next = self.m.rebind(&called, &args[..arity], 0)?;
         let zero = mk(Term::Int { value: 0, span: Span::NONE });
-        for goal in [is_true(I64_LT, &next, &now), is_true(I64_LE, &zero, &next)] {
-            if self.proved(ctx, &goal)? != Some(true) {
+        let mut reasons = [None, None];
+        for (goal, reason) in [is_true(I64_LT, &next, &now), is_true(I64_LE, &zero, &next)].iter().zip(&mut reasons) {
+            let why = self.why(ctx, goal)?;
+            if matches!(why, Why::Unproved | Why::NoFact) {
                 return self.unproved(E_DECREASES_UNPROVED, span, format!("cannot show that the measure of `{name}` decreases here"));
             }
+            if self.m.g.reasons.is_some() {
+                *reason = self.found(ctx, goal, why, span)?;
+            }
+        }
+        if self.m.g.reasons.is_some() {
+            self.keep(t, ctx.len(), Reason::Falls(Box::new(reasons)));
         }
         Ok(())
     }
@@ -1007,7 +1029,7 @@ fn unless_too_much<T: Default>(ctx: &mut Ctx, find: impl FnOnce(&mut Ctx) -> R<T
 }
 
 /// That its sides are equal, or the certificate for the goal from the types of the variables at these places, in this form, or from those of them that it needs.
-fn reason(m: &Machine, ctx: &mut Ctx, goal_type: &TermRef, form: Written, mut from: Vec<usize>) -> R<Option<Reason>> {
+fn reason(m: &Machine, ctx: &mut Ctx, goal_type: &TermRef, form: Written, mut from: Vec<usize>) -> R<Option<Found>> {
     let d = ctx.len();
     let mut found = None;
     loop {
@@ -1020,16 +1042,16 @@ fn reason(m: &Machine, ctx: &mut Ctx, goal_type: &TermRef, form: Written, mut fr
             hyps.extend(atoms.fact_in(m, ctx, &ty, form)?);
         }
         let Some((certificate, used)) = certificate(&hyps, &goal) else { break };
-        let form = match form {
+        let how = match form {
             Written::Light => 0,
             Written::Short => 1,
             Written::Open => 2,
             Written::Normal => 3,
         };
         let facts = from.iter().map(|l| u32::try_from(d - 1 - l).unwrap_or(u32::MAX)).collect();
-        found = Some(Reason::Facts { form, facts, certificate, plan: None });
+        found = Some(Reason::Facts { form: how, facts, certificate, plan: None });
         if used.is_empty() && unless_too_much(ctx, |ctx| equal(m, ctx, goal_type))? {
-            return Ok(Some(Reason::Equal));
+            return Ok(Some(Found::Reason(Reason::Equal)));
         }
         if used.len() == from.len() {
             break;
@@ -1038,8 +1060,70 @@ fn reason(m: &Machine, ctx: &mut Ctx, goal_type: &TermRef, form: Written, mut fr
     }
     if let Some(Reason::Facts { plan, .. }) = &mut found {
         *plan = unless_too_much(ctx, |ctx| planned(m, ctx, goal_type, &from))?;
+        if plan.is_none() {
+            return Ok(unless_too_much(ctx, |ctx| restated(m, ctx, goal_type, form, &from))?
+                .map(Found::Restated)
+                .or(found.map(Found::Reason)));
+        }
     }
-    Ok(found)
+    Ok(found.map(Found::Reason))
+}
+
+/// What is written for an `auto`.
+enum Found {
+    Reason(Reason),
+    Restated(Restated),
+}
+
+/// A term for the goal, and the `auto` in it with its reason and the variables that are in scope of it.
+struct Restated {
+    term: TermRef,
+    auto: TermRef,
+    scope: usize,
+    reason: Reason,
+}
+
+/// The most nodes of the types that are written again for one `auto`.
+const MOST_RESTATED: usize = 20_000;
+
+/// `let h1: F1 = x1; .. let g: G = auto; g`, where `F1` is what the type of the variable `x1` computes to in this form and `G` what the goal does.
+/// The facts are ghosts, as what they are made of may be. So the `auto` has a plan for terms as they stand, and a `let` says that they are the same types.
+fn restated(m: &Machine, ctx: &mut Ctx, goal_type: &TermRef, form: Written, from: &[usize]) -> R<Option<Restated>> {
+    let d = ctx.len();
+    let mut lets = Vec::new();
+    let mut left = MOST_RESTATED;
+    let mut one = |ctx: &mut Ctx, t: &TermRef| -> R<Option<TermRef>> {
+        let t = form.equation(m, ctx, t)?;
+        Ok(t.filter(|t| fits_in(t, &mut left)))
+    };
+    for l in from {
+        let n = ctx.len();
+        let ty = m.shift(&ctx.e[*l].ty, u32::try_from(n - l).unwrap_or(u32::MAX))?;
+        let Some(ty) = one(ctx, &ty)? else { return Ok(None) };
+        lets.push((Mult::Ghost, ty.clone(), crate::env::var(u32::try_from(n - 1 - l).unwrap_or(u32::MAX))));
+        ctx.push("h".into(), ty, Mult::Ghost);
+    }
+    let scope = ctx.len();
+    let goal = m.shift(goal_type, u32::try_from(lets.len()).unwrap_or(u32::MAX))?;
+    let Some(goal) = one(ctx, &goal)? else { return Ok(None) };
+    let places: Vec<usize> = (d..scope).collect();
+    let Some(plan) = planned(m, ctx, &goal, &places)? else { return Ok(None) };
+    let auto = mk(Term::Auto { span: Span::NONE });
+    let reason = Reason::Facts { form: 0, facts: Vec::new(), certificate: Vec::new(), plan: Some(plan) };
+    lets.push((Mult::Many, goal, auto.clone()));
+    let term = lets.into_iter().rev().fold(crate::env::var(0), |body, (mult, ty, val)| {
+        mk(Term::Let { mult, name: "h".into(), ty: Some(ty), val, body, span: Span::NONE, run: Run::Here })
+    });
+    Ok(Some(Restated { term, auto, scope, reason }))
+}
+
+/// Whether `t` has at most `left` nodes, which are taken away.
+fn fits_in(t: &Term, left: &mut usize) -> bool {
+    *left = left.saturating_sub(1);
+    if *left > 0 {
+        for_children(t, &mut |t| _ = fits_in(t, left));
+    }
+    *left > 0
 }
 
 /// Whether `goal` follows from `hyps` without `tests`, some of them, or with one or two of those. The kernel writes the tests of sums in

@@ -31,78 +31,82 @@ fn tt.num.plain_near2(
 }
 // The numbers of `t`, `x` and `y` differ as the arithmetic says.
 fn tt.Terms.plus_is(
-  ts: tt.Terms, l: tt.Defs, w: tt.Term -> i64, t: tt.Term, x: tt.Term, y: tt.Term,
-  is: Eq(i64, tt.value(l, w, t), tt.value(l, w, x) +% tt.value(l, w, y))
-) -> tt.PairIs(tt.Terms.plus_rows(ts, t, x, y), tt.Terms.us(ts, l, w))
+  ts: tt.Terms, l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool, t: tt.Term, x: tt.Term,
+  y: tt.Term, is: Eq(i64, tt.value(l, w, v, t), tt.value(l, w, v, x) +% tt.value(l, w, v, y))
+) -> tt.PairIs(tt.Terms.plus_rows(ts, t, x, y), tt.Terms.us(ts, l, w, v))
   where tt.Terms.plus_rows(ts, t, x, y).ok {
-  let us: i64 -> natural.N = tt.Terms.us(ts, l, w);
+  let us: i64 -> natural.N = tt.Terms.us(ts, l, w, v);
   let h: natural.N = tt.num.half();
-  let vx: i64 = tt.value(l, w, x);
-  let vy: i64 = tt.value(l, w, y);
-  let ut: natural.N = tt.num.up(tt.value(l, w, t));
+  let vx: i64 = tt.value(l, w, v, x);
+  let vy: i64 = tt.value(l, w, v, y);
+  let ut: natural.N = tt.num.up(tt.value(l, w, v, t));
   tt.num.duo_is(
     1, tt.Terms.leaf(ts, t), 1, tt.num.zero(), 1, tt.Terms.leaf(ts, x), 1, tt.Terms.leaf(ts, y),
     tt.Terms.leaf_ok(ts, t) && tt.Terms.leaves(ts, x, y), us, ut, h, tt.num.up(vx), tt.num.up(vy),
-    tt.Terms.leaf_is(ts, l, w, t), tt.num.zero_is(us, auto), tt.Terms.leaf_is(ts, l, w, x),
-    tt.Terms.leaf_is(ts, l, w, y),
+    tt.Terms.leaf_is(ts, l, w, v, t), tt.num.zero_is(us, auto), tt.Terms.leaf_is(ts, l, w, v, x),
+    tt.Terms.leaf_is(ts, l, w, v, y),
     tt.num.plain_near(
       tt.num.up(vx +% vy), ut, h, tt.num.up(vx), tt.num.up(vy),
-      eq.cong(i64, natural.N, tt.num.up, vx +% vy, tt.value(l, w, t), auto), tt.num.up_add(vx, vy)
+      eq.cong(i64, natural.N, tt.num.up, vx +% vy, tt.value(l, w, v, t), auto),
+      tt.num.up_add(vx, vy)
     ),
   )
 }
 fn tt.Terms.minus_is(
-  ts: tt.Terms, l: tt.Defs, w: tt.Term -> i64, t: tt.Term, x: tt.Term, y: tt.Term,
-  is: Eq(i64, tt.value(l, w, t), tt.value(l, w, x) -% tt.value(l, w, y))
-) -> tt.PairIs(tt.Terms.minus_rows(ts, t, x, y), tt.Terms.us(ts, l, w))
+  ts: tt.Terms, l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool, t: tt.Term, x: tt.Term,
+  y: tt.Term, is: Eq(i64, tt.value(l, w, v, t), tt.value(l, w, v, x) -% tt.value(l, w, v, y))
+) -> tt.PairIs(tt.Terms.minus_rows(ts, t, x, y), tt.Terms.us(ts, l, w, v))
   where tt.Terms.minus_rows(ts, t, x, y).ok {
-  let us: i64 -> natural.N = tt.Terms.us(ts, l, w);
+  let us: i64 -> natural.N = tt.Terms.us(ts, l, w, v);
   let h: natural.N = tt.num.half();
-  let vx: i64 = tt.value(l, w, x);
-  let vy: i64 = tt.value(l, w, y);
-  let ut: natural.N = tt.num.up(tt.value(l, w, t));
+  let vx: i64 = tt.value(l, w, v, x);
+  let vy: i64 = tt.value(l, w, v, y);
+  let ut: natural.N = tt.num.up(tt.value(l, w, v, t));
   tt.num.duo_is(
     1, tt.Terms.leaf(ts, x), 1, tt.num.zero(), 1, tt.Terms.leaf(ts, t), 1, tt.Terms.leaf(ts, y),
     tt.Terms.leaf_ok(ts, t) && tt.Terms.leaves(ts, x, y), us, tt.num.up(vx), h, ut, tt.num.up(vy),
-    tt.Terms.leaf_is(ts, l, w, x), tt.num.zero_is(us, auto), tt.Terms.leaf_is(ts, l, w, t),
-    tt.Terms.leaf_is(ts, l, w, y),
+    tt.Terms.leaf_is(ts, l, w, v, x), tt.num.zero_is(us, auto), tt.Terms.leaf_is(ts, l, w, v, t),
+    tt.Terms.leaf_is(ts, l, w, v, y),
     tt.num.plain_near2(
       tt.num.up(vx -% vy), ut, h, tt.num.up(vx), tt.num.up(vy),
-      eq.cong(i64, natural.N, tt.num.up, vx -% vy, tt.value(l, w, t), auto), tt.num.up_sub(vx, vy)
+      eq.cong(i64, natural.N, tt.num.up, vx -% vy, tt.value(l, w, v, t), auto),
+      tt.num.up_sub(vx, vy)
     ),
   )
 }
-fn tt.times_first(l: tt.Defs, w: tt.Term -> i64, x: tt.Term, y: i64, h: tt.is_int(x)) -> Eq(
-  i64, tt.value(l, w, x) *% y, tt.int_of(x) *% y
-) {
-  eq.cong(i64, i64, fn(z: i64) => z *% y, tt.value(l, w, x), tt.int_of(x), tt.int_is(l, w, x, h))
+fn tt.times_first(
+  l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool, x: tt.Term, y: i64, h: tt.is_int(x)
+) -> Eq(i64, tt.value(l, w, v, x) *% y, tt.int_of(x) *% y) {
+  eq.cong(
+    i64, i64, fn(z: i64) => z *% y, tt.value(l, w, v, x), tt.int_of(x), tt.int_is(l, w, v, x, h)
+  )
 }
 fn tt.swapped(a: i64, b: i64) -> Eq(i64, a *% b, b *% a) { auto }
 fn tt.Terms.product_is(
-  ts: tt.Terms, l: tt.Defs, w: tt.Term -> i64, t: tt.Term, x: tt.Term, y: tt.Term,
-  is: Eq(i64, tt.value(l, w, t), tt.value(l, w, x) *% tt.value(l, w, y)),
+  ts: tt.Terms, l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool, t: tt.Term, x: tt.Term,
+  y: tt.Term, is: Eq(i64, tt.value(l, w, v, t), tt.value(l, w, v, x) *% tt.value(l, w, v, y)),
   ok: Eq(Bool, tt.Terms.product_rows(ts, t, x, y).ok, true)
-) -> tt.PairIs(tt.Terms.product_rows(ts, t, x, y), tt.Terms.us(ts, l, w)) {
-  let us: i64 -> natural.N = tt.Terms.us(ts, l, w);
+) -> tt.PairIs(tt.Terms.product_rows(ts, t, x, y), tt.Terms.us(ts, l, w, v)) {
+  let us: i64 -> natural.N = tt.Terms.us(ts, l, w, v);
   let a = tt.Terms.times(ts, t, tt.int_of(x), y);
   let b = tt.Terms.times(ts, t, tt.int_of(y), x);
-  let vx: i64 = tt.value(l, w, x);
-  let vy: i64 = tt.value(l, w, y);
-  let vt: i64 = tt.value(l, w, t);
+  let vx: i64 = tt.value(l, w, v, x);
+  let vy: i64 = tt.value(l, w, v, y);
+  let vt: i64 = tt.value(l, w, v, t);
   tt.pair_if(
     tt.is_int(x), a, if tt.is_int(y) { b } else { tt.no_pair() }, us, ok,
     fn(h, ok) => tt.Terms.times_is(
-      ts, l, w, t, tt.int_of(x), y,
-      eq.trans(i64, vt, vx *% vy, tt.int_of(x) *% vy, is, tt.times_first(l, w, x, vy, h)), ok
+      ts, l, w, v, t, tt.int_of(x), y,
+      eq.trans(i64, vt, vx *% vy, tt.int_of(x) *% vy, is, tt.times_first(l, w, v, x, vy, h)), ok
     ),
     fn(h, ok) => tt.pair_if(
       tt.is_int(y), b, tt.no_pair(), us, ok,
       fn(h, ok) => tt.Terms.times_is(
-        ts, l, w, t, tt.int_of(y), x,
+        ts, l, w, v, t, tt.int_of(y), x,
         eq.trans(
           i64, vt, vy *% vx, tt.int_of(y) *% vx,
           eq.trans(i64, vt, vx *% vy, vy *% vx, is, tt.swapped(vx, vy)),
-          tt.times_first(l, w, y, vx, h)
+          tt.times_first(l, w, v, y, vx, h)
         ),
         ok
       ),
@@ -118,36 +122,41 @@ fn tt.arith_minus(op: i64, x: i64, y: i64, g: Eq(Bool, op == 1, false), h: op ==
 ) {
   auto
 }
-fn tt.arith_times(
-  op: i64, x: i64, y: i64, g: Eq(Bool, op == 1, false), h: Eq(Bool, op == 2, false)
-) -> Eq(i64, tt.arith(op, x, y), x *% y) {
+fn tt.arith_times(op: i64, x: i64, y: i64, h: op == 3) -> Eq(i64, tt.arith(op, x, y), x *% y) {
   auto
 }
 fn tt.Terms.rows_is(
-  ts: tt.Terms, l: tt.Defs, w: tt.Term -> i64, t: tt.Term, op: i64, x: tt.Term, y: tt.Term,
-  is: Eq(i64, tt.value(l, w, t), tt.arith(op, tt.value(l, w, x), tt.value(l, w, y))),
+  ts: tt.Terms, l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool, t: tt.Term, op: i64, x: tt.Term,
+  y: tt.Term,
+  is: Eq(i64, tt.value(l, w, v, t), tt.arith(op, tt.value(l, w, v, x), tt.value(l, w, v, y))),
   ok: Eq(Bool, tt.Terms.rows(ts, t, op, x, y).ok, true)
-) -> tt.PairIs(tt.Terms.rows(ts, t, op, x, y), tt.Terms.us(ts, l, w)) {
-  let us: i64 -> natural.N = tt.Terms.us(ts, l, w);
-  let vx: i64 = tt.value(l, w, x);
-  let vy: i64 = tt.value(l, w, y);
-  let vt: i64 = tt.value(l, w, t);
+) -> tt.PairIs(tt.Terms.rows(ts, t, op, x, y), tt.Terms.us(ts, l, w, v)) {
+  let us: i64 -> natural.N = tt.Terms.us(ts, l, w, v);
+  let vx: i64 = tt.value(l, w, v, x);
+  let vy: i64 = tt.value(l, w, v, y);
+  let vt: i64 = tt.value(l, w, v, t);
   let a = tt.Terms.plus_rows(ts, t, x, y);
   let b = tt.Terms.minus_rows(ts, t, x, y);
   let c = tt.Terms.product_rows(ts, t, x, y);
-  let v: i64 = tt.arith(op, vx, vy);
+  let r: i64 = tt.arith(op, vx, vy);
   tt.pair_if(
-    op == 1, a, if op == 2 { b } else { c }, us, ok,
+    op == 1, a, if op == 2 { b } else if op == 3 { c } else { tt.no_pair() }, us, ok,
     fn(h, ok) => tt.Terms.plus_is(
-      ts, l, w, t, x, y, eq.trans(i64, vt, v, vx +% vy, is, tt.arith_plus(op, vx, vy, h)), ok
+      ts, l, w, v, t, x, y, eq.trans(i64, vt, r, vx +% vy, is, tt.arith_plus(op, vx, vy, h)), ok
     ),
     fn(h, ok) => tt.pair_if(
-      op == 2, b, c, us, ok,
+      op == 2, b, if op == 3 { c } else { tt.no_pair() }, us, ok,
       fn(h2, ok) => tt.Terms.minus_is(
-        ts, l, w, t, x, y, eq.trans(i64, vt, v, vx -% vy, is, tt.arith_minus(op, vx, vy, h, h2)), ok
+        ts, l, w, v, t, x, y, eq.trans(i64, vt, r, vx -% vy, is, tt.arith_minus(op, vx, vy, h, h2)),
+        ok
       ),
-      fn(h2, ok) => tt.Terms.product_is(
-        ts, l, w, t, x, y, eq.trans(i64, vt, v, vx *% vy, is, tt.arith_times(op, vx, vy, h, h2)), ok
+      fn(h2, ok) => tt.pair_if(
+        op == 3, c, tt.no_pair(), us, ok,
+        fn(h3, ok) => tt.Terms.product_is(
+          ts, l, w, v, t, x, y, eq.trans(i64, vt, r, vx *% vy, is, tt.arith_times(op, vx, vy, h3)),
+          ok
+        ),
+        fn(h3, ok) => tt.num.absurd(tt.PairIs(tt.no_pair(), us), eq.sym(Bool, false, true, ok))
       ),
     ),
   )
@@ -174,10 +183,10 @@ fn tt.Terms.node(ts: tt.Terms, l: tt.Defs, t: tt.Term) -> tt.Pair {
   tt.Terms.node_of(ts, t, tt.parts(l, t))
 }
 fn tt.Terms.node_is(
-  ts: tt.Terms, l: tt.Defs, w: tt.Term -> i64, t: tt.Term
-) -> tt.PairIs(tt.Terms.node(ts, l, t), tt.Terms.us(ts, l, w))
+  ts: tt.Terms, l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool, t: tt.Term
+) -> tt.PairIs(tt.Terms.node(ts, l, t), tt.Terms.us(ts, l, w, v))
   where tt.Terms.node(ts, l, t).ok {
-  let us: i64 -> natural.N = tt.Terms.us(ts, l, w);
+  let us: i64 -> natural.N = tt.Terms.us(ts, l, w, v);
   let a = tt.parts(l, t);
   match a as a
     returns (h: Eq(tt.Arith, tt.parts(l, t), a), ok: Eq(Bool, tt.Terms.node_of(ts, t, a).ok, true))
@@ -186,7 +195,7 @@ fn tt.Terms.node_is(
         tt.PairIs(tt.Terms.node_of(ts, t, tt.Arith.none), us), eq.sym(Bool, false, true, ok)
       ),
       some(op, x, y) => fn(h, ok) => tt.Terms.rows_is(
-        ts, l, w, t, op, x, y, tt.value_is(l, w, t, op, x, y, h), ok
+        ts, l, w, v, t, op, x, y, tt.value_is(l, w, v, t, op, x, y, h), ok
       ),
     } (auto, auto)
 }
@@ -215,25 +224,6 @@ fn tt.num.all_is(us: i64 -> natural.N, unit: Eq(natural.N, us(0), tt.num.unit())
     ),
   )
 }
-fn tt.num.none_is(us: i64 -> natural.N) -> tt.num.Is(
-  tt.num.only(tt.num.none(), tt.num.none()), us, natural.N.zero
-) {
-  let r = tt.num.only(tt.num.none(), tt.num.none());
-  ghost let _ = natural.of_zero(0);
-  tt.num.leaf_sum(
-    natural.N.zero, tt.num.Row.side(r, true, us), tt.num.Row.side(r, false, us),
-    eq.trans(
-      natural.N, tt.num.Row.side(r, true, us),
-      natural.add(natural.mul(natural.of(0), us(0)), natural.of(0)), natural.N.zero,
-      tt.num.only_is(tt.num.none(), tt.num.none(), true, us), auto
-    ),
-    eq.trans(
-      natural.N, tt.num.Row.side(r, false, us),
-      natural.add(natural.mul(natural.of(0), us(0)), natural.of(0)), natural.N.zero,
-      tt.num.only_is(tt.num.none(), tt.num.none(), false, us), auto
-    ),
-  )
-}
 // 2^64 is near nothing.
 fn tt.num.whole() -> tt.num.Fact {
   tt.num.apart(tt.num.Sort.near, tt.num.all_row(), tt.num.only(tt.num.none(), tt.num.none()))
@@ -255,15 +245,15 @@ fn tt.Terms.range_ok(ts: tt.Terms, t: tt.Term) -> Bool {
     && tt.num.apart_ok(tt.num.next(tt.Terms.leaf(ts, t)), tt.num.all_row())
 }
 fn tt.Terms.range_holds(
-  ts: tt.Terms, l: tt.Defs, w: tt.Term -> i64, t: tt.Term
-) -> tt.num.holds(tt.Terms.range(ts, t), tt.Terms.us(ts, l, w))
+  ts: tt.Terms, l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool, t: tt.Term
+) -> tt.num.holds(tt.Terms.range(ts, t), tt.Terms.us(ts, l, w, v))
   where tt.Terms.range_ok(ts, t) {
-  let us: i64 -> natural.N = tt.Terms.us(ts, l, w);
-  let u: natural.N = tt.num.up(tt.value(l, w, t));
+  let us: i64 -> natural.N = tt.Terms.us(ts, l, w, v);
+  let u: natural.N = tt.num.up(tt.value(l, w, v, t));
   tt.num.apart_holds(
     tt.num.Sort.at_most, tt.num.next(tt.Terms.leaf(ts, t)), tt.num.all_row(), us, natural.N.succ(u),
-    tt.num.all(), tt.num.next_is(tt.Terms.leaf(ts, t), us, u, tt.Terms.leaf_is(ts, l, w, t)),
-    tt.num.all_is(us, auto), tt.num.up_top(tt.value(l, w, t))
+    tt.num.all(), tt.num.next_is(tt.Terms.leaf(ts, t), us, u, tt.Terms.leaf_is(ts, l, w, v, t)),
+    tt.num.all_is(us, auto), tt.num.up_top(tt.value(l, w, v, t))
   )
 }
 

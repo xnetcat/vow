@@ -1,0 +1,508 @@
+// The facts of bits.vow as the checker finds them. What it finds comes with the proof that the rules say the same; it may find nothing.
+import "certify.vow";
+
+type tt.Heard(t: tt.Told) : Own {
+  no,
+  less(x: tt.Tree, y: tt.Tree, ghost is: Eq(tt.Told, tt.Told.less(tt.of(x), tt.of(y)), t)),
+  most(x: tt.Tree, y: tt.Tree, ghost is: Eq(tt.Told, tt.Told.most(tt.of(x), tt.of(y)), t)),
+  same(x: tt.Tree, y: tt.Tree, ghost is: Eq(tt.Told, tt.Told.same(tt.of(x), tt.of(y)), t)),
+}
+fn tt.Heard.free(ghost t: tt.Told, h: tt.Heard(t)) -> Unit {
+  match h {
+    no => Unit.unit,
+    less(x, y, is) => {
+      tt.Tree.free(x);
+      tt.Tree.free(y)
+    },
+    most(x, y, is) => {
+      tt.Tree.free(x);
+      tt.Tree.free(y)
+    },
+    same(x, y, is) => {
+      tt.Tree.free(x);
+      tt.Tree.free(y)
+    },
+  }
+}
+fn tt.Heard.less_of(
+  ghost t: tt.Told, ref x: tt.Tree, ref y: tt.Tree,
+  ghost is: Eq(tt.Told, tt.Told.less(tt.of(x), tt.of(y)), t)
+) -> tt.Heard(t) {
+  ghost let _ = tt.Tree.clone_is(x);
+  ghost let _ = tt.Tree.clone_is(y);
+  tt.Heard.less(t, tt.Tree.clone(x), tt.Tree.clone(y), auto)
+}
+fn tt.Heard.most_of(
+  ghost t: tt.Told, ref x: tt.Tree, ref y: tt.Tree,
+  ghost is: Eq(tt.Told, tt.Told.most(tt.of(x), tt.of(y)), t)
+) -> tt.Heard(t) {
+  ghost let _ = tt.Tree.clone_is(x);
+  ghost let _ = tt.Tree.clone_is(y);
+  tt.Heard.most(t, tt.Tree.clone(x), tt.Tree.clone(y), auto)
+}
+fn tt.Heard.same_of(
+  ghost t: tt.Told, ref x: tt.Tree, ref y: tt.Tree,
+  ghost is: Eq(tt.Told, tt.Told.same(tt.of(x), tt.of(y)), t)
+) -> tt.Heard(t) {
+  ghost let _ = tt.Tree.clone_is(x);
+  ghost let _ = tt.Tree.clone_is(y);
+  tt.Heard.same(t, tt.Tree.clone(x), tt.Tree.clone(y), auto)
+}
+fn tt.Heard.of(
+  op: i64, ref x: tt.Tree, ref y: tt.Tree, b: Bool, ghost t: tt.Told,
+  ghost is: Eq(tt.Told, tt.told_of(op, tt.of(x), tt.of(y), b), t)
+) -> tt.Heard(t) {
+  if op == 10 {
+    if b { tt.Heard.same_of(t, x, y, auto) } else { tt.Heard.no(t) }
+  } else if op == 11 {
+    if b { tt.Heard.less_of(t, x, y, auto) } else { tt.Heard.most_of(t, y, x, auto) }
+  } else if op == 12 {
+    if b { tt.Heard.most_of(t, x, y, auto) } else { tt.Heard.less_of(t, y, x, auto) }
+  } else {
+    tt.Heard.no(t)
+  }
+}
+fn tt.Env.heard_test(
+  ref e: tt.Env, ref c: tt.Tree, b: Bool, ghost t: tt.Told,
+  ghost is: Eq(tt.Told, tt.Test.told(tt.test(e.l, tt.of(c)), b), t)
+) -> tt.Heard(t) {
+  match c {
+    app(f, y) => match f {
+      app(g, x) => match g {
+        glob(_) => {
+          let op = tt.Env.prim_of(e, g);
+          if 9 < op && op < 13 {
+            ghost let _ = tt.Env.prim_of_is(e, g);
+            tt.Heard.of(op, x, y, b, t, auto)
+          } else {
+            tt.Heard.no(t)
+          }
+        },
+        _ => tt.Heard.no(t),
+      },
+      _ => tt.Heard.no(t),
+    },
+    _ => tt.Heard.no(t),
+  }
+}
+fn tt.Env.heard(
+  ref e: tt.Env, ref f: tt.LitTree, ghost t: tt.Told,
+  ghost is: Eq(tt.Told, tt.told(e.l, tt.lit_of(f)), t)
+) -> tt.Heard(t) {
+  match f {
+    test(c, b) => tt.Env.heard_test(e, c, b, t, auto),
+    same(x, y, b) => if b { tt.Heard.same_of(t, x, y, auto) } else { tt.Heard.no(t) },
+    _ => tt.Heard.no(t),
+  }
+}
+
+type tt.Operands(a: tt.Arith) : Own {
+  no,
+  yes(
+    op: i64, x: tt.Tree, y: tt.Tree,
+    ghost is: Eq(tt.Arith, tt.Arith.some(op, tt.of(x), tt.of(y)), a)
+  ),
+}
+fn tt.Operands.of(
+  ghost a: tt.Arith, op: i64, ref x: tt.Tree, ref y: tt.Tree,
+  ghost is: Eq(tt.Arith, tt.Arith.some(op, tt.of(x), tt.of(y)), a)
+) -> tt.Operands(a) {
+  ghost let _ = tt.Tree.clone_is(x);
+  ghost let _ = tt.Tree.clone_is(y);
+  tt.Operands.yes(a, op, tt.Tree.clone(x), tt.Tree.clone(y), auto)
+}
+fn tt.Env.operands(
+  ref e: tt.Env, ref t: tt.Tree, ghost a: tt.Arith,
+  ghost is: Eq(tt.Arith, tt.parts(e.l, tt.of(t)), a)
+) -> tt.Operands(a) {
+  match t {
+    app(f, y) => match f {
+      app(g, x) => match g {
+        app(h, z) => {
+          let op = tt.arith_three(tt.Env.prim_of(e, h));
+          if op == 0 {
+            tt.Operands.no(a)
+          } else {
+            ghost let _ = tt.Env.prim_of_is(e, h);
+            tt.Operands.of(a, op, z, x, auto)
+          }
+        },
+        glob(_) => {
+          let op = tt.arith_two(tt.Env.prim_of(e, g));
+          if op == 0 {
+            tt.Operands.no(a)
+          } else {
+            ghost let _ = tt.Env.prim_of_is(e, g);
+            tt.Operands.of(a, op, x, y, auto)
+          }
+        },
+        _ => tt.Operands.no(a),
+      },
+      _ => tt.Operands.no(a),
+    },
+    _ => tt.Operands.no(a),
+  }
+}
+
+// Whether it says that `x` is at least `low`, or at most `high`.
+type tt.If(b: Bool) { no, yes(ghost is: Eq(Bool, b, true)) }
+fn tt.Heard.floor(ghost t: tt.Told, ref f: tt.Heard(t), ref x: tt.Tree, low: i64) -> tt.If(
+  tt.Told.floor(t, tt.of(x), low)
+) {
+  ghost let b = tt.Told.floor(t, tt.of(x), low);
+  match f {
+    most(a, y, is) => {
+      ghost let _ = tt.Tree.is_int_is(a);
+      ghost let _ = tt.Tree.int_of_is(a);
+      ghost let _ = tt.Tree.eq_same(y, x);
+      if tt.Tree.is_int(a) && low <= tt.Tree.int_of(a) && tt.Tree.eq(y, x) {
+        ghost let m: Eq(
+          Bool, tt.Told.floor(tt.Told.most(tt.of(a), tt.of(y)), tt.of(x), low), true
+        ) = auto;
+        tt.If.yes(
+          b,
+          eq.subst(
+            tt.Told, fn(z: tt.Told) => Eq(Bool, tt.Told.floor(z, tt.of(x), low), true),
+            tt.Told.most(tt.of(a), tt.of(y)), t, is, m
+          ),
+        )
+      } else {
+        tt.If.no(b)
+      }
+    },
+    less(a, y, is) => {
+      ghost let _ = tt.Tree.is_int_is(a);
+      ghost let _ = tt.Tree.int_of_is(a);
+      ghost let _ = tt.Tree.eq_same(y, x);
+      if tt.Tree.is_int(a) && low <= tt.Tree.int_of(a) && tt.Tree.eq(y, x) {
+        ghost let m: Eq(
+          Bool, tt.Told.floor(tt.Told.less(tt.of(a), tt.of(y)), tt.of(x), low), true
+        ) = auto;
+        tt.If.yes(
+          b,
+          eq.subst(
+            tt.Told, fn(z: tt.Told) => Eq(Bool, tt.Told.floor(z, tt.of(x), low), true),
+            tt.Told.less(tt.of(a), tt.of(y)), t, is, m
+          ),
+        )
+      } else {
+        tt.If.no(b)
+      }
+    },
+    _ => tt.If.no(b),
+  }
+}
+fn tt.Heard.roof(ghost t: tt.Told, ref f: tt.Heard(t), ref x: tt.Tree, high: i64) -> tt.If(
+  tt.Told.roof(t, tt.of(x), high)
+) {
+  ghost let b = tt.Told.roof(t, tt.of(x), high);
+  match f {
+    most(y, a, is) => {
+      ghost let _ = tt.Tree.is_int_is(a);
+      ghost let _ = tt.Tree.int_of_is(a);
+      ghost let _ = tt.Tree.eq_same(y, x);
+      if tt.Tree.is_int(a) && tt.Tree.int_of(a) <= high && tt.Tree.eq(y, x) {
+        ghost let m: Eq(
+          Bool, tt.Told.roof(tt.Told.most(tt.of(y), tt.of(a)), tt.of(x), high), true
+        ) = auto;
+        tt.If.yes(
+          b,
+          eq.subst(
+            tt.Told, fn(z: tt.Told) => Eq(Bool, tt.Told.roof(z, tt.of(x), high), true),
+            tt.Told.most(tt.of(y), tt.of(a)), t, is, m
+          ),
+        )
+      } else {
+        tt.If.no(b)
+      }
+    },
+    less(y, a, is) => {
+      ghost let _ = tt.Tree.is_int_is(a);
+      ghost let _ = tt.Tree.int_of_is(a);
+      ghost let _ = tt.Tree.eq_same(y, x);
+      if tt.Tree.is_int(a) && tt.Tree.int_of(a) -% 1 <= high && tt.Tree.eq(y, x) {
+        ghost let m: Eq(
+          Bool, tt.Told.roof(tt.Told.less(tt.of(y), tt.of(a)), tt.of(x), high), true
+        ) = auto;
+        tt.If.yes(
+          b,
+          eq.subst(
+            tt.Told, fn(z: tt.Told) => Eq(Bool, tt.Told.roof(z, tt.of(x), high), true),
+            tt.Told.less(tt.of(y), tt.of(a)), t, is, m
+          ),
+        )
+      } else {
+        tt.If.no(b)
+      }
+    },
+    _ => tt.If.no(b),
+  }
+}
+
+fn tt.if_yes(b: Bool, p: tt.Told, q: tt.Told, h: Eq(Bool, b, true)) -> Eq(
+  tt.Told, p, if b { p } else { q }
+) {
+  match b as b returns (h: Eq(Bool, b, true)) -> Eq(tt.Told, p, if b { p } else { q }) {
+    true => fn(h) => auto,
+    false => fn(h) => auto,
+  } (h)
+}
+fn tt.if_no(
+  b: Bool, p: tt.Told, q: tt.Told, r: tt.Told, h: Eq(Bool, b, false), is: Eq(tt.Told, r, q)
+) -> Eq(tt.Told, r, if b { p } else { q }) {
+  match b as b returns (h: Eq(Bool, b, false)) -> Eq(tt.Told, r, if b { p } else { q }) {
+    true => fn(h) => auto,
+    false => fn(h) => is,
+  } (h)
+}
+// `h` as what `t` says.
+fn tt.Heard.turn(
+  ghost s: tt.Told, ghost t: tt.Told, h: tt.Heard(s), ghost is: Eq(tt.Told, s, t)
+) -> tt.Heard(t) {
+  match h {
+    no => tt.Heard.no(t),
+    less(x, y, i) => tt.Heard.less(t, x, y, auto),
+    most(x, y, i) => tt.Heard.most(t, x, y, auto),
+    same(x, y, i) => tt.Heard.same(t, x, y, auto),
+  }
+}
+
+fn tt.Heard.brought(
+  ghost a: tt.Arith, ref p: tt.Operands(a), k: i64, ref t: tt.Tree, ghost F: tt.Told,
+  ref f: tt.Heard(F), ghost G: tt.Told, ref g: tt.Heard(G)
+) -> tt.Heard(tt.brought_in(a, k, tt.of(t), F, G)) {
+  ghost let T = tt.brought_in(a, k, tt.of(t), F, G);
+  match p {
+    no => tt.Heard.no(T),
+    yes(q, z, u, is) => {
+      ghost let _ = tt.Tree.is_int_is(u);
+      ghost let _ = tt.Tree.int_of_is(u);
+      if q == 7 && tt.Tree.is_int(u) && tt.Tree.int_of(u) == k {
+        match tt.Heard.floor(F, f, z, tt.span_low(9, k)) {
+          no => tt.Heard.no(T),
+          yes(low) => match tt.Heard.roof(G, g, z, tt.span_high(9, k)) {
+            no => tt.Heard.no(T),
+            yes(high) => {
+              ghost let c: Bool = q == 7 && tt.is_int(tt.of(u)) && tt.int_of(tt.of(u)) == k
+                && tt.Told.floor(F, tt.of(z), tt.span_low(9, k))
+                && tt.Told.roof(G, tt.of(z), tt.span_high(9, k));
+              ghost let m: Eq(
+                tt.Told, tt.Told.same(tt.of(t), tt.of(z)),
+                tt.brought_in(tt.Arith.some(q, tt.of(z), tt.of(u)), k, tt.of(t), F, G)
+              ) = tt.if_yes(c, tt.Told.same(tt.of(t), tt.of(z)), tt.Told.none, auto);
+              tt.Heard.same_of(
+                T, t, z,
+                eq.subst(
+                  tt.Arith,
+                  fn(b: tt.Arith) => Eq(
+                    tt.Told, tt.Told.same(tt.of(t), tt.of(z)), tt.brought_in(b, k, tt.of(t), F, G)
+                  ),
+                  tt.Arith.some(q, tt.of(z), tt.of(u)), a, is, m
+                ),
+              )
+            },
+          },
+        }
+      } else {
+        tt.Heard.no(T)
+      }
+    },
+  }
+}
+fn tt.Operands.free(ghost a: tt.Arith, p: tt.Operands(a)) -> Unit {
+  match p {
+    no => Unit.unit,
+    yes(op, x, y, is) => {
+      tt.Tree.free(x);
+      tt.Tree.free(y)
+    },
+  }
+}
+fn tt.Env.kept(
+  ref e: tt.Env, op: i64, ref x: tt.Tree, k: i64, ref t: tt.Tree, ghost F: tt.Told,
+  ref f: tt.Heard(F), ghost G: tt.Told, ref g: tt.Heard(G)
+) -> tt.Heard(tt.kept(e.l, op, tt.of(x), k, tt.of(t), F, G)) {
+  ghost let T = tt.kept(e.l, op, tt.of(x), k, tt.of(t), F, G);
+  ghost let same = tt.Told.same(tt.of(t), tt.of(x));
+  ghost let c = op == 4 && tt.ones(k) && tt.Told.floor(F, tt.of(x), 0)
+    && tt.Told.roof(G, tt.of(x), k);
+  ghost let brought = tt.brought_in(tt.parts(e.l, tt.of(x)), k, tt.of(t), F, G);
+  ghost let rest = if op == 9 && tt.brought(k) { brought } else { tt.Told.none };
+  if op == 4 && tt.ones(k) {
+    match tt.Heard.floor(F, f, x, 0) {
+      no => tt.Heard.no(T),
+      yes(low) => match tt.Heard.roof(G, g, x, k) {
+        no => tt.Heard.no(T),
+        yes(high) => tt.Heard.same_of(T, t, x, tt.if_yes(c, same, rest, auto)),
+      },
+    }
+  } else if op == 9 && tt.brought(k) {
+    let p = tt.Env.operands(e, x, tt.parts(e.l, tt.of(x)), refl(tt.Arith, tt.parts(e.l, tt.of(x))));
+    let h = tt.Heard.brought(tt.parts(e.l, tt.of(x)), p, k, t, F, f, G, g);
+    tt.Operands.free(tt.parts(e.l, tt.of(x)), p);
+    tt.Heard.turn(
+      brought, T, h,
+      tt.if_no(
+        c, same, rest, brought, auto,
+        tt.if_yes(op == 9 && tt.brought(k), brought, tt.Told.none, auto)
+      ),
+    )
+  } else {
+    tt.Heard.no(T)
+  }
+}
+fn tt.Env.known_of(
+  ref e: tt.Env, op: i64, ref x: tt.Tree, k: i64, ref t: tt.Tree, how: i64, ghost F: tt.Told,
+  ref f: tt.Heard(F), ghost G: tt.Told, ref g: tt.Heard(G)
+) -> tt.Heard(tt.known_of(e.l, op, tt.of(x), k, tt.of(t), how, F, G)) {
+  ghost let T = tt.known_of(e.l, op, tt.of(x), k, tt.of(t), how, F, G);
+  ghost let kept = tt.kept(e.l, op, tt.of(x), k, tt.of(t), F, G);
+  ghost let smaller = tt.Told.less(tt.of(t), tt.of(x));
+  ghost let c4 = how == 4 && op == 20 && 1 < k && tt.Told.floor(F, tt.of(x), 1);
+  ghost let r4 = if c4 { smaller } else { tt.Told.none };
+  ghost let plus = tt.Told.most(tt.Term.int(0), tt.of(t));
+  ghost let c2 = how == 2 && tt.limited(op, k) && (op == 9 || op == 20 || op == 21)
+    && tt.Told.floor(F, tt.of(x), 0);
+  ghost let r2 = if c2 { plus } else { r4 };
+  ghost let high = tt.Told.most(tt.of(t), tt.Term.int(tt.span_high(op, k)));
+  ghost let c1 = how == 1 && tt.limited(op, k);
+  ghost let r1 = if c1 { high } else { r2 };
+  ghost let low = tt.Told.most(tt.Term.int(tt.span_low(op, k)), tt.of(t));
+  ghost let c0 = how == 0 && tt.limited(op, k);
+  ghost let r0 = if c0 { low } else { r1 };
+  if how == 3 {
+    tt.Heard.turn(
+      kept, T, tt.Env.kept(e, op, x, k, t, F, f, G, g), tt.if_yes(how == 3, kept, r0, auto)
+    )
+  } else if how == 0 && tt.limited(op, k) {
+    let b = tt.Tree.int(tt.span_low(op, k));
+    let r = tt.Heard.most_of(
+      T, b, t, tt.if_no(how == 3, kept, r0, low, auto, tt.if_yes(c0, low, r1, auto))
+    );
+    tt.Tree.free(b);
+    r
+  } else if how == 1 && tt.limited(op, k) {
+    let b = tt.Tree.int(tt.span_high(op, k));
+    let r = tt.Heard.most_of(
+      T, t, b,
+      tt.if_no(
+        how == 3, kept, r0, high, auto,
+        tt.if_no(c0, low, r1, high, auto, tt.if_yes(c1, high, r2, auto))
+      ),
+    );
+    tt.Tree.free(b);
+    r
+  } else if how == 2 && tt.limited(op, k) && (op == 9 || op == 20 || op == 21) {
+    match tt.Heard.floor(F, f, x, 0) {
+      no => tt.Heard.no(T),
+      yes(is) => {
+        let b = tt.Tree.int(0);
+        let r = tt.Heard.most_of(
+          T, b, t,
+          tt.if_no(
+            how == 3, kept, r0, plus, auto,
+            tt.if_no(
+              c0, low, r1, plus, auto,
+              tt.if_no(c1, high, r2, plus, auto, tt.if_yes(c2, plus, r4, auto))
+            ),
+          ),
+        );
+        tt.Tree.free(b);
+        r
+      },
+    }
+  } else if how == 4 && op == 20 && 1 < k {
+    match tt.Heard.floor(F, f, x, 1) {
+      no => tt.Heard.no(T),
+      yes(is) => tt.Heard.less_of(
+        T, t, x,
+        tt.if_no(
+          how == 3, kept, r0, smaller, auto,
+          tt.if_no(
+            c0, low, r1, smaller, auto,
+            tt.if_no(
+              c1, high, r2, smaller, auto,
+              tt.if_no(c2, plus, r4, smaller, auto, tt.if_yes(c4, smaller, tt.Told.none, auto))
+            ),
+          ),
+        ),
+      ),
+    }
+  } else {
+    tt.Heard.no(T)
+  }
+}
+fn tt.known_same_parts(
+  l: tt.Defs, a: tt.Arith, op: i64, x: tt.Term, y: tt.Term, k: i64, t: tt.Term, how: i64,
+  F: tt.Told, G: tt.Told, is: Eq(tt.Arith, tt.Arith.some(op, x, y), a), h: tt.is_int(y),
+  n: Eq(i64, tt.int_of(y), k)
+) -> Eq(tt.Told, tt.known_of(l, op, x, k, t, how, F, G), tt.known_in(l, a, t, how, F, G)) {
+  let of: Eq(
+    tt.Told, tt.known_of(l, op, x, tt.int_of(y), t, how, F, G),
+    tt.known_in(l, tt.Arith.some(op, x, y), t, how, F, G)
+  ) = tt.if_yes(tt.is_int(y), tt.known_of(l, op, x, tt.int_of(y), t, how, F, G), tt.Told.none, h);
+  eq.subst(
+    tt.Arith,
+    fn(b: tt.Arith) => Eq(
+      tt.Told, tt.known_of(l, op, x, k, t, how, F, G), tt.known_in(l, b, t, how, F, G)
+    ),
+    tt.Arith.some(op, x, y), a, is,
+    eq.subst(
+      i64,
+      fn(m: i64) => Eq(
+        tt.Told, tt.known_of(l, op, x, m, t, how, F, G),
+        tt.known_in(l, tt.Arith.some(op, x, y), t, how, F, G)
+      ),
+      tt.int_of(y), k, n, of
+    ),
+  )
+}
+// `tt.known`.
+fn tt.Env.known(
+  ref e: tt.Env, ref t: tt.Tree, how: i64, ghost F: tt.Told, ref f: tt.Heard(F), ghost G: tt.Told,
+  ref g: tt.Heard(G)
+) -> tt.Heard(tt.known(e.l, tt.of(t), how, F, G)) {
+  ghost let T = tt.known(e.l, tt.of(t), how, F, G);
+  match tt.Env.operands(e, t, tt.parts(e.l, tt.of(t)), refl(tt.Arith, tt.parts(e.l, tt.of(t)))) {
+    no => tt.Heard.no(T),
+    yes(op, x, y, is) => {
+      ghost let _ = tt.Tree.is_int_is(y);
+      ghost let _ = tt.Tree.int_of_is(y);
+      let r = if tt.Tree.is_int(y) {
+        let k = tt.Tree.int_of(y);
+        tt.Heard.turn(
+          tt.known_of(e.l, op, tt.of(x), k, tt.of(t), how, F, G), T,
+          tt.Env.known_of(e, op, x, k, t, how, F, f, G, g),
+          tt.known_same_parts(
+            e.l, tt.parts(e.l, tt.of(t)), op, tt.of(x), tt.of(y), k, tt.of(t), how, F, G, is, auto,
+            auto
+          ),
+        )
+      } else {
+        tt.Heard.no(T)
+      };
+      tt.Tree.free(x);
+      tt.Tree.free(y);
+      r
+    },
+  }
+}
+
+// The fact as a row.
+fn tt.TreeList.heard(ref ts: tt.TreeList, ghost t: tt.Told, ref h: tt.Heard(t)) -> tt.Fit(
+  tt.Told.fact(t, tt.terms_of(ts)), tt.Told.ok(t, tt.terms_of(ts))
+) {
+  ghost let us = tt.terms_of(ts);
+  match h {
+    no => tt.Fit.no(tt.Told.fact(t, us), tt.Told.ok(t, us)),
+    less(x, y, is) => tt.Fit.told(
+      us, tt.Told.less(tt.of(x), tt.of(y)), tt.TreeList.less(ts, x, y), t, is
+    ),
+    most(x, y, is) => tt.Fit.told(
+      us, tt.Told.most(tt.of(x), tt.of(y)), tt.TreeList.pair(ts, tt.num.Sort.at_most, x, y), t, is
+    ),
+    same(x, y, is) => tt.Fit.told(
+      us, tt.Told.same(tt.of(x), tt.of(y)), tt.TreeList.pair(ts, tt.num.Sort.equal, x, y), t, is
+    ),
+  }
+}

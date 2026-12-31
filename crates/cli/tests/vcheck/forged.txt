@@ -236,3 +236,36 @@ fn bad_plain_turned() -> tt.steps(
 fn bad_exact_early() -> tt.steps(
   x.first(), tt.Scope.empty, x.two(28, tt.Term.var(0), tt.Term.int(1)), x.two(7, tt.Term.var(0), tt.Term.int(1))
 ) { auto }
+
+// ----- Recursion on a measure -----
+
+// `f : Bool` with the measure 0, by the derivation of its body and by that of the measure. Its number is 30.
+fn x.compared(m: tt.Why) -> tt.Why {
+  let i = tt.i64();
+  let f = tt.Why.app(tt.Mark.many, i, tt.Term.pi(tt.Mark.many, i, tt.bool()), tt.Why.glob, m);
+  tt.Why.eqn(tt.Term.sort(0), tt.Why.glob, tt.Why.app(tt.Mark.many, i, tt.bool(), f, m), tt.Why.glob)
+}
+fn x.falls(b: tt.Term, m: tt.Term, w: tt.Why) -> Bool {
+  let s = tt.Term.sort(0);
+  let one = tt.Why.pi(s, s, x.compared(w), tt.Why.glob);
+  tt.stands(
+    x.first(), tt.Def.falls(tt.bool(), b, 0, m),
+    tt.Proof.proof(s, tt.Why.glob, tt.Why.lam(s, tt.bool(), tt.Why.pi(s, s, x.compared(w), one), tt.Why.glob))
+  )
+}
+fn x.falls_is() -> x.falls(tt.Term.glob(2), tt.Term.int(0), tt.Why.int) { auto }
+// It is not in scope of its own body: that has a variable for it.
+fn bad_falls_itself() -> x.falls(tt.Term.glob(30), tt.Term.int(0), tt.Why.int) { auto }
+fn bad_falls_no_number() -> x.falls(tt.Term.glob(2), tt.Term.glob(2), tt.Why.glob) { auto }
+// `f == b` for the body `b` of `f`, which is `true`, and for nothing else.
+fn x.unfold(d: tt.Def, b: tt.Term, of: i64) -> Bool {
+  tt.stands(
+    tt.Defs.more(d, x.first()), tt.Def.unfold(tt.Term.eqn(tt.bool(), tt.Term.glob(30), b), of),
+    tt.Proof.proof(tt.Term.sort(0), tt.Why.glob, tt.Why.glob)
+  )
+}
+fn x.one() -> tt.Def { tt.Def.falls(tt.bool(), tt.Term.glob(2), 0, tt.Term.int(0)) }
+fn x.unfold_is() -> x.unfold(x.one(), tt.Term.glob(2), 30) { auto }
+fn bad_unfold() -> x.unfold(x.one(), tt.Term.glob(3), 30) { auto }
+fn bad_unfold_believed() -> x.unfold(tt.Def.given(tt.bool()), tt.Term.glob(2), 30) { auto }
+fn bad_unfold_nothing() -> x.unfold(x.one(), tt.Term.glob(2), 31) { auto }

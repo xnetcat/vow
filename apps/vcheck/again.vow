@@ -1,0 +1,198 @@
+// The types that a function with a measure has in its own body (`tt.again` and what stands beside it in the rules), as the checker makes them.
+import "env.vow";
+
+fn tt.Tree.less(x: tt.Tree, y: tt.Tree) -> tt.Tree {
+  tt.Tree.eqn(tt.Tree.glob(1), tt.Tree.app(tt.Tree.app(tt.Tree.glob(16), x), y), tt.Tree.glob(2))
+}
+fn tt.Tree.upto(x: tt.Tree, y: tt.Tree) -> tt.Tree {
+  tt.Tree.eqn(tt.Tree.glob(1), tt.Tree.app(tt.Tree.app(tt.Tree.glob(17), x), y), tt.Tree.glob(2))
+}
+fn tt.Tree.again_end(ref ty: tt.Tree, ref m: tt.Tree, ref now: tt.Tree) -> tt.Tree {
+  tt.Tree.pi(
+    tt.Mark.erased, tt.Tree.less(tt.Tree.clone(m), tt.Tree.clone(now)),
+    tt.Tree.pi(
+      tt.Mark.erased, tt.Tree.upto(tt.Tree.int(0), tt.Tree.shift(m, 1, 0)), tt.Tree.shift(ty, 2, 0)
+    ),
+  )
+}
+fn tt.Tree.again_end_is(ref ty: tt.Tree, ref m: tt.Tree, ref now: tt.Tree) -> Eq(
+  tt.Term, tt.of(tt.Tree.again_end(ty, m, now)),
+  tt.Term.pi(
+    tt.Mark.erased, tt.less(tt.of(m), tt.of(now)),
+    tt.Term.pi(
+      tt.Mark.erased, tt.upto(tt.Term.int(0), tt.shift(tt.of(m), 1, 0)), tt.shift(tt.of(ty), 2, 0)
+    ),
+  ),
+) {
+  ghost let _ = tt.Tree.clone_is(m);
+  ghost let _ = tt.Tree.clone_is(now);
+  ghost let _ = tt.Tree.shift_is(m, 1, 0);
+  ghost let _ = tt.Tree.shift_is(ty, 2, 0);
+  auto
+}
+fn tt.Tree.again(ref ty: tt.Tree, n: i64, ref m: tt.Tree, ref now: tt.Tree) -> tt.Tree {
+  match ty {
+    pi(k, a, c) => if n <= 0 {
+      tt.Tree.again_end(ty, m, now)
+    } else {
+      tt.Tree.pi(k, tt.Tree.clone(a), tt.Tree.again(c, n - 1, m, now))
+    },
+    _ => tt.Tree.again_end(ty, m, now),
+  }
+}
+fn tt.Tree.again_is(ref ty: tt.Tree, n: i64, ref m: tt.Tree, ref now: tt.Tree) -> Eq(
+  tt.Term, tt.of(tt.Tree.again(ty, n, m, now)), tt.again(tt.of(ty), n, tt.of(m), tt.of(now))
+) {
+  ghost let _ = tt.Tree.again_end_is(ty, m, now);
+  match ty {
+    pi(k, a, c) => {
+      ghost let _ = tt.Tree.clone_is(a);
+      ghost let _ = tt.Tree.again_is(c, n - 1, m, now);
+      auto
+    },
+    _ => auto,
+  }
+}
+fn tt.Tree.itself_as(ref ty: tt.Tree, n: i64, ref m: tt.Tree) -> tt.Tree {
+  let now = tt.Tree.shift(m, n, 0);
+  let r = tt.Tree.again(ty, n, m, now);
+  tt.Tree.free(now);
+  r
+}
+fn tt.Tree.itself_as_is(ref ty: tt.Tree, n: i64, ref m: tt.Tree) -> Eq(
+  tt.Term, tt.of(tt.Tree.itself_as(ty, n, m)), tt.itself_as(tt.of(ty), n, tt.of(m))
+) {
+  ghost let _ = tt.Tree.shift_is(m, n, 0);
+  ghost let _ = tt.Tree.again_is(ty, n, m, tt.Tree.shift(m, n, 0));
+  auto
+}
+fn tt.Tree.handed(ref ty: tt.Tree, n: i64, ref a: tt.Tree) -> tt.Tree {
+  match ty {
+    pi(k, x, c) => if n <= 0 {
+      tt.Tree.pi(tt.Mark.many, tt.Tree.clone(a), tt.Tree.shift(ty, 1, 0))
+    } else {
+      tt.Tree.pi(k, tt.Tree.clone(x), tt.Tree.handed(c, n - 1, a))
+    },
+    _ => tt.Tree.pi(tt.Mark.many, tt.Tree.clone(a), tt.Tree.shift(ty, 1, 0)),
+  }
+}
+fn tt.Tree.handed_is(ref ty: tt.Tree, n: i64, ref a: tt.Tree) -> Eq(
+  tt.Term, tt.of(tt.Tree.handed(ty, n, a)), tt.handed(tt.of(ty), n, tt.of(a))
+) {
+  ghost let _ = tt.Tree.clone_is(a);
+  ghost let _ = tt.Tree.shift_is(ty, 1, 0);
+  match ty {
+    pi(k, x, c) => {
+      ghost let _ = tt.Tree.clone_is(x);
+      ghost let _ = tt.Tree.handed_is(c, n - 1, a);
+      auto
+    },
+    _ => auto,
+  }
+}
+fn tt.Tree.onto(ref f: tt.Tree, more: Bool) -> tt.Tree {
+  if more { tt.Tree.app(tt.Tree.shift(f, 1, 0), tt.Tree.var(0)) } else { tt.Tree.shift(f, 1, 0) }
+}
+fn tt.Tree.onto_is(ref f: tt.Tree, more: Bool) -> Eq(
+  tt.Term, tt.of(tt.Tree.onto(f, more)),
+  if more {
+    tt.Term.app(tt.shift(tt.of(f), 1, 0), tt.Term.var(0))
+  } else {
+    tt.shift(tt.of(f), 1, 0)
+  },
+) {
+  ghost let _ = tt.Tree.shift_is(f, 1, 0);
+  if more { auto } else { auto }
+}
+fn tt.Tree.caller(ref a: tt.Tree, n: i64, ref f: tt.Tree) -> tt.Tree {
+  match a {
+    pi(k, x, c) => if n <= -2 {
+      tt.Tree.clone(f)
+    } else {
+      let g = tt.Tree.onto(f, 0 < n);
+      let r = tt.Tree.lam(k, tt.Tree.clone(x), tt.Tree.caller(c, n - 1, g));
+      tt.Tree.free(g);
+      r
+    },
+    _ => tt.Tree.clone(f),
+  }
+}
+fn tt.Tree.caller_is(ref a: tt.Tree, n: i64, ref f: tt.Tree) -> Eq(
+  tt.Term, tt.of(tt.Tree.caller(a, n, f)), tt.caller(tt.of(a), n, tt.of(f))
+) {
+  ghost let _ = tt.Tree.clone_is(f);
+  match a {
+    pi(k, x, c) => {
+      ghost let _ = tt.Tree.clone_is(x);
+      ghost let _ = tt.Tree.onto_is(f, 0 < n);
+      ghost let _ = tt.Tree.caller_is(c, n - 1, tt.Tree.onto(f, 0 < n));
+      if 0 < n { auto } else { auto }
+    },
+    _ => auto,
+  }
+}
+fn tt.Tree.unfolding(ref ty: tt.Tree, n: i64, ref f: tt.Tree, ref b: tt.Tree) -> tt.Tree {
+  match ty {
+    pi(_, x, c) => if n <= 0 {
+      tt.Tree.eqn(tt.Tree.clone(ty), tt.Tree.clone(f), tt.Tree.clone(b))
+    } else {
+      let g = tt.Tree.onto(f, true);
+      let r = tt.Tree.pi(tt.Mark.erased, tt.Tree.clone(x), tt.Tree.unfolding(c, n - 1, g, b));
+      tt.Tree.free(g);
+      r
+    },
+    _ => tt.Tree.eqn(tt.Tree.clone(ty), tt.Tree.clone(f), tt.Tree.clone(b)),
+  }
+}
+fn tt.Tree.unfolding_is(ref ty: tt.Tree, n: i64, ref f: tt.Tree, ref b: tt.Tree) -> Eq(
+  tt.Term, tt.of(tt.Tree.unfolding(ty, n, f, b)), tt.unfolding(tt.of(ty), n, tt.of(f), tt.of(b))
+) {
+  ghost let _ = tt.Tree.clone_is(ty);
+  ghost let _ = tt.Tree.clone_is(f);
+  ghost let _ = tt.Tree.clone_is(b);
+  match ty {
+    pi(_, x, c) => {
+      ghost let _ = tt.Tree.clone_is(x);
+      ghost let _ = tt.Tree.onto_is(f, true);
+      ghost let _ = tt.Tree.unfolding_is(c, n - 1, tt.Tree.onto(f, true), b);
+      auto
+    },
+    _ => auto,
+  }
+}
+fn tt.Tree.unfolded(ref ty: tt.Tree, ref b: tt.Tree, n: i64, ref m: tt.Tree, of: i64) -> tt.Tree {
+  let f = tt.Tree.glob(of);
+  let a = tt.Tree.itself_as(ty, n, m);
+  let c = tt.Tree.put(b, tt.Tree.caller(a, n, f));
+  let r = tt.Tree.unfolding(ty, n, f, c);
+  tt.Tree.free(c);
+  tt.Tree.free(a);
+  tt.Tree.free(f);
+  r
+}
+fn tt.Tree.unfolded_is(ref ty: tt.Tree, ref b: tt.Tree, n: i64, ref m: tt.Tree, of: i64) -> Eq(
+  tt.Term, tt.of(tt.Tree.unfolded(ty, b, n, m, of)),
+  tt.unfolded(tt.of(ty), tt.of(b), n, tt.of(m), of)
+) {
+  let f = tt.Tree.glob(of);
+  let a = tt.Tree.itself_as(ty, n, m);
+  let c = tt.Tree.put(b, tt.Tree.caller(a, n, f));
+  ghost let _ = tt.Tree.itself_as_is(ty, n, m);
+  ghost let _ = tt.Tree.caller_is(a, n, f);
+  ghost let _ = tt.Tree.put_is(b, tt.Tree.caller(a, n, f));
+  ghost let _ = tt.Tree.unfolding_is(ty, n, f, c);
+  tt.Tree.free(c);
+  tt.Tree.free(a);
+  tt.Tree.free(f);
+  auto
+}
+
+// At most how many nodes `tt.Tree.unfolded` has, with the parts that are there while it is made, or -1 if that is more than 2^21:
+// `tt.Tree.room` for this substitution. Each call in `b` becomes a `fn` with the types of the parameters and the two facts, in which the
+// measure stands three times. Each parameter adds an argument to the call in it, and the shorter calls are there until the last one is made.
+fn tt.Tree.unfolded_room(ref ty: tt.Tree, ref b: tt.Tree, n: i64, ref m: tt.Tree) -> i64 {
+  let t = tt.Tree.nodes(ty);
+  let caller = t +% 3 *% tt.Tree.nodes(m) +% 2 *% n +% 32;
+  let w = t +% tt.Tree.nodes(b) +% (n +% 2) *% (n +% 2) +% (tt.Tree.uses(b, 1, 0) +% 2) *% caller;
+  if w < 0 || 2097152 < w { -1 } else { w }
+}

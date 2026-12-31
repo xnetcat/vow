@@ -360,14 +360,21 @@ fn tt.num.within_ok(x: tt.num.Row) -> Bool {
       tt.num.Row.sum(1, x, 1, tt.num.only(tt.num.Slot.slot(0, 4), tt.num.Slot.slot(1, 0)))
     )
 }
+fn tt.num.two_units(u: natural.N) -> Eq(
+  natural.N, natural.mul(natural.of(2), u), natural.add(u, u)
+) {
+  ghost let _ = natural.of_next(2);
+  ghost let _ = tt.num.of_one();
+  ghost let _ = natural.add_zero(u);
+  auto
+}
 fn tt.num.four_units(u: natural.N) -> Eq(
   natural.N, natural.mul(natural.of(4), u), natural.add(natural.add(u, u), natural.add(u, u))
 ) {
   ghost let _ = natural.of_next(4);
   ghost let _ = natural.of_next(3);
-  ghost let _ = natural.of_next(2);
-  ghost let _ = tt.num.of_one();
-  ghost let _ = natural.add_zero(u);
+  ghost let _ = tt.num.two_units(u);
+  ghost let _ = natural.add_group(u, u, natural.add(u, u));
   auto
 }
 fn tt.num.one_more(

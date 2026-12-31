@@ -147,6 +147,14 @@ fn tt.Env.says(ref e: tt.Env, n: i64) -> tt.Said(e.l, n) {
         ghost let _ = tt.Tree.clone_is(ty);
         tt.Said.some(tt.Tree.clone(ty), auto, auto)
       },
+      falls(ty, _, _, _) => {
+        ghost let _ = tt.Tree.clone_is(ty);
+        tt.Said.some(tt.Tree.clone(ty), auto, auto)
+      },
+      unfold(ty, _) => {
+        ghost let _ = tt.Tree.clone_is(ty);
+        tt.Said.some(tt.Tree.clone(ty), auto, auto)
+      },
       data(ty, _, _) => {
         ghost let _ = tt.Tree.clone_is(ty);
         tt.Said.some(tt.Tree.clone(ty), auto, auto)
