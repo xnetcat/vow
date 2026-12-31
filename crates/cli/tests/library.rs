@@ -470,7 +470,8 @@ int64_t walk(int64_t n) {
         void *data;
         DWORD64 frame;
         RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, at, f, &c, &data, &frame, NULL);
-        if (c.X[19] == 0x1113 && c.X[23] == 0x1117) {
+        // The function that C calls is the last one to save registers, and `x28` is one of them.
+        if (c.X[28] == 0x111C) {
             int64_t wrong = 0;
             for (int i = 19; i < 29; i++) if (c.X[i] != 0x1100u + i) wrong |= 1 << (i - 19);
             for (int i = 8; i < 16; i++) if (c.V[i].Low != 0xF8u + i) wrong |= 1024 << (i - 8);
