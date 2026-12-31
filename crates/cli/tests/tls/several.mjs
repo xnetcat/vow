@@ -56,16 +56,21 @@ const first = plan("first", "main", ["shop", answers], "shop-rsa", "wild", "exac
 
 // ----- Programs -----
 
+// `out` is what came through both pipes, as it came. Two pipes have no order, so it is only good for looking for a word: whoever compares takes
+// `stdout` and `stderr`.
 const run = (command, args, { input = "", until = "", limit = 20000 } = {}) => new Promise((done) => {
   const p = spawn(command, args);
   let out = "";
+  const apart = { stdout: "", stderr: "" };
   const timer = setTimeout(() => p.kill("SIGKILL"), limit);
-  for (const s of [p.stdout, p.stderr]) s.on("data", (d) => { out += d.toString("latin1"); if (until && out.includes(until)) p.stdin.end(); });
+  for (const name of ["stdout", "stderr"]) p[name].on("data", (d) => { const text = d.toString("latin1"); out += text; apart[name] += text; if (until && out.includes(until)) p.stdin.end(); });
   p.stdin.on("error", () => {});
   p.stdin.write(input);
   if (!until) p.stdin.end();
-  p.on("close", (code, signal) => { clearTimeout(timer); done({ code, signal, out }); });
+  p.on("close", (code, signal) => { clearTimeout(timer); done({ code, signal, out, ...apart }); });
 });
+// Whether a program ended well and wrote these lines, first those to stderr.
+const wrote = (r, errors, lines) => r?.code === 0 && r.stderr.trim() === errors.join("\n") && r.stdout.trim() === lines.join("\n");
 // Our program as a server: its port, and `end`, which gives what it says at its end.
 const serve = (...args) => new Promise((done) => {
   const p = spawn(PROGRAM, args);
@@ -261,7 +266,7 @@ const signatures = async () => {
   ]) {
     const m = helloOf(name === null ? [] : [plain(name)], { known, others: inside === null ? [] : [extension(50, block(2, Buffer.from(inside)))] });
     const r = await run(PROGRAM, ["choose", plan("chosen", ...list), m.toString("hex")]);
-    check(`signatures: ${list} for ${name}, ${known}, ${inside}`, r.code === 0 && r.out === `${want}\n`, `${want}: ${r.out}`);
+    check(`signatures: ${list} for ${name}, ${known}, ${inside}`, wrote(r, [], [want]), `${want}: ${r.out}`);
   }
 };
 
@@ -346,8 +351,14 @@ const lists = async () => {
   const list = (name, o) => put(name, crl({ by: top, issuer: "Root", from: now - 3600, to: now + 3600, ...o }));
   const none = list("none.crl", { entries: [[99]] }), gone = list("gone.crl", { entries: [made.gone.number] }), old = list("old.crl", { entries: [[99]], from: now - 7200, to: now - 3600 }), older = list("older.crl", { entries: [[98]] });
   const soon = list("soon.crl", { entries: [[99]], from: now + 3600, to: now + 7200 }), theirs = put("theirs.crl", crl({ by: pair("P-256", 77), issuer: "Root", from: now - 3600, to: now + 3600 }));
-  // Our client, with OpenSSL's server. It comes back with the session, and only with the same lists it can use it.
-  const visit = async (id, want, ...files) => {
+  // A program can be late with either of the two.
+  for (const [first, second] of [["stdout", "stderr"], ["stderr", "stdout"]]) {
+    const r = await run(process.execPath, ["-e", `process.${first}.write("${first}\\n"); setTimeout(() => process.${second}.write("${second}\\n"), 300)`]);
+    check(`${second} is late`, wrote(r, ["stderr"], ["stdout"]) && !wrote(r, ["stdout"], ["stderr"]) && !wrote(r, [], ["stdout"]), JSON.stringify(r));
+  }
+  // Our client, with OpenSSL's server. `errors`: what it writes to stderr. It comes back with the session, and only with the same lists it can use it.
+  const visit = async (id, want, ...files) => visitWith(id, [], want, ...files);
+  const visitWith = async (id, errors, want, ...files) => {
     let r;
     for (let attempt = 0; attempt < 20 && !r; attempt++) {
       const port = 31000 + Math.floor(Math.random() * 1700);
@@ -359,7 +370,7 @@ const lists = async () => {
       if (!over) r = await run(PROGRAM, ["client", String(port), "localhost", roots, ...files]);
       p.kill("SIGKILL");
     }
-    check(`${id.name} with ${files.map((f) => f.split("/").pop())}`, r?.code === 0 && r.out.trim() === want.join("\n"), r?.out);
+    check(`${id.name} with ${files.map((f) => f.split("/").pop())}`, wrote(r, errors, want), r?.out);
   };
   await visit(made.fine, ["new", "resumed", "resumed"], none, none, none);
   await visit(made.fine, ["new", "new"], none, older);
@@ -369,7 +380,7 @@ const lists = async () => {
   await visit(made.gone, ["new", REVOKED], none, gone);
   await visit(made.fine, [UNLISTED, "new"], old, ` -${old}`);
   await visit(made.fine, [UNLISTED], soon);
-  await visit(made.fine, ["the signature of the list of revoked certificates is wrong, or of a kind that is not known", UNLISTED], theirs);
+  await visitWith(made.fine, ["the signature of the list of revoked certificates is wrong, or of a kind that is not known"], [UNLISTED], theirs);
   // Certificates of clients at our server.
   const come = async (which, name, want) => {
     const s = await serve("asks", made.main.chain, made.main.key, roots, which);

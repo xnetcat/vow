@@ -54,6 +54,18 @@ function keyName(e) {
   return (e.ctrlKey ? "Ctrl+" : "") + (e.altKey ? "Alt+" : "") + (e.shiftKey ? "Shift+" : "") + (e.metaKey ? "Meta+" : "") + (letter ? key.toLowerCase() : key);
 }
 
+/**
+ * Calls `f` after so many milliseconds, or `again` and again, and gives a function that stops that. The browser's own timers take 31 bits, which
+ * are 24 days, and with a longer time they call at once: so that is waited for in parts.
+ */
+const PART = 2 ** 31 - 1;
+function timer(f, ms, again) {
+  let t;
+  const wait = (left) => { t = setTimeout(() => { if (left > PART) wait(left - PART); else { if (again) wait(ms); f(); } }, Math.min(left, PART)); };
+  if (!again || ms > PART) wait(ms); else t = setInterval(f, ms);
+  return () => clearTimeout(t); // an interval, too: both have the same list
+}
+
 const address = () => location.pathname + location.search + location.hash;
 
 /** The text and the number that go with an event. */
@@ -1227,8 +1239,8 @@ export async function mount(root, module, { name = "page", effects = {}, imports
 
   const start = {
     1: (id, _, method, url, body) => soon(() => request(id, method, url, body)),
-    2: (id, ms) => { const t = setTimeout(() => once(id, true, 0, ""), ms); running.set(id, () => clearTimeout(t)); },
-    3: (id, ms) => { const t = setInterval(() => answer(id, true, 0, ""), ms); running.set(id, () => clearInterval(t)); },
+    2: (id, ms) => running.set(id, timer(() => once(id, true, 0, ""), ms, false)),
+    3: (id, ms) => running.set(id, timer(() => answer(id, true, 0, ""), ms, true)),
     // From a channel when there is the number of one, else from the window.
     4: (id, channel, type, key) => {
       if (!channel) { hear(id, type, key); return; }

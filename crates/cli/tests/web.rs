@@ -721,6 +721,74 @@ assert.equal(Buffer.concat(bytes).toString("hex"), want.toString("hex"));
     );
 }
 
+/// Numbers of 64 bits that do not fit into 32, or are below zero, mean on the web what they mean on Linux.
+#[test]
+fn numbers_of_64_bits() {
+    if !node_available() {
+        eprintln!("skipping: node is not installed");
+        return;
+    }
+    let dir = work_dir("numbers-of-64-bits");
+    let source = dir.join("ends.vow");
+    let src = "import \"std/process.vow\";\nimport \"std/env.vow\";\nimport \"std/text.vow\";\nexport proc ends(n: i64) -> i64 { process.end(n); 7 }
+proc main() -> i64 {
+  let ok(all) = env.args() else { error(code) => 9 };
+  let word = text.nth(all, 0, \"\");
+  text.drop_list(all);
+  let n = option.or(text.parse_i64(word), 0);
+  Str.drop(word);
+  ends(n)
+}
+";
+    std::fs::write(&source, src).unwrap();
+    let wasm = build_wasm(&source, &dir, "ends");
+    // The end of a program is a number from 0 to 255, and what is above it is not the address of a message.
+    let numbers = [0, 5, 255, 256, 300, -1, -200, 1 << 20, (1 << 31) + 3, (1 << 32) + 4, (1 << 53) + 1, i64::MIN + 6, i64::MAX];
+    if cfg!(target_os = "linux") {
+        let native = dir.join("ends");
+        assert_eq!(vow(&["build", s(&source), "-o", s(&native)]).status, Some(0));
+        for n in numbers {
+            let out = run_cmd(Command::new(&native).arg(n.to_string()), Duration::from_secs(20));
+            assert_eq!(out.status, Some((n & 255) as i32), "{n}");
+        }
+    }
+    let list: Vec<String> = numbers.iter().map(|n| format!("{n}n")).collect();
+    let body = format!(
+        "for (const n of [{}]) {{
+  const m = await loadVow(readFileSync({wasm:?}));
+  assert.throws(() => m.exports.ends(n), (e) => e instanceof VowAbort && e.code === Number(n & 255n) && !e.message.includes(\"undefined\"), String(n));
+}}",
+        list.join(", ")
+    );
+    node(&dir, "ends", &body);
+    // Lengths of 2 GiB and more, in memory that nobody touches.
+    let file = dir.join("short.txt");
+    std::fs::write(&file, "short\0").unwrap();
+    let body = format!(
+        r#"
+import {{ systemCalls }} from {loader:?};
+const memory = new WebAssembly.Memory({{ initial: 1, maximum: 65536 }});
+memory.grow(40000);
+const sys = systemCalls({{ memory: () => memory.buffer }});
+const open = (path, flags) => {{
+  new Uint8Array(memory.buffer).set(new TextEncoder().encode(path + "\0"), 8);
+  return sys(2n, 8n, flags, 0n, 0n, 0n, 0n);
+}};
+const n = 2200000000n;
+const from = open({file:?}, 0n);
+assert(from > 2n, String(from));
+assert.equal(sys(0n, from, 100n, n, 0n, 0n, 0n), 6n);
+assert.equal(new TextDecoder().decode(new Uint8Array(memory.buffer, 100, 5)), "short");
+if (process.platform !== "win32") {{
+  const to = open("/dev/null", 1n);
+  assert.equal(sys(1n, to, 100n, n, 0n, 0n, 0n), 0x7ffff000n);
+}}
+"#,
+        loader = loader(),
+    );
+    node(&dir, "lengths", &body);
+}
+
 /// A place behind the end of every file is an error, and the place before stays.
 #[test]
 fn a_place_that_no_file_has() {

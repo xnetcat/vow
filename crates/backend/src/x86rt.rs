@@ -41,6 +41,7 @@ use crate::crypt;
 use crate::ra::*;
 use crate::state::x86 as state;
 use crate::x86::{self, Asm, Label};
+use crate::x86bsd;
 use crate::x86c;
 use crate::x86mac;
 use crate::x86opt::{address, alu_imm, based, enc, mov_r_imm, mov_r_rm, mov_rm_r, Rm, HEAP, LEA, SIZE};
@@ -209,7 +210,7 @@ pub(crate) fn emit_stop(asm: &mut Asm) {
 
 /// Whether the program ends through a routine.
 fn has_quit(asm: &Asm, uses: &Uses) -> bool {
-    uses.prints() || uses.holds() || uses.foreign || x86mac::is_mac(asm) || asm.windows.is_some()
+    uses.prints() || uses.holds() || uses.foreign || x86mac::is_mac(asm) || asm.windows.is_some() || asm.bsd.is_some()
 }
 
 /// Ends the program with the status in `rdi`.
@@ -264,6 +265,9 @@ pub(crate) fn emit_overflow(asm: &mut Asm, uses: &Uses, rt: &Labels, place: Plac
 pub(crate) fn emit_ignore_sigpipe(asm: &mut Asm, uses: &Uses) {
     if x86mac::is_mac(asm) || asm.windows.is_some() || !uses.prints() && ![SysOp::Write, SysOp::Sendto].iter().any(|op| uses.has_sys(*op)) {
         return;
+    }
+    if asm.bsd.is_some() {
+        return x86bsd::request(asm, "ignore_pipe");
     }
     // rt_sigaction(SIGPIPE, &{ SIG_IGN, 0, 0, no signals }, NULL, 8)
     asm.bytes(&[0x6A, 0x00, 0x6A, 0x00, 0x6A, 0x00, 0x6A, 0x01]); // push 0; push 0; push 0; push 1
@@ -320,6 +324,9 @@ pub(crate) fn emit_runtime(asm: &mut Asm, uses: &Uses, rt: &Labels, place: Place
         } else if asm.windows.is_some() {
             asm.bind(rt.release);
             x86win::release(asm);
+        } else if asm.bsd.is_some() {
+            asm.bind(rt.release);
+            x86bsd::release(asm);
         } else {
             asm.bind(rt.release);
             x86proc::emit_release(asm);
@@ -341,6 +348,8 @@ fn emit_output(asm: &mut Asm, rt: &Labels, holds: bool) {
         x86mac::probe(asm);
     } else if asm.windows.is_some() {
         x86win::probe(asm);
+    } else if asm.bsd.is_some() {
+        x86bsd::probe(asm);
     }
     mov_r_rm(asm, RDX, HELD);
     address(asm, RSI, BYTES.into());
@@ -566,6 +575,9 @@ fn perform(asm: &mut Asm, row: &Row, rt: &Labels, place: Place, threads: bool) {
     }
     if asm.windows.is_some() {
         return x86win::perform(asm, row);
+    }
+    if asm.bsd.is_some() {
+        return x86bsd::perform(asm, row);
     }
     match row.op {
         SysOp::Spawn => x86proc::emit_spawn(asm),

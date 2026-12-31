@@ -1,0 +1,2411 @@
+// What a program asks of the system, for FreeBSD. `x86win/lang.rs` describes the language.
+//
+// The functions `sys_..` are the operations of the IR's `SYS_TABLE`. A program gets from them what Linux on x86-64 gives: its numbers for errors,
+// flags and signals, and its structs. The others have names of their own, and `x86bsd.rs` says who calls them.
+//
+// A constant has the name and the value that the headers of FreeBSD give it, and `stat__st_size` is where `st_size` lies in `struct stat`:
+// `ci/freebsd_constants.py` has a C compiler on FreeBSD say whether that is so. What begins with `L_` is a number of Linux, and with `OUR_` one that was
+// chosen here.
+
+// The system calls: their numbers, which stay the same for ever, and their operands. An error is minus the number that Linux has for it.
+kernel {
+  1 exit(status);
+  2 fork();
+  3 read(file, to, count);
+  4 write(file, from, count);
+  5 open(path, flags, mode);
+  6 close(file);
+  7 wait4(process, status, options, usage);
+  12 chdir(path);
+  20 getpid();
+  29 recvfrom(socket, to, count, flags, address, length);
+  31 getpeername(socket, address, length);
+  32 getsockname(socket, address, length);
+  37 kill(process, signal);
+  53 sigaltstack(new, old);
+  54 ioctl(file, request, at);
+  58 readlink(path, to, count);
+  59 execve(path, arguments, environment);
+  66 vfork();
+  73 munmap(at, count);
+  74 mprotect(at, count, protection);
+  82 setpgid(process, group);
+  90 dup2(file, to);
+  92 fcntl(file, command, argument);
+  95 fsync(file);
+  97 socket(family, kind, protocol);
+  98 connect(socket, address, length);
+  104 bind(socket, address, length);
+  105 setsockopt(socket, level, name, value, length);
+  106 listen(socket, waiting);
+  118 getsockopt(socket, level, name, value, length);
+  123 fchown(file, user, group);
+  124 fchmod(file, mode);
+  128 rename(from, to);
+  133 sendto(socket, from, count, flags, address, length);
+  134 shutdown(socket, how);
+  136 mkdir(path, mode);
+  137 rmdir(path);
+  10 unlink(path);
+  147 setsid();
+  165 sysarch(what, argument);
+  194 getrlimit(which, to);
+  202 __sysctl(name, words, old, length, new, count);
+  209 poll(files, count, time);
+  232 clock_gettime(clock, to);
+  244 clock_nanosleep(clock, flags, time, left);
+  326 __getcwd(to, count);
+  340 sigprocmask(how, set, old);
+  346 sigwaitinfo(set, info);
+  349 __acl_get_fd(file, kind, list);
+  350 __acl_set_fd(file, kind, list);
+  371 extattr_set_fd(file, space, name, from, count);
+  372 extattr_get_fd(file, space, name, to, count);
+  373 extattr_delete_fd(file, space, name);
+  416 sigaction(signal, new, old);
+  431 thr_exit(state);
+  437 extattr_list_fd(file, space, to, count);
+  454 _umtx_op(word, operation, value, first, second);
+  455 thr_new(description, size);
+  477 mmap(at, count, protection, flags, file, offset);
+  478 lseek(file, distance, from);
+  480 ftruncate(file, size);
+  487 cpuset_getaffinity(level, which, number, size, mask);
+  495 linkat(from, name, to, other, flags);
+  496 mkdirat(directory, path, mode);
+  499 openat(directory, path, flags, mode);
+  500 readlinkat(directory, path, to, count);
+  501 renameat(from, name, to, other);
+  503 unlinkat(directory, path, flags);
+  504 posix_openpt(flags);
+  541 accept4(socket, address, length, flags);
+  542 pipe2(to, flags);
+  545 ppoll(files, count, time, signals);
+  551 fstat(file, to);
+  552 fstatat(directory, path, to, flags);
+  554 getdirentries(file, to, count, place);
+  563 getrandom(to, count, flags);
+  571 shm_open2(path, flags, mode, how, name);
+  575 close_range(first, last, flags);
+  588 kcmp(process, other, what, first, second);
+  602 renameat2(from, name, to, other, flags);
+}
+
+const L_ENOENT = 2;
+const L_EINTR = 4;
+const L_EIO = 5;
+const L_EBADF = 9;
+const L_EAGAIN = 11;
+const L_ENOMEM = 12;
+const L_EBUSY = 16;
+const L_EEXIST = 17;
+const L_ENOTDIR = 20;
+const L_EISDIR = 21;
+const L_EINVAL = 22;
+const L_EMLINK = 31;
+const L_ERANGE = 34;
+const L_ENAMETOOLONG = 36;
+const L_ENOLCK = 37;
+const L_ENOTEMPTY = 39;
+const L_ELOOP = 40;
+const L_ENODATA = 61;
+const L_EOVERFLOW = 75;
+const L_ENOPROTOOPT = 92;
+const L_EOPNOTSUPP = 95;
+const L_EAFNOSUPPORT = 97;
+const L_ECONNABORTED = 103;
+const L_ECONNRESET = 104;
+const L_ENOBUFS = 105;
+const L_EISCONN = 106;
+const L_ENOTCONN = 107;
+const L_EALREADY = 114;
+const L_EINPROGRESS = 115;
+const L_EPERM = 1;
+
+// The most bytes that Linux reads or writes at once.
+const L_MOST = 0x7FFFF000;
+
+// Where the memory of the program is, and how large the stack for signals is.
+const OUR_HEAP = 0x20000000;
+const OUR_HANDLER_STACK = 0x4000;
+
+const PROT_NONE = 0;
+const PROT_READ = 1;
+const PROT_WRITE = 2;
+const MAP_PRIVATE = 2;
+const MAP_FIXED = 0x10;
+const MAP_ANON = 0x1000;
+const MAP_EXCL = 0x4000;
+const OUR_USE = PROT_READ | PROT_WRITE;
+// What it may ever be, with `PROT_MAX`: never code. This holds also where the system takes the protection of now for the most (`vm.imply_prot_max`).
+const OUR_MOST = OUR_USE << 16;
+const OUR_NEW = MAP_PRIVATE | MAP_ANON;
+
+// ---------------------------------------------------------------------------------------
+// Small things
+
+// The errors that FreeBSD has are fewer.
+const OUR_ERRORS = 98;
+
+// Every call of `kernel` that fails gives this for the number that the system says.
+fn failed(e) {
+  if below(e, OUR_ERRORS) { return -u8[&errors + e]; }
+  return -L_EIO;
+}
+
+fn copy(to, from, count) {
+  let k = 0;
+  while k + 8 <= count {
+    u64[to + k] = u64[from + k];
+    k = k + 8;
+  }
+  while k < count {
+    u8[to + k] = u8[from + k];
+    k = k + 1;
+  }
+}
+
+fn clear(to, count) {
+  let k = 0;
+  while k < count {
+    u8[to + k] = 0;
+    k = k + 1;
+  }
+}
+
+fn same(a, b, count) {
+  let k = 0;
+  while k < count {
+    if u8[a + k] != u8[b + k] { return 0; }
+    k = k + 1;
+  }
+  return 1;
+}
+
+fn length(text) {
+  let n = 0;
+  while u8[text + n] { n = n + 1; }
+  return n;
+}
+
+fn same_text(a, b) {
+  let n = length(b);
+  return same(a, b, n + 1);
+}
+
+fn least(a, b) {
+  if below(a, b) { return a; }
+  return b;
+}
+
+// `to` if `flags` has all of `from`.
+fn flag(flags, from, to) {
+  if (flags & from) == from { return to; }
+  return 0;
+}
+
+// ---------------------------------------------------------------------------------------
+// The start
+
+// Where the number of arguments is, then their addresses and a 0, then those of the environment and a 0.
+state beginning[8];
+// The bytes that are reserved for the memory.
+state room[8];
+state handler_stack[OUR_HANDLER_STACK];
+
+fn start(stack) {
+  u64[beginning] = stack;
+}
+
+// `room` = the bytes of address space for the memory, at most `most`, of which the first `initial` can be used. 0 if there are not so many.
+fn memory(most, initial) {
+  let size = most;
+  while !reserve(size) {
+    size = size >> 1;
+    if below(size, initial) { return 0; }
+  }
+  // Limited: give half back, so that the stack and the system keep room.
+  if size != most && !below(size, 2 * initial) {
+    munmap(OUR_HEAP, size);
+    size = size >> 1;
+    if !reserve(size) { return 0; }
+  }
+  if mprotect(OUR_HEAP, initial, OUR_USE) { return 0; }
+  u64[room] = size;
+  return size;
+}
+
+fn reserve(size) {
+  return mmap(OUR_HEAP, size, PROT_NONE | OUR_MOST, OUR_NEW | MAP_FIXED | MAP_EXCL, -1, 0) == OUR_HEAP;
+}
+
+fn map(at, count, protection) {
+  return mmap(0, count, protection | OUR_MOST, OUR_NEW, -1, 0);
+}
+
+fn protect(at, count, protection) {
+  return mprotect(at, count, protection);
+}
+
+fn stack_limit(which, to) {
+  return getrlimit(which, to);
+}
+
+fn quit(status) {
+  exit(status);
+}
+
+fn say(file, from, count) {
+  return write(file, from, least(count, L_MOST));
+}
+
+fn pause(files, count, time) {
+  return poll(files, count, time);
+}
+
+const TIOCGETA = 0x402C7413;
+const TIOCSETA = 0x802C7414;
+const sizeof__termios = 44;
+
+// 0 for a terminal.
+fn terminal(file) {
+  let now[sizeof__termios];
+  return ioctl(file, TIOCGETA, now);
+}
+
+// ---------------------------------------------------------------------------------------
+// Signals
+
+const SIG_DFL = 0;
+const SIG_IGN = 1;
+const SIG_BLOCK = 1;
+const SIG_SETMASK = 3;
+const SA_ONSTACK = 1;
+const SA_RESTART = 2;
+const SA_RESETHAND = 4;
+const SA_SIGINFO = 0x40;
+const SIGBUS = 10;
+const SIGSEGV = 11;
+const SIGPIPE = 13;
+const SIGURG = 16;
+const SIGCONT = 19;
+const SIGCHLD = 20;
+const SIGIO = 23;
+const SIGWINCH = 28;
+const SIGINFO = 29;
+const sigaction__sa_flags = 8;
+const sigaction__sa_mask = 12;
+const sizeof__sigaction = 32;
+const sigaltstack__ss_size = 8;
+const sigaltstack__ss_flags = 16;
+const sizeof__sigaltstack = 24;
+const siginfo__si_addr = 24;
+const ucontext__uc_mcontext_mc_rsp = 200;
+// How far from the stack pointer an access is taken to be one to the stack.
+const OUR_NEAR = 0x10000;
+
+fn on_signal(signal, handler, flags) {
+  let s[sizeof__sigaction];
+  clear(s, sizeof__sigaction);
+  u64[s] = handler;
+  u32[s + sigaction__sa_flags] = flags;
+  return sigaction(signal, s, 0);
+}
+
+// A write to a closed pipe or connection is an error, not the end.
+fn ignore_pipe() {
+  on_signal(SIGPIPE, SIG_IGN, 0);
+}
+
+// Signals of this thread are handled on the bytes at `at`.
+fn signal_stack(at) {
+  let s[sizeof__sigaltstack];
+  u64[s] = at;
+  u64[s + sigaltstack__ss_size] = OUR_HANDLER_STACK;
+  u64[s + sigaltstack__ss_flags] = 0;
+  sigaltstack(s, 0);
+}
+
+// The first access that may not be goes to `handler`, and with `threads` every one, until that says otherwise: a second thread may be about to have the same
+// fault, and must not end the program before the first has said why. The system says `SIGBUS` for some of them.
+fn faults(handler, threads) {
+  signal_stack(handler_stack);
+  let flags = SA_SIGINFO | SA_ONSTACK;
+  if !threads { flags = flags | SA_RESETHAND; }
+  on_signal(SIGSEGV, handler, flags);
+  on_signal(SIGBUS, handler, flags);
+}
+
+// Whether the fault that a handler hears of is an access near the end of the stack.
+fn near_stack(info, context) {
+  let far = u64[info + siginfo__si_addr] - u64[context + ucontext__uc_mcontext_mc_rsp];
+  return below(far + OUR_NEAR, 2 * OUR_NEAR + 1);
+}
+
+// When the handler returns, the signal comes once more and ends the program, always as `SIGSEGV`.
+fn end_of_fault() {
+  on_signal(SIGSEGV, SIG_DFL, 0);
+  kill(getpid(), SIGSEGV);
+}
+
+fn linux_signal(n) {
+  if below(n, 32) { return u8[&linux_signals + n]; }
+  return n;
+}
+
+// 0 for a number of Linux that is nothing here, as those of `SIGSTKFLT` and `SIGPWR`.
+fn own_signal(n) {
+  if n == 16 || n == 30 { return 0; }
+  if below(n, 32) { return u8[&own_signals + n]; }
+  return 0;
+}
+
+// The signals that the program does not want, and those that do nothing unless somebody wants them: which of them have a handler, one bit for each. FreeBSD throws
+// such a signal away even while it is held back, and `sigwait` never sees it. On Linux it does. So they have a handler that does nothing for as long.
+state ignored[4];
+state silent[4];
+
+fn nothing() {
+}
+
+fn is_silent(n) {
+  return n == SIGURG || n == SIGCONT || n == SIGCHLD || n == SIGIO || n == SIGWINCH || n == SIGINFO;
+}
+
+fn hold_back(n, bit) {
+  let old[sizeof__sigaction];
+  if sigaction(n, 0, old) { return; }
+  if u64[old] == SIG_IGN {
+    u32[ignored] = u32[ignored] | bit;
+  } else if u64[old] == SIG_DFL && is_silent(n) {
+    u32[silent] = u32[silent] | bit;
+  } else {
+    return;
+  }
+  on_signal(n, &nothing, SA_RESTART | SA_ONSTACK);
+}
+
+fn let_through(n, bit) {
+  if u32[ignored] & bit {
+    u32[ignored] = u32[ignored] & ~bit;
+    on_signal(n, SIG_IGN, 0);
+  }
+  if u32[silent] & bit {
+    u32[silent] = u32[silent] & ~bit;
+    on_signal(n, SIG_DFL, 0);
+  }
+}
+
+// The set of FreeBSD at `to`, of 128 bits, for the one of Linux.
+fn own_set(set, to) {
+  let bits = 0;
+  let n = 1;
+  while n < 32 {
+    if (set >> (n - 1)) & 1 && own_signal(n) { bits = bits | (1 << (own_signal(n) - 1)); }
+    n = n + 1;
+  }
+  u64[to] = bits;
+  u64[to + 8] = 0;
+  return bits;
+}
+
+// 0: hold back too, 1: let through, 2: hold back these and no others.
+fn sys_sigmask(how, set) {
+  let s[16];
+  let bits = own_set(u64[set], s);
+  if below(2, how) { return -L_EINVAL; }
+  let n = 1;
+  while n < 32 {
+    let bit = 1 << (n - 1);
+    if how != 1 && bits & bit {
+      hold_back(n, bit);
+    } else if how == 2 || how == 1 && bits & bit {
+      let_through(n, bit);
+    }
+    n = n + 1;
+  }
+  return sigprocmask(how + SIG_BLOCK, s, 0);
+}
+
+fn sys_sigwait(set) {
+  let s[16];
+  own_set(u64[set], s);
+  let r = sigwaitinfo(s, 0);
+  if r > 0 { return linux_signal(r); }
+  return r;
+}
+
+fn sys_kill(process, signal) {
+  if signal == 0 { return kill(process, 0); }
+  let own = own_signal(signal);
+  if own == 0 { return -L_EINVAL; }
+  return kill(process, own);
+}
+
+fn sys_getpid() {
+  return getpid();
+}
+
+const WCONTINUED = 4;
+const OUR_CONTINUED = 0x13;
+
+// `WNOHANG` and `WUNTRACED` are the same.
+fn sys_wait(process, status, options) {
+  if options & ~11 { return -L_EINVAL; }
+  let s[8];
+  let r = wait4(process, s, options & 3 | flag(options, 8, WCONTINUED), 0);
+  if r <= 0 { return r; }
+  let now = u32[s];
+  let low = now & 0x7F;
+  if now == OUR_CONTINUED {
+    now = 0xFFFF;
+  } else if low == 0x7F {
+    now = low | linux_signal((now >> 8) & 0xFF) << 8;
+  } else {
+    now = now - low + linux_signal(low);
+  }
+  u32[status] = now;
+  return r;
+}
+
+// ---------------------------------------------------------------------------------------
+// Threads
+
+const AMD64_SET_FSBASE = 129;
+const UMTX_OP_WAIT_UINT_PRIVATE = 15;
+const UMTX_OP_WAKE_PRIVATE = 16;
+const CLOCK_UPTIME = 5;
+const sizeof___umtx_time = 24;
+const _umtx_time___flags = 16;
+const _umtx_time___clockid = 20;
+const thr_param__arg = 8;
+const thr_param__stack_base = 16;
+const thr_param__stack_size = 24;
+const thr_param__tls_base = 32;
+const thr_param__tls_size = 40;
+const thr_param__child_tid = 48;
+const thr_param__parent_tid = 56;
+const sizeof__thr_param = 104;
+const CPU_LEVEL_WHICH = 3;
+const CPU_WHICH_PID = 2;
+// A year. The clock of the system has room for some more, and who sleeps may wake up at any time.
+const OUR_LONG = 31536000;
+
+// The block of the first thread.
+fn first_block(block) {
+  let at[8];
+  u64[at] = block;
+  sysarch(AMD64_SET_FSBASE, at);
+}
+
+// Starts a thread at `child` with the block in its first register and in `fs`. The stack ends where the block begins. `number` is where the system writes the
+// number of the thread, which is there before the thread runs.
+fn launch(block, child, number) {
+  let p[sizeof__thr_param];
+  clear(p, sizeof__thr_param);
+  u64[p] = child;
+  u64[p + thr_param__arg] = block;
+  u64[p + thr_param__stack_base] = block - 0x1000;
+  u64[p + thr_param__stack_size] = 0x1000;
+  u64[p + thr_param__tls_base] = block;
+  u64[p + thr_param__tls_size] = 8;
+  u64[p + thr_param__child_tid] = number;
+  u64[p + thr_param__parent_tid] = number;
+  return thr_new(p, sizeof__thr_param);
+}
+
+// Waits until somebody wakes this word, unless it is not `value` any more, for no longer than the time at `limit`, if that is not 0.
+fn park(word, operation, value, limit) {
+  let old = value & 0xFFFFFFFF;
+  if !limit { return _umtx_op(word, UMTX_OP_WAIT_UINT_PRIVATE, old, 0, 0); }
+  let time[sizeof___umtx_time];
+  u64[time] = least(u64[limit], OUR_LONG);
+  u64[time + 8] = u64[limit + 8];
+  u32[time + _umtx_time___flags] = 0;
+  u32[time + _umtx_time___clockid] = CLOCK_UPTIME;
+  return _umtx_op(word, UMTX_OP_WAIT_UINT_PRIVATE, old, sizeof___umtx_time, time);
+}
+
+fn wake(word, operation, count) {
+  return _umtx_op(word, UMTX_OP_WAKE_PRIVATE, count, 0, 0);
+}
+
+// How many processors this process may use.
+fn processors() {
+  let mask[128];
+  if cpuset_getaffinity(CPU_LEVEL_WHICH, CPU_WHICH_PID, -1, 128, mask) { return 1; }
+  let n = 0;
+  let k = 0;
+  while k < 128 {
+    let bits = u64[mask + k];
+    while bits {
+      bits = bits & (bits - 1);
+      n = n + 1;
+    }
+    k = k + 8;
+  }
+  return n;
+}
+
+fn enter(lock) {
+  if cas(lock, 0, 1) == 0 { return; }
+  while swap(lock, 2) { park(lock, 0, 2, 0); }
+}
+
+fn leave(lock) {
+  if swap(lock, 0) == 2 { wake(lock, 0, 1); }
+}
+
+// ---------------------------------------------------------------------------------------
+// Files
+
+const AT_FDCWD = -100;
+const AT_SYMLINK_NOFOLLOW = 0x200;
+const AT_REMOVEDIR = 0x800;
+const L_AT_REMOVEDIR = 0x200;
+const O_RDWR = 2;
+const O_NONBLOCK = 4;
+const O_APPEND = 8;
+const O_ASYNC = 0x40;
+const O_SYNC = 0x80;
+const O_NOFOLLOW = 0x100;
+const O_CREAT = 0x200;
+const O_TRUNC = 0x400;
+const O_EXCL = 0x800;
+const O_NOCTTY = 0x8000;
+const O_DIRECT = 0x10000;
+const O_DIRECTORY = 0x20000;
+const O_CLOEXEC = 0x100000;
+const O_PATH = 0x400000;
+const O_DSYNC = 0x1000000;
+const L_O_CREAT = 0x40;
+const L_O_EXCL = 0x80;
+const L_O_NOCTTY = 0x100;
+const L_O_TRUNC = 0x200;
+const L_O_APPEND = 0x400;
+const L_O_NONBLOCK = 0x800;
+const L_O_DSYNC = 0x1000;
+const L_O_ASYNC = 0x2000;
+const L_O_DIRECT = 0x4000;
+const L_O_DIRECTORY = 0x10000;
+const L_O_NOFOLLOW = 0x20000;
+const L_O_CLOEXEC = 0x80000;
+const L_O_SYNC = 0x101000;
+const L_O_PATH = 0x200000;
+// The bit that only `O_TMPFILE` has.
+const L_O_TMPFILE = 0x400000;
+const F_SETFD = 2;
+const F_GETFL = 3;
+const F_DUPFD_CLOEXEC = 17;
+const SEEK_SET = 0;
+const SEEK_CUR = 1;
+const SEEK_END = 2;
+
+const sizeof__stat = 224;
+const stat__st_dev = 0;
+const stat__st_ino = 8;
+const stat__st_nlink = 16;
+const stat__st_mode = 24;
+const stat__st_uid = 28;
+const stat__st_gid = 32;
+const stat__st_rdev = 40;
+const stat__st_atim = 48;
+const stat__st_mtim = 64;
+const stat__st_ctim = 80;
+const stat__st_size = 112;
+const stat__st_blocks = 120;
+const stat__st_blksize = 128;
+const S_IFMT = 0xF000;
+const S_IFDIR = 0x4000;
+const S_IFREG = 0x8000;
+
+fn sys_read(file, to, count) {
+  // Even nothing cannot be read from a directory on Linux.
+  if count == 0 {
+    let s[sizeof__stat];
+    if fstat(file, s) == 0 && (u16[s + stat__st_mode] & S_IFMT) == S_IFDIR { return -L_EISDIR; }
+  }
+  return read(file, to, least(count, L_MOST));
+}
+
+fn sys_write(file, from, count) {
+  return write(file, from, least(count, L_MOST));
+}
+
+const SHM_ANON = 1;
+const SHM_GROW_ON_WRITE = 2;
+
+// A file with the texts whose addresses are at `list`, each with its zero byte, as Linux has in `/proc/self`.
+fn texts(list) {
+  let file = shm_open2(SHM_ANON, O_RDWR | O_CLOEXEC, 0, SHM_GROW_ON_WRITE, 0);
+  if file < 0 { return file; }
+  let from = u64[list];
+  let end = from;
+  while u64[list] {
+    // Most lie behind each other, and go at once.
+    if u64[list] != end {
+      let r = write_all(file, from, end - from);
+      if r { close(file); return r; }
+      from = u64[list];
+    }
+    end = u64[list] + length(u64[list]) + 1;
+    list = list + 8;
+  }
+  let r = write_all(file, from, end - from);
+  if r { close(file); return r; }
+  lseek(file, 0, SEEK_SET);
+  return file;
+}
+
+fn write_all(file, from, count) {
+  while count {
+    let r = write(file, from, count);
+    if r == -L_EINTR { continue; }
+    if r <= 0 { return r - (r == 0) * L_EIO; }
+    from = from + r;
+    count = count - r;
+  }
+  return 0;
+}
+
+fn sys_open(path, flags, mode) {
+  if u8[path] == '/' && u8[path + 1] == 'p' {
+    let arguments = u64[beginning] + 8;
+    if same_text(path, "/proc/self/cmdline") { return texts(arguments); }
+    if same_text(path, "/proc/self/environ") { return texts(arguments + 8 * u64[u64[beginning]] + 8); }
+  }
+  return open_at(AT_FDCWD, path, flags, mode);
+}
+
+fn sys_openat(directory, path, flags, mode) {
+  if u8[path] == 0 { return -L_ENOENT; }
+  return open_at(directory, path, flags, mode);
+}
+
+fn open_at(directory, path, flags, mode) {
+  if flags & L_O_TMPFILE { return -L_EOPNOTSUPP; }
+  let own = flag(flags, L_O_DIRECTORY, O_DIRECTORY) | flag(flags, L_O_NOFOLLOW, O_NOFOLLOW) | flag(flags, L_O_CLOEXEC, O_CLOEXEC);
+  if flags & L_O_PATH {
+    own = own | O_PATH;
+  } else {
+    own = own | flags & 3 | flag(flags, L_O_CREAT, O_CREAT) | flag(flags, L_O_EXCL, O_EXCL) | flag(flags, L_O_NOCTTY, O_NOCTTY)
+      | flag(flags, L_O_TRUNC, O_TRUNC) | flag(flags, L_O_APPEND, O_APPEND) | flag(flags, L_O_NONBLOCK, O_NONBLOCK) | flag(flags, L_O_DSYNC, O_DSYNC)
+      | flag(flags, L_O_ASYNC, O_ASYNC) | flag(flags, L_O_DIRECT, O_DIRECT) | flag(flags, L_O_SYNC, O_SYNC);
+  }
+  let r = openat(directory, path, own, mode & 0xFFF);
+  if is_of_names(r) { r = open_error(directory, path, flags, r); }
+  // A link, where none is to be followed.
+  if r == -L_EMLINK && flags & L_O_NOFOLLOW {
+    if flags & L_O_DIRECTORY { return -L_ENOTDIR; }
+    return -L_ELOOP;
+  }
+  return r;
+}
+
+// ----- What Linux says of a name
+//
+// Both systems refuse the same names, but not with the same error where there are several reasons: FreeBSD looks at the length of a part and at the end of the path before it
+// has been to the directory. So when a call failed with such an error, this goes the way of Linux and gives the error that comes first there.
+
+// The most bytes of a path, with the zero byte.
+const OUR_PATH = 1024;
+// The most bytes of a name.
+const OUR_NAME_MOST = 255;
+// What is last in a path.
+const OUR_ROOT = 0;
+const OUR_DOT = 1;
+const OUR_DOT_DOT = 2;
+const OUR_NAME = 3;
+const OUR_TOO_LONG = 4;
+// More than those: slashes behind it.
+const OUR_SLASH = 8;
+
+fn is_of_names(r) {
+  return r == -L_ENOENT || r == -L_EEXIST || r == -L_ENOTDIR || r == -L_EISDIR || r == -L_EINVAL || r == -L_ENAMETOOLONG || r == -L_ENOTEMPTY
+    || r == -L_EPERM || r == -L_EBUSY;
+}
+
+// What is last in the path, or the error that comes before that. Everything in front of it is a directory then.
+fn place(directory, path) {
+  let own[OUR_PATH];
+  let s[sizeof__stat];
+  let n = length(path);
+  if n == 0 { return -L_ENOENT; }
+  if n >= OUR_PATH { return -L_ENAMETOOLONG; }
+  copy(own, path, n + 1);
+  let last = OUR_ROOT;
+  let at = 0;
+  while 1 {
+    let before = at;
+    while u8[own + at] == '/' { at = at + 1; }
+    if u8[own + at] == 0 { return last | (at != before) * OUR_SLASH; }
+    if at {
+      let kept = u8[own + at];
+      u8[own + at] = 0;
+      let r = fstatat(directory, own, s, 0);
+      u8[own + at] = kept;
+      if r { return r; }
+    }
+    let from = at;
+    while u8[own + at] && u8[own + at] != '/' { at = at + 1; }
+    let size = at - from;
+    last = OUR_NAME;
+    if size > OUR_NAME_MOST { last = OUR_TOO_LONG; }
+    if u8[own + from] == '.' {
+      if size == 1 { last = OUR_DOT; }
+      if size == 2 && u8[own + from + 1] == '.' { last = OUR_DOT_DOT; }
+    }
+  }
+}
+
+// `r` for a call that only looks for the name, or what Linux says.
+fn looked(directory, path, r) {
+  if r != -L_ENAMETOOLONG && r != -L_EINVAL { return r; }
+  let last = place(directory, path);
+  if last < 0 { return last; }
+  if (last & 7) == OUR_TOO_LONG { return -L_ENAMETOOLONG; }
+  return r;
+}
+
+fn open_error(directory, path, flags, r) {
+  if !(flags & L_O_CREAT) { return looked(directory, path, r); }
+  let last = place(directory, path);
+  if last < 0 { return last; }
+  if (last & 7) >= OUR_NAME && last & OUR_SLASH { return -L_EISDIR; }
+  if last == OUR_TOO_LONG { return -L_ENAMETOOLONG; }
+  if last != OUR_NAME {
+    if flags & L_O_EXCL { return -L_EEXIST; }
+    return -L_EISDIR;
+  }
+  return r;
+}
+
+fn mkdir_error(directory, path, r) {
+  if r == 0 || !is_of_names(r) { return r; }
+  let last = place(directory, path);
+  if last < 0 { return last; }
+  last = last & 7;
+  if last == OUR_TOO_LONG { return -L_ENAMETOOLONG; }
+  if last != OUR_NAME || r == -L_ENOTDIR || r == -L_EISDIR { return -L_EEXIST; }
+  return r;
+}
+
+fn rmdir_error(directory, path, r) {
+  if r == 0 || !is_of_names(r) { return r; }
+  let last = place(directory, path);
+  if last < 0 { return last; }
+  last = last & 7;
+  if last == OUR_TOO_LONG { return -L_ENAMETOOLONG; }
+  if last == OUR_DOT { return -L_EINVAL; }
+  if last == OUR_DOT_DOT { return -L_ENOTEMPTY; }
+  if last == OUR_ROOT { return -L_EBUSY; }
+  return r;
+}
+
+fn unlink_error(directory, path, r) {
+  if r == 0 || !is_of_names(r) { return r; }
+  let last = place(directory, path);
+  if last < 0 { return last; }
+  last = last & 7;
+  if last == OUR_TOO_LONG { return -L_ENAMETOOLONG; }
+  if last != OUR_NAME { return -L_EISDIR; }
+  if r == -L_EPERM && kind_at(directory, path, AT_SYMLINK_NOFOLLOW) == S_IFDIR { return -L_EISDIR; }
+  return r;
+}
+
+fn rename_error(from, name, to, other, new, r) {
+  if r == 0 || !is_of_names(r) { return r; }
+  let a = place(from, name);
+  if a < 0 { return a; }
+  let b = place(to, other);
+  if b < 0 { return b; }
+  if (a & 7) < OUR_NAME { return -L_EBUSY; }
+  if (b & 7) < OUR_NAME {
+    if new { return -L_EEXIST; }
+    return -L_EBUSY;
+  }
+  if (a & 7) == OUR_TOO_LONG { return -L_ENAMETOOLONG; }
+  let what[sizeof__stat];
+  let there[sizeof__stat];
+  // Slashes behind a file say here that it is none; the check of them comes later.
+  let missing = plain_stat(from, name, what);
+  if missing { return missing; }
+  if (b & 7) == OUR_TOO_LONG { return -L_ENAMETOOLONG; }
+  let is_there = plain_stat(to, other, there) == 0;
+  if is_there && new { return -L_EEXIST; }
+  let is_directory = (u16[what + stat__st_mode] & S_IFMT) == S_IFDIR;
+  if !is_directory && (a | b) & OUR_SLASH { return -L_ENOTDIR; }
+  if is_directory && is_above(what, to, other) { return -L_EINVAL; }
+  if is_there && is_above(there, from, name) { return -L_ENOTEMPTY; }
+  return r;
+}
+
+// `lstat` of a path without the slashes at its end.
+fn plain_stat(directory, path, s) {
+  let own[OUR_PATH];
+  let n = length(path);
+  copy(own, path, n + 1);
+  while n > 1 && u8[own + n - 1] == '/' {
+    n = n - 1;
+    u8[own + n] = 0;
+  }
+  return fstatat(directory, own, s, AT_SYMLINK_NOFOLLOW);
+}
+
+// Whether what `s` is about is a directory that the last name of the path lies in, at any depth. The name itself is not.
+fn is_above(s, directory, path) {
+  let own[OUR_PATH];
+  let now[sizeof__stat];
+  let n = length(path);
+  copy(own, path, n + 1);
+  while n && u8[own + n - 1] == '/' { n = n - 1; }
+  while n && u8[own + n - 1] != '/' { n = n - 1; }
+  if n == 0 {
+    u8[own] = '.';
+    u8[own + 1] = '/';
+    n = 2;
+  }
+  let device = -1;
+  let number = -1;
+  while n + 4 < OUR_PATH {
+    u8[own + n] = 0;
+    if fstatat(directory, own, now, 0) { return 0; }
+    if u64[now + stat__st_ino] == u64[s + stat__st_ino] && u64[now + stat__st_dev] == u64[s + stat__st_dev] { return 1; }
+    // The root is above itself.
+    if u64[now + stat__st_ino] == number && u64[now + stat__st_dev] == device { return 0; }
+    number = u64[now + stat__st_ino];
+    device = u64[now + stat__st_dev];
+    copy(own + n, "../", 3);
+    n = n + 3;
+  }
+  return 0;
+}
+
+// ----- Closing, and what is there
+
+fn sys_close(file) {
+  if LOCKS { return close_locked(file); }
+  return closed(close(file));
+}
+
+// The other side of a connection was gone: that is no error of this call on Linux.
+fn closed(r) {
+  if r == -L_ECONNRESET { return 0; }
+  return r;
+}
+
+// `struct stat` of Linux at `to`.
+fn give_stat(r, s, to) {
+  if r { return r; }
+  clear(to, 144);
+  u64[to] = u64[s + stat__st_dev];
+  u64[to + 8] = u64[s + stat__st_ino];
+  u64[to + 16] = u64[s + stat__st_nlink];
+  u32[to + 24] = u16[s + stat__st_mode];
+  u32[to + 28] = u32[s + stat__st_uid];
+  u32[to + 32] = u32[s + stat__st_gid];
+  u64[to + 40] = u64[s + stat__st_rdev];
+  u64[to + 48] = u64[s + stat__st_size];
+  u64[to + 56] = i32[s + stat__st_blksize];
+  u64[to + 64] = u64[s + stat__st_blocks];
+  copy(to + 72, s + stat__st_atim, 16);
+  copy(to + 88, s + stat__st_mtim, 16);
+  copy(to + 104, s + stat__st_ctim, 16);
+  return 0;
+}
+
+fn sys_stat(path, to) {
+  let s[sizeof__stat];
+  return give_stat(looked(AT_FDCWD, path, fstatat(AT_FDCWD, path, s, 0)), s, to);
+}
+
+fn sys_lstat(path, to) {
+  let s[sizeof__stat];
+  return give_stat(looked(AT_FDCWD, path, fstatat(AT_FDCWD, path, s, AT_SYMLINK_NOFOLLOW)), s, to);
+}
+
+fn sys_fstat(file, to) {
+  let s[sizeof__stat];
+  return give_stat(fstat(file, s), s, to);
+}
+
+fn sys_statat(directory, path, to, flags) {
+  if u8[path] == 0 { return -L_ENOENT; }
+  let s[sizeof__stat];
+  return give_stat(looked(directory, path, fstatat(directory, path, s, AT_SYMLINK_NOFOLLOW)), s, to);
+}
+
+// The kind of what has this name, or 0.
+fn kind_at(directory, path, flags) {
+  let s[sizeof__stat];
+  if fstatat(directory, path, s, flags) { return 0; }
+  return u16[s + stat__st_mode] & S_IFMT;
+}
+
+fn sys_lseek(file, distance, from) {
+  let r = lseek(file, distance, from);
+  // Of a file system that does not say where the holes are.
+  if r == -25 { return -L_EINVAL; }
+  return r;
+}
+
+fn sys_dup(file, command, least_number) {
+  return fcntl(file, F_DUPFD_CLOEXEC, least_number);
+}
+
+fn sys_flags(file) {
+  let f = fcntl(file, F_GETFL, 0);
+  if f < 0 { return f; }
+  // Only this one is asked for. What a pipe is for says another number here: both of its ends can do both.
+  return flag(f, O_NONBLOCK, L_O_NONBLOCK);
+}
+
+fn sys_fsync(file) {
+  return fsync(file);
+}
+
+fn sys_fchmod(file, mode) {
+  return fchmod(file, mode & 0xFFF);
+}
+
+fn sys_fchown(file, user, group) {
+  return fchown(file, user, group);
+}
+
+fn sys_truncate(file, size) {
+  return ftruncate(file, size);
+}
+
+fn sys_rename(from, to) {
+  return rename_error(AT_FDCWD, from, AT_FDCWD, to, 0, rename(from, to));
+}
+
+fn sys_mkdir(path, mode) {
+  return mkdir_error(AT_FDCWD, path, mkdir(path, mode & 0xFFF));
+}
+
+fn sys_rmdir(path) {
+  return rmdir_error(AT_FDCWD, path, rmdir(path));
+}
+
+fn sys_unlink(path) {
+  return unlink_error(AT_FDCWD, path, unlinkat(AT_FDCWD, path, 0));
+}
+
+fn sys_unlinkat(directory, path, flags) {
+  if u8[path] == 0 { return -L_ENOENT; }
+  if flags & ~L_AT_REMOVEDIR { return -L_EINVAL; }
+  if flags { return rmdir_error(directory, path, unlinkat(directory, path, AT_REMOVEDIR)); }
+  return unlink_error(directory, path, unlinkat(directory, path, 0));
+}
+
+fn sys_mkdirat(directory, path, mode) {
+  if u8[path] == 0 { return -L_ENOENT; }
+  return mkdir_error(directory, path, mkdirat(directory, path, mode & 0xFFF));
+}
+
+const AT_RENAME_NOREPLACE = 1;
+const CTL_KERN = 1;
+const KERN_OSRELDATE = 24;
+// The first release whose kernel has `renameat2`. An older one ends a program that calls it.
+const OUR_RENAMEAT2 = 1501000;
+
+fn release() {
+  let name[8];
+  u32[name] = CTL_KERN;
+  u32[name + 4] = KERN_OSRELDATE;
+  let value[8];
+  let size[8];
+  u64[size] = 4;
+  if __sysctl(name, 2, value, size, 0, 0) { return 0; }
+  return u32[value];
+}
+
+fn sys_renameat(from, name, to, other, flags) {
+  if u8[name] == 0 || u8[other] == 0 { return -L_ENOENT; }
+  if flags & ~AT_RENAME_NOREPLACE { return -L_EINVAL; }
+  if !flags { return rename_error(from, name, to, other, 0, renameat(from, name, to, other)); }
+  if release() >= OUR_RENAMEAT2 {
+    let r = renameat2(from, name, to, other, AT_RENAME_NOREPLACE);
+    if r == -L_EOPNOTSUPP { return -L_EINVAL; }
+    return rename_error(from, name, to, other, 1, r);
+  }
+  return rename_error(from, name, to, other, 1, rename_new(from, name, to, other));
+}
+
+// A new name that nobody else has, for a kernel that cannot do it at once. A second link is made only where nothing is, and so is a directory, which another one
+// may then replace as long as it is empty.
+fn rename_new(from, name, to, other) {
+  let kind = kind_at(from, name, AT_SYMLINK_NOFOLLOW);
+  if kind != S_IFDIR {
+    let r = linkat(from, name, to, other, 0);
+    if r == -L_EOPNOTSUPP { return -L_EINVAL; }
+    if r { return r; }
+    r = unlinkat(from, name, 0);
+    if r { unlinkat(to, other, 0); }
+    return r;
+  }
+  let r = mkdirat(to, other, 0x1C0);
+  if r { return r; }
+  r = renameat(from, name, to, other);
+  if r { unlinkat(to, other, AT_REMOVEDIR); }
+  return r;
+}
+
+const dirent__d_off = 8;
+const dirent__d_reclen = 16;
+const dirent__d_type = 18;
+const dirent__d_name = 24;
+
+// The names of Linux begin 5 bytes earlier, and the rest of an entry is the same: so each takes its own place, and the room behind it stays free.
+fn sys_getdents(file, to, count) {
+  while 1 {
+    let r = getdirentries(file, to, least(count, 0x7FFFFFFF), 0);
+    if r == -L_EINVAL {
+      let s[sizeof__stat];
+      if fstat(file, s) == 0 && (u16[s + stat__st_mode] & S_IFMT) != S_IFDIR { return -L_ENOTDIR; }
+    }
+    if r <= 0 { return r; }
+    let at = 0;
+    let end = 0;
+    while at < r {
+      let from = to + at;
+      let size = u16[from + dirent__d_reclen];
+      at = at + size;
+      // A number of 0: the entry is no more.
+      if u64[from] {
+        let now = to + end;
+        u64[now] = u64[from];
+        u64[now + 8] = u64[from + dirent__d_off];
+        let kind = u8[from + dirent__d_type];
+        u16[now + 16] = size;
+        u8[now + 18] = kind;
+        let k = 0;
+        while u8[from + dirent__d_name + k] {
+          u8[now + 19 + k] = u8[from + dirent__d_name + k];
+          k = k + 1;
+        }
+        u8[now + 19 + k] = 0;
+        end = end + size;
+      }
+    }
+    if end { return end; }
+  }
+}
+
+fn sys_readlink(path, to, count) {
+  if count <= 0 { return -L_EINVAL; }
+  return looked(AT_FDCWD, path, readlink(path, to, count));
+}
+
+fn sys_readlinkat(directory, path, to, count) {
+  if u8[path] == 0 { return -L_ENOENT; }
+  if count <= 0 { return -L_EINVAL; }
+  return looked(directory, path, readlinkat(directory, path, to, count));
+}
+
+// Linux gives the number of bytes with the zero.
+fn sys_getcwd(to, count) {
+  let r = __getcwd(to, count);
+  if r == 0 { return length(to) + 1; }
+  if r == -L_EINVAL || r == -L_ENOMEM { return -L_ERANGE; }
+  return r;
+}
+
+fn sys_discard(at, count) {
+  if at & 0xFFF { return -L_EINVAL; }
+  if count == 0 { return 0; }
+  // New pages in their place, as `madvise` gives on Linux.
+  let r = mmap(at, count, OUR_USE | OUR_MOST, OUR_NEW | MAP_FIXED, -1, 0);
+  if r == at { return 0; }
+  return r;
+}
+
+// ---------------------------------------------------------------------------------------
+// Attributes and access lists
+
+const EXTATTR_NAMESPACE_USER = 1;
+
+// The name without `user.`, which is the space for the names of everybody, or 0 for another space.
+fn attribute_name(name) {
+  if same(name, "user.", 5) { return name + 5; }
+  return 0;
+}
+
+fn sys_getxattr(file, name, to, count) {
+  name = attribute_name(name);
+  if !name { return -L_EOPNOTSUPP; }
+  if u8[name] == 0 { return -L_EINVAL; }
+  let size = extattr_get_fd(file, EXTATTR_NAMESPACE_USER, name, 0, 0);
+  if size < 0 || count == 0 { return size; }
+  if below(count, size) { return -L_ERANGE; }
+  if size == 0 { return 0; }
+  return extattr_get_fd(file, EXTATTR_NAMESPACE_USER, name, to, count);
+}
+
+fn sys_setxattr(file, name, from, count) {
+  name = attribute_name(name);
+  if !name { return -L_EOPNOTSUPP; }
+  if u8[name] == 0 { return -L_EINVAL; }
+  let r = extattr_set_fd(file, EXTATTR_NAMESPACE_USER, name, from, count);
+  if r > 0 { return 0; }
+  return r;
+}
+
+fn sys_removexattr(file, name) {
+  name = attribute_name(name);
+  if !name { return -L_EOPNOTSUPP; }
+  if u8[name] == 0 { return -L_EINVAL; }
+  return extattr_delete_fd(file, EXTATTR_NAMESPACE_USER, name);
+}
+
+// FreeBSD gives the length of each name in a byte, and then the name.
+fn sys_listxattr(file, to, count) {
+  let size = extattr_list_fd(file, EXTATTR_NAMESPACE_USER, 0, 0);
+  if size <= 0 { return size; }
+  // Another program may give the file one meanwhile.
+  size = size + 0x1000;
+  let list = mmap(0, size, OUR_USE | OUR_MOST, OUR_NEW, -1, 0);
+  if list < 0 { return list; }
+  let r = extattr_list_fd(file, EXTATTR_NAMESPACE_USER, list, size);
+  if r > 0 { r = give_names(list, r, to, count); }
+  munmap(list, size);
+  return r;
+}
+
+fn give_names(list, size, to, count) {
+  let end = 0;
+  let k = 0;
+  while k < size {
+    let n = u8[list + k];
+    if count {
+      if below(count, end + n + 6) { return -L_ERANGE; }
+      copy(to + end, "user.", 5);
+      copy(to + end + 5, list + k + 1, n);
+      u8[to + end + 5 + n] = 0;
+    }
+    end = end + n + 6;
+    k = k + n + 1;
+  }
+  return end;
+}
+
+const ACL_TYPE_ACCESS = 2;
+const ACL_TYPE_NFS4 = 4;
+const ACL_MAX_ENTRIES = 254;
+const ACL_USER = 2;
+const ACL_GROUP = 8;
+const ACL_MASK = 0x10;
+const acl__acl_cnt = 4;
+const acl__acl_entry = 24;
+const sizeof__acl_entry = 16;
+const sizeof__acl = 4088;
+
+// Whether the list says something about others than the owner, the group and everybody: the rest is in the permissions of the file. With `strip`
+// such entries go.
+fn says_more(list, strip) {
+  let n = u32[list + acl__acl_cnt];
+  let more = 0;
+  let k = 0;
+  let end = 0;
+  while k < n {
+    let e = list + acl__acl_entry + k * sizeof__acl_entry;
+    let tag = u32[e];
+    if tag == ACL_USER || tag == ACL_GROUP || tag == ACL_MASK {
+      more = 1;
+    } else {
+      if strip && end != k { copy(list + acl__acl_entry + end * sizeof__acl_entry, e, sizeof__acl_entry); }
+      end = end + 1;
+    }
+    k = k + 1;
+  }
+  if strip { u32[list + acl__acl_cnt] = end; }
+  return more;
+}
+
+// A file system has lists of one kind or the other, or none.
+fn access_list(file, kind, list) {
+  clear(list, sizeof__acl);
+  u32[list] = ACL_MAX_ENTRIES;
+  return __acl_get_fd(file, kind, list);
+}
+
+fn sys_copyaccess(from, to) {
+  let list[sizeof__acl];
+  let kind = ACL_TYPE_NFS4;
+  while kind {
+    let r = access_list(from, kind, list);
+    if r == 0 {
+      if says_more(list, 0) { return __acl_set_fd(to, kind, list); }
+    } else if r != -L_EOPNOTSUPP && r != -L_EINVAL {
+      return r;
+    }
+    // The first has none of this kind, so the second is to have none.
+    r = access_list(to, kind, list);
+    if r == 0 {
+      if says_more(list, 1) {
+        r = __acl_set_fd(to, kind, list);
+        if r { return r; }
+      }
+    } else if r != -L_EOPNOTSUPP && r != -L_EINVAL {
+      return r;
+    }
+    if kind == ACL_TYPE_NFS4 { kind = ACL_TYPE_ACCESS; } else { kind = 0; }
+  }
+  return 0;
+}
+
+// ---------------------------------------------------------------------------------------
+// Locks of files
+//
+// Linux has locks that belong to an open file. Here one belongs to the process: two open files of one process do not see each other's, and when the process closes
+// any handle of a file, it loses all its locks on it. So this keeps a list of what each open file of the program has, asks the system for what other processes must
+// see, and leaves a handle open that the program closed for as long as its file has a lock of another handle.
+
+const F_GETLK = 11;
+const F_SETLK = 12;
+const F_RDLCK = 1;
+const F_UNLCK = 2;
+const F_WRLCK = 3;
+const flock__l_len = 8;
+const flock__l_pid = 16;
+const flock__l_type = 20;
+const flock__l_whence = 22;
+const sizeof__flock = 32;
+const KCMP_FILE = 100;
+const RLIMIT_NOFILE = 8;
+const L_F_WRLCK = 1;
+const L_F_UNLCK = 2;
+const OUR_LAST = 0x7FFFFFFFFFFFFFFF;
+
+// An entry: what it is (0: free), the device and the number of the file, a handle, the first byte and the last. The handle is one of the open file that has the lock,
+// or one that the program closed.
+const OUR_ENTRY = 48;
+const OUR_READ = 1;
+const OUR_WRITE = 2;
+const OUR_CLOSED = 3;
+
+state files_lock[4];
+state entries[8];
+state entry_count[8];
+
+fn entry(k) {
+  return u64[entries] + k * OUR_ENTRY;
+}
+
+fn is_of(e, s) {
+  return u64[e] && u64[e + 8] == u64[s + stat__st_dev] && u64[e + 16] == u64[s + stat__st_ino];
+}
+
+// A free entry, or 0.
+fn new_entry() {
+  let k = 0;
+  let n = u64[entry_count];
+  while k < n {
+    if !u64[entry(k)] { return entry(k); }
+    k = k + 1;
+  }
+  let more = 2 * n;
+  if more == 0 { more = 256; }
+  let list = mmap(0, more * OUR_ENTRY, OUR_USE | OUR_MOST, OUR_NEW, -1, 0);
+  if list < 0 { return 0; }
+  if n {
+    copy(list, u64[entries], n * OUR_ENTRY);
+    munmap(u64[entries], n * OUR_ENTRY);
+  }
+  u64[entries] = list;
+  u64[entry_count] = more;
+  return entry(n);
+}
+
+// Whether two handles are of one open file, as `dup` makes them.
+fn same_open(a, b) {
+  if a == b { return 1; }
+  let own = getpid();
+  return kcmp(own, own, KCMP_FILE, a, b) == 0;
+}
+
+// Whether there are `count` free entries. (One lock can cut another in two.)
+fn has_entries(count) {
+  let kept[32];
+  let k = 0;
+  while k < count {
+    let e = new_entry();
+    if !e {
+      count = k;
+      k = -1;
+      break;
+    }
+    u64[e] = OUR_CLOSED;
+    u64[e + 8] = -1;
+    u64[e + 16] = -1;
+    u64[kept + 8 * k] = (e - u64[entries]) / OUR_ENTRY;
+    k = k + 1;
+  }
+  let i = 0;
+  while i < count {
+    u64[entry(u64[kept + 8 * i])] = 0;
+    i = i + 1;
+  }
+  return k >= 0;
+}
+
+// The entry of another open file than that of `file` that is in the way, or 0.
+fn in_the_way(file, s, kind, first, last) {
+  let k = 0;
+  while k < u64[entry_count] {
+    let e = entry(k);
+    if is_of(e, s) && u64[e] != OUR_CLOSED && (kind == OUR_WRITE || u64[e] == OUR_WRITE) && u64[e + 32] <= last && first <= u64[e + 40] {
+      if !same_open(file, u64[e + 24]) { return e; }
+    }
+    k = k + 1;
+  }
+  return 0;
+}
+
+// Gives back what no entry has of these bytes.
+fn give_back(file, s, first, last) {
+  while first <= last {
+    let end = last;
+    let covered = 0;
+    let k = 0;
+    while k < u64[entry_count] {
+      let e = entry(k);
+      if is_of(e, s) && u64[e] != OUR_CLOSED {
+        if u64[e + 32] <= first && first <= u64[e + 40] {
+          covered = 1;
+          end = u64[e + 40];
+          break;
+        }
+        if first < u64[e + 32] && u64[e + 32] <= end { end = u64[e + 32] - 1; }
+      }
+      k = k + 1;
+    }
+    if !covered {
+      let r = set_lock(file, F_UNLCK, first, end);
+      if r { return r; }
+    }
+    if end >= last { return 0; }
+    first = end + 1;
+  }
+  return 0;
+}
+
+fn set_lock(file, kind, first, last) {
+  let l[sizeof__flock];
+  clear(l, sizeof__flock);
+  u64[l] = first;
+  if last != OUR_LAST { u64[l + flock__l_len] = last - first + 1; }
+  u16[l + flock__l_type] = kind;
+  return fcntl(file, F_SETLK, l);
+}
+
+// Takes these bytes out of the entries of the open file of `file`. There is room for the piece that is left behind them.
+fn cut(file, s, first, last) {
+  let k = 0;
+  while k < u64[entry_count] {
+    let e = entry(k);
+    if is_of(e, s) && u64[e] != OUR_CLOSED && u64[e + 32] <= last && first <= u64[e + 40] && same_open(file, u64[e + 24]) {
+      let start = u64[e + 32];
+      let end = u64[e + 40];
+      let kind = u64[e];
+      if start < first {
+        u64[e + 40] = first - 1;
+      } else {
+        u64[e] = 0;
+      }
+      if last < end { put_entry(new_entry(), kind, s, u64[e + 24], last + 1, end); }
+    }
+    k = k + 1;
+  }
+}
+
+fn put_entry(e, kind, s, file, first, last) {
+  u64[e] = kind;
+  u64[e + 8] = u64[s + stat__st_dev];
+  u64[e + 16] = u64[s + stat__st_ino];
+  u64[e + 24] = file;
+  u64[e + 32] = first;
+  u64[e + 40] = last;
+}
+
+// The bytes that a `struct flock` of Linux names, their first and last at `to`.
+fn range_of(file, lock, s, to) {
+  let start = u64[lock + 8];
+  let count = u64[lock + 16];
+  let from = u16[lock + 2];
+  if from == SEEK_CUR {
+    let now = lseek(file, 0, SEEK_CUR);
+    if now < 0 { return now; }
+    start = start + now;
+  } else if from == SEEK_END {
+    start = start + u64[s + stat__st_size];
+  } else if from != SEEK_SET {
+    return -L_EINVAL;
+  }
+  if start < 0 { return -L_EINVAL; }
+  let last = OUR_LAST;
+  if count > 0 {
+    if count - 1 > OUR_LAST - start { return -L_EOVERFLOW; }
+    last = start + count - 1;
+  } else if count < 0 {
+    last = start - 1;
+    start = start + count;
+    if start < 0 { return -L_EINVAL; }
+  }
+  u64[to] = start;
+  u64[to + 8] = last;
+  return 0;
+}
+
+fn sys_lock(file, command, lock) {
+  let s[sizeof__stat];
+  let range[16];
+  let kind = u16[lock];
+  if u32[lock + 24] || below(L_F_UNLCK, kind) { return -L_EINVAL; }
+  let r = fstat(file, s);
+  if r { return r; }
+  r = range_of(file, lock, s, range);
+  if r { return r; }
+  // Who cannot read or write the file cannot keep others from it.
+  let way = fcntl(file, F_GETFL, 0) & 3;
+  if kind == L_F_WRLCK && way == 0 || kind == 0 && way == 1 { return -L_EBADF; }
+  enter(files_lock);
+  r = change_lock(file, s, kind, u64[range], u64[range + 8]);
+  leave(files_lock);
+  return r;
+}
+
+fn change_lock(file, s, kind, first, last) {
+  if !has_entries(3) { return -L_ENOLCK; }
+  if kind == L_F_UNLCK {
+    cut(file, s, first, last);
+    return give_back(file, s, first, last);
+  }
+  let own = OUR_READ + kind;
+  if in_the_way(file, s, own, first, last) { return -L_EAGAIN; }
+  let r = set_lock(file, F_RDLCK + 2 * kind, first, last);
+  if r { return r; }
+  cut(file, s, first, last);
+  put_entry(new_entry(), own, s, file, first, last);
+  return 0;
+}
+
+fn sys_findlock(file, command, lock) {
+  let s[sizeof__stat];
+  let range[16];
+  let kind = u16[lock];
+  if u32[lock + 24] || below(L_F_WRLCK, kind) { return -L_EINVAL; }
+  let r = fstat(file, s);
+  if r { return r; }
+  r = range_of(file, lock, s, range);
+  if r { return r; }
+  enter(files_lock);
+  let e = in_the_way(file, s, OUR_READ + kind, u64[range], u64[range + 8]);
+  if e {
+    u16[lock] = u64[e] - OUR_READ;
+    tell_range(lock, u64[e + 32], u64[e + 40]);
+    u32[lock + 24] = -1;
+  }
+  leave(files_lock);
+  if e { return 0; }
+  let l[sizeof__flock];
+  clear(l, sizeof__flock);
+  u64[l] = u64[range];
+  if u64[range + 8] != OUR_LAST { u64[l + flock__l_len] = u64[range + 8] - u64[range] + 1; }
+  u16[l + flock__l_type] = F_RDLCK + 2 * kind;
+  r = fcntl(file, F_GETLK, l);
+  if r { return r; }
+  // Where nobody has a lock, only the kind says so.
+  if u16[l + flock__l_type] == F_UNLCK {
+    u16[lock] = L_F_UNLCK;
+    return 0;
+  }
+  u16[lock] = (u16[l + flock__l_type] - F_RDLCK) / 2;
+  u16[lock + 2] = SEEK_SET;
+  u64[lock + 8] = u64[l];
+  u64[lock + 16] = u64[l + flock__l_len];
+  u32[lock + 24] = u32[l + flock__l_pid];
+  return 0;
+}
+
+fn tell_range(lock, first, last) {
+  u16[lock + 2] = SEEK_SET;
+  u64[lock + 8] = first;
+  u64[lock + 16] = last - first + 1;
+  if last == OUR_LAST { u64[lock + 16] = 0; }
+}
+
+fn close_locked(file) {
+  enter(files_lock);
+  let r = close_with_locks(file);
+  leave(files_lock);
+  return r;
+}
+
+fn is_put_off(file) {
+  let k = 0;
+  while k < u64[entry_count] {
+    let e = entry(k);
+    if u64[e] == OUR_CLOSED && u64[e + 24] == file { return 1; }
+    k = k + 1;
+  }
+  return 0;
+}
+
+// How many entries of the file have a lock (`which` 0), or belong to the open file of `file` (1). With 2 those get the handle `other`, and with 3 they go.
+fn each_lock(which, s, file, other) {
+  let n = 0;
+  let k = 0;
+  while k < u64[entry_count] {
+    let e = entry(k);
+    if is_of(e, s) && u64[e] != OUR_CLOSED && (which == 0 || same_open(file, u64[e + 24])) {
+      n = n + 1;
+      if which == 2 { u64[e + 24] = other; }
+      if which == 3 { u64[e] = 0; }
+    }
+    k = k + 1;
+  }
+  return n;
+}
+
+// Another handle of the open file of `file` that the program still has, or -1.
+fn other_handle(file) {
+  let limit[16];
+  if getrlimit(RLIMIT_NOFILE, limit) { return -1; }
+  let most = least(u64[limit], 0x100000);
+  let k = 0;
+  let free = 0;
+  // Behind so many numbers that are free nothing comes.
+  while k < most && free < 0x1000 {
+    if k != file && fcntl(k, F_GETFL, 0) >= 0 {
+      free = 0;
+      if same_open(k, file) && !is_put_off(k) { return k; }
+    } else {
+      free = free + 1;
+    }
+    k = k + 1;
+  }
+  return -1;
+}
+
+fn close_with_locks(file) {
+  let s[sizeof__stat];
+  if u64[entry_count] == 0 || fstat(file, s) || each_lock(0, s, 0, 0) == 0 { return closed(close(file)); }
+  // The handle was closed before, and only this list has it open.
+  if is_put_off(file) { return -L_EBADF; }
+  if each_lock(1, s, file, 0) {
+    let other = other_handle(file);
+    if other >= 0 {
+      each_lock(2, s, file, other);
+    } else {
+      each_lock(3, s, file, 0);
+      give_back(file, s, 0, OUR_LAST);
+    }
+  }
+  if each_lock(0, s, 0, 0) {
+    let e = new_entry();
+    // Without room for that the handle stays open until the end of the program: the locks of others are worth more.
+    if e { put_entry(e, OUR_CLOSED, s, file, 0, 0); }
+    return 0;
+  }
+  let k = 0;
+  while k < u64[entry_count] {
+    let e = entry(k);
+    if is_of(e, s) {
+      close(u64[e + 24]);
+      u64[e] = 0;
+    }
+    k = k + 1;
+  }
+  return closed(close(file));
+}
+
+// ---------------------------------------------------------------------------------------
+// Time and random numbers
+
+const CLOCK_REALTIME = 0;
+const CLOCK_MONOTONIC = 4;
+const CLOCK_THREAD_CPUTIME_ID = 14;
+const CLOCK_PROCESS_CPUTIME_ID = 15;
+
+// The clock for the one of Linux, or -1. The one that never goes back stands still while the machine sleeps, as on Linux: that is `CLOCK_UPTIME`.
+fn clock(n) {
+  if n == 1 || n == 4 || n == 6 { return CLOCK_UPTIME; }
+  if n == 0 || n == 5 { return CLOCK_REALTIME; }
+  if n == 2 { return CLOCK_PROCESS_CPUTIME_ID; }
+  if n == 3 { return CLOCK_THREAD_CPUTIME_ID; }
+  if n == 7 { return CLOCK_MONOTONIC; }
+  return -1;
+}
+
+fn sys_clockgettime(which, to) {
+  let own = clock(which);
+  if own < 0 { return -L_EINVAL; }
+  return clock_gettime(own, to);
+}
+
+// The system gives the number of an error, without saying that there was one.
+fn sys_sleep(which, flags, time) {
+  let own = clock(which);
+  if own < 0 || own == CLOCK_THREAD_CPUTIME_ID { return -L_EINVAL; }
+  let r = clock_nanosleep(own, flags, time, 0);
+  if r > 0 { return failed(r); }
+  return r;
+}
+
+fn sys_getrandom(to, count, flags) {
+  return getrandom(to, least(count, 0x1FFFFFF), flags);
+}
+
+// ---------------------------------------------------------------------------------------
+// Sockets
+
+const AF_UNIX = 1;
+const AF_INET = 2;
+const AF_INET6 = 28;
+const L_AF_INET6 = 10;
+const SOCK_DGRAM = 2;
+const SOCK_CLOEXEC = 0x10000000;
+const SOCK_NONBLOCK = 0x20000000;
+const L_SOCK_CLOEXEC = 0x80000;
+const L_SOCK_NONBLOCK = 0x800;
+const SOL_SOCKET = 0xFFFF;
+const SO_ACCEPTCONN = 2;
+const SO_REUSEADDR = 4;
+const SO_KEEPALIVE = 8;
+const SO_BROADCAST = 0x20;
+const SO_LINGER = 0x80;
+const SO_OOBINLINE = 0x100;
+const SO_NOSIGPIPE = 0x800;
+const SO_NO_OFFLOAD = 0x4000;
+const SO_REUSEPORT_LB = 0x10000;
+const SO_SNDBUF = 0x1001;
+const SO_RCVBUF = 0x1002;
+const SO_SNDTIMEO = 0x1005;
+const SO_RCVTIMEO = 0x1006;
+const SO_ERROR = 0x1007;
+const IPPROTO_TCP = 6;
+const IPPROTO_IPV6 = 41;
+const TCP_NODELAY = 1;
+const TCP_KEEPIDLE = 256;
+const TCP_KEEPINTVL = 512;
+const TCP_KEEPCNT = 1024;
+const IPV6_V6ONLY = 27;
+const MSG_EOR = 8;
+const MSG_TRUNC = 0x10;
+const MSG_WAITALL = 0x40;
+const MSG_DONTWAIT = 0x80;
+const MSG_NOSIGNAL = 0x20000;
+const FIONBIO = 0x8004667E;
+const POLLIN = 1;
+const POLLOUT = 4;
+const POLLHUP = 0x10;
+const POLLRDHUP = 0x4000;
+const L_POLLRDHUP = 0x2000;
+const sockaddr_in__sin_family = 1;
+const sockaddr_in__sin_addr = 4;
+const sockaddr_in6__sin6_addr = 8;
+const sizeof__sockaddr_in = 16;
+const sizeof__sockaddr_in6 = 28;
+const sockaddr_un__sun_path = 2;
+const OUR_ADDRESS = 128;
+// The room of a socket for datagrams on Linux. It is also the longest datagram that FreeBSD sends.
+const OUR_DATAGRAMS = 212992;
+
+// Two options of a socket that do nothing here are marks: `SIGPIPE` is ignored, and no socket is one of a network card.
+// A listener that does not wait only because it has a time limit, which `accept` keeps.
+const OUR_LIMITED = SO_NOSIGPIPE;
+// A listener that has ended; of another socket, that it is about to connect.
+const OUR_OVER = SO_NO_OFFLOAD;
+
+fn option(socket, name) {
+  let value[16];
+  let size[8];
+  u32[value] = 0;
+  u32[size] = 4;
+  if getsockopt(socket, SOL_SOCKET, name, value, size) { return 0; }
+  return u32[value];
+}
+
+fn set_option(socket, name, value) {
+  let v[8];
+  u32[v] = value;
+  return setsockopt(socket, SOL_SOCKET, name, v, 4);
+}
+
+// The time limit for reading or writing in nanoseconds, or 0.
+fn limit_of(socket, name) {
+  let time[16];
+  let size[8];
+  u32[size] = 16;
+  if getsockopt(socket, SOL_SOCKET, name, time, size) { return 0; }
+  return least(u64[time], OUR_LONG) * 1000000000 + u64[time + 8] * 1000;
+}
+
+fn waits(socket, does) {
+  let v[8];
+  u32[v] = !does;
+  return ioctl(socket, FIONBIO, v);
+}
+
+// Waits until something of `events` is so, or for `limit` nanoseconds: then it gives 0. For ever if that is less than 0.
+fn await(socket, events, limit) {
+  let entry[8];
+  let time[16];
+  u32[entry] = socket;
+  u32[entry + 4] = events;
+  if limit < 0 { return ppoll(entry, 1, 0, 0); }
+  u64[time] = limit / 1000000000;
+  u64[time + 8] = limit % 1000000000;
+  return ppoll(entry, 1, time, 0);
+}
+
+fn now() {
+  let time[16];
+  clock_gettime(CLOCK_UPTIME, time);
+  return u64[time] * 1000000000 + u64[time + 8];
+}
+
+fn sys_socket(family, kind, protocol) {
+  let own = family;
+  if family == L_AF_INET6 {
+    own = AF_INET6;
+  } else if family != AF_INET && family != AF_UNIX {
+    return -L_EAFNOSUPPORT;
+  }
+  if kind & ~(L_SOCK_CLOEXEC | L_SOCK_NONBLOCK | 15) { return -L_EINVAL; }
+  let r = socket(own, kind & 15 | flag(kind, L_SOCK_CLOEXEC, SOCK_CLOEXEC) | flag(kind, L_SOCK_NONBLOCK, SOCK_NONBLOCK), protocol);
+  if r < 0 { return r; }
+  if own == AF_INET6 {
+    // One for IPv6 is also one for IPv4, unless the program says otherwise.
+    let no[8];
+    u32[no] = 0;
+    setsockopt(r, IPPROTO_IPV6, IPV6_V6ONLY, no, 4);
+  }
+  if (kind & 15) == SOCK_DGRAM && own != AF_UNIX {
+    set_option(r, SO_SNDBUF, OUR_DATAGRAMS);
+    set_option(r, SO_RCVBUF, OUR_DATAGRAMS);
+  }
+  return r;
+}
+
+// The address of Linux at `from` as one of FreeBSD at `to`, which begins with its length. Gives this length.
+fn own_address(from, count, to) {
+  if below(count, 2) { return -L_EINVAL; }
+  let family = u16[from];
+  let size = least(count, OUR_ADDRESS);
+  clear(to, OUR_ADDRESS);
+  copy(to, from, size);
+  if family == AF_INET {
+    if size < sizeof__sockaddr_in { return -L_EINVAL; }
+    size = sizeof__sockaddr_in;
+  } else if family == L_AF_INET6 {
+    // Without the last field it was one, too.
+    if size < 24 { return -L_EINVAL; }
+    family = AF_INET6;
+    if sizeof__sockaddr_in6 < size { size = sizeof__sockaddr_in6; }
+    clear(to + size, OUR_ADDRESS - size);
+    size = sizeof__sockaddr_in6;
+  } else if family == AF_UNIX {
+    // Names that are no files are only on Linux.
+    if size > 106 || size > sockaddr_un__sun_path && u8[to + sockaddr_un__sun_path] == 0 { return -L_EINVAL; }
+  } else {
+    return -L_EAFNOSUPPORT;
+  }
+  u8[to] = size;
+  u8[to + sockaddr_in__sin_family] = family;
+  return size;
+}
+
+fn linux_address(r, at, count) {
+  if r < 0 || below(u32[count], 2) { return r; }
+  let family = u8[at + sockaddr_in__sin_family];
+  if family == AF_INET6 { family = L_AF_INET6; }
+  if family == AF_UNIX && (u32[count] == 2 || u8[at + sockaddr_un__sun_path] == 0) { u32[count] = 2; }
+  u16[at] = family;
+  return r;
+}
+
+// Whoever sends to 0.0.0.0 or `::` means this machine, on Linux. Since FreeBSD 15 that is an error here.
+fn to_this_machine(a) {
+  if u8[a + sockaddr_in__sin_family] == AF_INET && u32[a + sockaddr_in__sin_addr] == 0 { u32[a + sockaddr_in__sin_addr] = 127 | 1 << 24; }
+  if u8[a + sockaddr_in__sin_family] == AF_INET6 && u64[a + sockaddr_in6__sin6_addr] == 0 {
+    let low = u64[a + sockaddr_in6__sin6_addr + 8];
+    if low == 0 { u64[a + sockaddr_in6__sin6_addr + 8] = 1 << 56; }
+    if low == 0xFFFF0000 { u32[a + sockaddr_in6__sin6_addr + 12] = 127 | 1 << 24; }
+  }
+}
+
+fn sys_bind(socket, from, count) {
+  let to[OUR_ADDRESS];
+  let size = own_address(from, count, to);
+  if size < 0 { return size; }
+  return bind(socket, to, size);
+}
+
+// What went wrong with the socket, as minus the number of the error, which it then forgets.
+fn error_of(socket) {
+  let e = option(socket, SO_ERROR);
+  if e { return failed(e); }
+  return 0;
+}
+
+// Linux gives up after the time limit for writing, and when a program asks again, an attempt that goes on is waited for, says why it failed, or is done.
+fn sys_connect(socket, from, count) {
+  let to[OUR_ADDRESS];
+  let size = own_address(from, count, to);
+  if size < 0 { return size; }
+  to_this_machine(to);
+  let again = option(socket, OUR_OVER);
+  if again {
+    let e = error_of(socket);
+    if e {
+      set_option(socket, OUR_OVER, 0);
+      return e;
+    }
+  }
+  let limit = limit_of(socket, SO_SNDTIMEO);
+  let never = fcntl(socket, F_GETFL, 0) & O_NONBLOCK;
+  if limit && !never { waits(socket, 0); }
+  let r = connect(socket, to, size);
+  if again && r == -L_EISCONN { r = 0; }
+  if !never && (r == -L_EINPROGRESS || r == -L_EALREADY) {
+    if !limit { limit = -1; }
+    let e = await(socket, POLLOUT, limit);
+    if e > 0 {
+      r = error_of(socket);
+    } else if e == 0 {
+      r = -L_EINPROGRESS;
+    } else {
+      r = e;
+    }
+  }
+  if limit > 0 && !never { waits(socket, 1); }
+  let on = r == -L_EINPROGRESS || r == -L_EALREADY || r == -L_EINTR;
+  if on != (again != 0) { set_option(socket, OUR_OVER, on); }
+  return r;
+}
+
+// A listener with a time limit: `accept` keeps none here. `poll` would, but another thread can take the connection that it found. So such a listener does not wait, and
+// `accept` asks `poll` when there is nothing.
+fn keep_limit(socket) {
+  if fcntl(socket, F_GETFL, 0) & O_NONBLOCK { return; }
+  // First the mark: who finds that the listener does not wait must find it, too.
+  set_option(socket, OUR_LIMITED, 1);
+  waits(socket, 0);
+}
+
+fn sys_listen(socket, waiting) {
+  // One that has ended does not begin again here.
+  if option(socket, SO_ACCEPTCONN) && option(socket, OUR_OVER) { return -L_EINVAL; }
+  let r = listen(socket, waiting);
+  if r == 0 && limit_of(socket, SO_RCVTIMEO) { keep_limit(socket); }
+  return r;
+}
+
+fn sys_accept(socket, zero, nothing, flags) {
+  if flags & ~(L_SOCK_CLOEXEC | L_SOCK_NONBLOCK) { return -L_EINVAL; }
+  let own = flag(flags, L_SOCK_CLOEXEC, SOCK_CLOEXEC) | flag(flags, L_SOCK_NONBLOCK, SOCK_NONBLOCK);
+  let end = 0;
+  while 1 {
+    let r = accept4(socket, 0, 0, own);
+    if r == -L_ECONNABORTED && option(socket, OUR_OVER) {
+      // Only the first hears of the end: this tells it to the next.
+      shutdown(socket, 2);
+      return -L_EINVAL;
+    }
+    if r != -L_EAGAIN || !option(socket, OUR_LIMITED) { return r; }
+    let left = limit_of(socket, SO_RCVTIMEO);
+    if left == 0 {
+      left = -1;
+    } else {
+      if end == 0 { end = now() + left; }
+      left = end - now();
+      if left < 0 { left = 0; }
+    }
+    r = await(socket, POLLIN, left);
+    if r == 0 { return -L_EAGAIN; }
+    if r < 0 { return r; }
+  }
+}
+
+fn sys_shutdown(socket, how) {
+  if below(2, how) { return -L_EINVAL; }
+  if option(socket, SO_ACCEPTCONN) {
+    if option(socket, OUR_OVER) { return -L_ENOTCONN; }
+    // A listener has no writing side: that is no error, and changes nothing.
+    if how != 1 {
+      set_option(socket, OUR_OVER, 1);
+      shutdown(socket, how);
+    }
+    return 0;
+  }
+  return shutdown(socket, how);
+}
+
+fn sys_nonblock(socket, request, on) {
+  let r = ioctl(socket, FIONBIO, on);
+  if r { return r; }
+  if option(socket, SO_ACCEPTCONN) && option(socket, OUR_LIMITED) {
+    // Now it is the program that wants it so, and not the limit. Or it does not, and the limit still does.
+    if u32[on] { set_option(socket, OUR_LIMITED, 0); } else { waits(socket, 0); }
+  }
+  return 0;
+}
+
+fn message_flags(flags) {
+  return flags & 7 | flag(flags, 0x20, MSG_TRUNC) | flag(flags, 0x40, MSG_DONTWAIT) | flag(flags, 0x80, MSG_EOR)
+    | flag(flags, 0x100, MSG_WAITALL) | flag(flags, 0x4000, MSG_NOSIGNAL);
+}
+
+fn sys_sendto(socket, from, count, flags, address, size) {
+  let to[OUR_ADDRESS];
+  let place = 0;
+  if size {
+    size = own_address(address, size, to);
+    if size < 0 { return size; }
+    to_this_machine(to);
+    place = to;
+  }
+  return sendto(socket, from, least(count, L_MOST), message_flags(flags), place, size);
+}
+
+fn sys_recvfrom(socket, to, count, flags, address, size) {
+  return linux_address(recvfrom(socket, to, least(count, L_MOST), message_flags(flags), address, size), address, size);
+}
+
+fn sys_getsockname(socket, to, size) {
+  return linux_address(getsockname(socket, to, size), to, size);
+}
+
+fn sys_getpeername(socket, to, size) {
+  let r = getpeername(socket, to, size);
+  // The connection is over.
+  if r == -L_EINVAL { return -L_ENOTCONN; }
+  return linux_address(r, to, size);
+}
+
+fn own_option(name) {
+  if name == 2 { return SO_REUSEADDR; }
+  if name == 6 { return SO_BROADCAST; }
+  if name == 7 { return SO_SNDBUF; }
+  if name == 8 { return SO_RCVBUF; }
+  if name == 9 { return SO_KEEPALIVE; }
+  if name == 10 { return SO_OOBINLINE; }
+  if name == 13 { return SO_LINGER; }
+  if name == 15 { return SO_REUSEPORT_LB; }
+  if name == 20 { return SO_RCVTIMEO; }
+  if name == 21 { return SO_SNDTIMEO; }
+  return 0;
+}
+
+// What a signal ended asks for the time limits of a socket: two words, as on Linux. Nothing asks for the other options.
+fn sys_getsockopt(socket, level, name, value, size) {
+  if level != 1 || name != 20 && name != 21 { return -L_ENOPROTOOPT; }
+  return getsockopt(socket, SOL_SOCKET, own_option(name), value, size);
+}
+
+fn sys_setsockopt(socket, level, name, value, size) {
+  if level == 6 {
+    if name == 1 { name = TCP_NODELAY; }
+    else if name == 4 { name = TCP_KEEPIDLE; }
+    else if name == 5 { name = TCP_KEEPINTVL; }
+    else if name == 6 { name = TCP_KEEPCNT; }
+    else { return -L_ENOPROTOOPT; }
+    return setsockopt(socket, IPPROTO_TCP, name, value, size);
+  }
+  if level == 41 {
+    if name != 26 { return -L_ENOPROTOOPT; }
+    return setsockopt(socket, IPPROTO_IPV6, IPV6_V6ONLY, value, size);
+  }
+  if level != 1 { return -L_ENOPROTOOPT; }
+  let own = own_option(name);
+  if own == 0 { return -L_ENOPROTOOPT; }
+  let r = setsockopt(socket, SOL_SOCKET, own, value, size);
+  if own == SO_SNDBUF || own == SO_RCVBUF {
+    // Linux gives as much as it may.
+    if r != -L_ENOBUFS || size < 4 { return r; }
+    let count = u32[value] >> 1;
+    while r == -L_ENOBUFS && count > 1024 {
+      r = set_option(socket, own, count);
+      count = count >> 1;
+    }
+    return r;
+  }
+  if r == 0 && own == SO_RCVTIMEO && option(socket, SO_ACCEPTCONN) && limit_of(socket, own) { keep_limit(socket); }
+  return r;
+}
+
+fn sys_pipe(to, flags) {
+  if flags & ~(L_O_CLOEXEC | L_O_NONBLOCK) { return -L_EINVAL; }
+  return pipe2(to, flag(flags, L_O_CLOEXEC, O_CLOEXEC) | flag(flags, L_O_NONBLOCK, O_NONBLOCK));
+}
+
+// One bit has another place: `from` becomes `to` in what is asked (`at` 4) or answered (6). Gives whether any entry has it.
+fn swap_bits(files, count, at, from, to) {
+  let any = 0;
+  let k = 0;
+  while k < count {
+    let bits = u16[files + 8 * k + at];
+    if bits & from {
+      u16[files + 8 * k + at] = bits & ~from | to;
+      any = 1;
+    }
+    k = k + 1;
+  }
+  return any;
+}
+
+// Of a listener that has ended Linux says only that, and FreeBSD also that a connection is there.
+fn without_connections(files, count) {
+  let k = 0;
+  while k < count {
+    let at = files + 8 * k;
+    if (u16[at + 6] & (POLLIN | POLLHUP)) == (POLLIN | POLLHUP) && option(u32[at], SO_ACCEPTCONN) {
+      u16[at + 6] = u16[at + 6] & ~POLLIN | u16[at + 4] & POLLOUT;
+    }
+    k = k + 1;
+  }
+}
+
+fn sys_poll(files, count, time) {
+  let any = swap_bits(files, count, 4, L_POLLRDHUP, POLLRDHUP);
+  let r = poll(files, count, time);
+  if r > 0 && SOCKETS { without_connections(files, count); }
+  if any {
+    swap_bits(files, count, 4, POLLRDHUP, L_POLLRDHUP);
+    if r >= 0 { swap_bits(files, count, 6, POLLRDHUP, L_POLLRDHUP); }
+  }
+  return r;
+}
+
+fn sys_watch(files, size, time) {
+  let count = size / 8;
+  let any = swap_bits(files, count, 4, L_POLLRDHUP, POLLRDHUP);
+  let r = ppoll(files, count, time, 0);
+  if r > 0 && SOCKETS { without_connections(files, count); }
+  if any {
+    swap_bits(files, count, 4, POLLRDHUP, L_POLLRDHUP);
+    if r >= 0 { swap_bits(files, count, 6, POLLRDHUP, L_POLLRDHUP); }
+  }
+  return r;
+}
+
+// ---------------------------------------------------------------------------------------
+// Other programs
+
+const CLOSE_RANGE_CLOEXEC = 4;
+const TIOCSCTTY = 0x20007461;
+const OUR_WORDS = 4;
+const OUR_SESSION = 1;
+const OUR_GROUP = 2;
+const OUR_TERMINAL = 4;
+
+fn reap(process) {
+  while wait4(process, 0, 0, 0) == -L_EINTR { }
+}
+
+// Whether the description of a program is one, whose distances then are addresses: in words how many there are, where the environment begins, the path and the
+// directory (or 0), then the arguments, a 0, the environment, a 0. The texts are behind, and the last byte is 0.
+fn is_description(d, size) {
+  let least_words = OUR_WORDS + 2;
+  if below(size, 8 * least_words) || u8[d + size - 1] { return 0; }
+  let words = u64[d];
+  let environment = u64[d + 8];
+  if below(size / 8, words) || below(words, least_words) || below(environment, least_words - 1) || !below(environment, words) { return 0; }
+  if u64[d + 8 * words - 8] || u64[d + 8 * environment - 8] || !u64[d + 16] { return 0; }
+  let k = words - 1;
+  while k >= 2 {
+    let distance = u64[d + 8 * k];
+    if distance {
+      if !below(distance, size) { return 0; }
+      u64[d + 8 * k] = d + distance;
+    }
+    k = k - 1;
+  }
+  return 1;
+}
+
+// The child has the memory and the stack of this thread, which waits until the other program runs. It makes only system calls and writes nothing but the
+// error it met. All signals wait meanwhile: a handler in the child would run in the parent's memory.
+fn sys_spawn(d, size, input, output, errors_to, how) {
+  if !is_description(d, size) { return -L_EINVAL; }
+  let all[16];
+  let old[16];
+  u64[all] = -1;
+  u64[all + 8] = -1;
+  let error = 0;
+  sigprocmask(SIG_SETMASK, all, old);
+  let child = vfork();
+  if child == 0 {
+    error = become(d, input, output, errors_to, how, old);
+    exit(127);
+  }
+  sigprocmask(SIG_SETMASK, old, 0);
+  if child < 0 { return child; }
+  if error {
+    reap(child);
+    return error;
+  }
+  return child;
+}
+
+fn become(d, input, output, errors_to, how, old) {
+  let r = 0;
+  if how & OUR_SESSION { r = setsid(); if r < 0 { return r; } }
+  if how & OUR_GROUP { r = setpgid(0, 0); if r < 0 { return r; } }
+  // What this program ignores, the other one is not to. But what was ignored when this one started stays so.
+  on_signal(SIGPIPE, SIG_DFL, 0);
+  // A signal that came meanwhile is heard before the other program is there, and a handler of this one would work on the memory of the parent: `on_end` would
+  // give back its terminal.
+  let n = 1;
+  while n < 32 {
+    let now[sizeof__sigaction];
+    if u32[ignored] & (1 << (n - 1)) {
+      on_signal(n, SIG_IGN, 0);
+    } else if sigaction(n, 0, now) == 0 && u64[now] != SIG_DFL && u64[now] != SIG_IGN {
+      on_signal(n, SIG_DFL, 0);
+    }
+    n = n + 1;
+  }
+  if input != 0 { r = dup2(input, 0); if r < 0 { return r; } }
+  if output != 1 { r = dup2(output, 1); if r < 0 { return r; } }
+  if errors_to != 2 { r = dup2(errors_to, 2); if r < 0 { return r; } }
+  if how & OUR_TERMINAL { r = ioctl(0, TIOCSCTTY, 0); if r < 0 { return r; } }
+  if u64[d + 24] { r = chdir(u64[d + 24]); if r < 0 { return r; } }
+  // The other program gets no other file, also none that this one was started with.
+  close_range(3, 0xFFFFFFFF, CLOSE_RANGE_CLOEXEC);
+  let none[16];
+  u64[none] = 0;
+  u64[none + 8] = 0;
+  sigprocmask(SIG_SETMASK, none, 0);
+  return execve(u64[d + 16], d + 8 * OUR_WORDS, d + 8 * u64[d + 8]);
+}
+
+// ---------------------------------------------------------------------------------------
+// Terminals
+
+const TIOCGPTN = 0x4004740F;
+const TIOCGWINSZ = 0x40087468;
+const TIOCSWINSZ = 0x80087467;
+
+fn sys_screen(file, size, set) {
+  if set & 1 { return ioctl(file, TIOCSWINSZ, size); }
+  return ioctl(file, TIOCGWINSZ, size);
+}
+
+// The two ends of a new terminal: that of the one who shows it, and that of the program in it.
+fn sys_pty(to) {
+  let own = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
+  if own < 0 { return own; }
+  let number[8];
+  let name[32];
+  let r = ioctl(own, TIOCGPTN, number);
+  if r == 0 {
+    copy(name, "/dev/pts/", 9);
+    let end = 9;
+    let n = u32[number];
+    let digits = 1;
+    let unit = 1;
+    while !below(n / unit, 10) {
+      unit = unit * 10;
+      digits = digits + 1;
+    }
+    while unit {
+      u8[name + end] = '0' + n / unit % 10;
+      unit = unit / 10;
+      end = end + 1;
+    }
+    u8[name + end] = 0;
+    r = open(name, O_RDWR | O_NOCTTY | O_CLOEXEC, 0);
+  }
+  if r < 0 {
+    close(own);
+    return r;
+  }
+  u32[to] = own;
+  u32[to + 4] = r;
+  return 0;
+}
+
+const IGNBRK = 1;
+const BRKINT = 2;
+const PARMRK = 8;
+const ISTRIP = 0x20;
+const INLCR = 0x40;
+const IGNCR = 0x80;
+const ICRNL = 0x100;
+const IXON = 0x200;
+const OPOST = 1;
+const CSIZE = 0x300;
+const CS8 = 0x300;
+const PARENB = 0x1000;
+const ECHO = 8;
+const ECHONL = 0x10;
+const ISIG = 0x80;
+const ICANON = 0x100;
+const IEXTEN = 0x400;
+const VMIN = 16;
+const VTIME = 17;
+const termios__c_oflag = 4;
+const termios__c_cflag = 8;
+const termios__c_lflag = 12;
+const termios__c_cc = 16;
+const OUR_RAW = 1;
+const OUR_SILENT = 2;
+const OUR_TEXT = 1024;
+
+// The process that waits for the end of this program (0: none, -1: about to be there), and the end of its pipe plus one (0: none).
+state waiter[4];
+state its_pipe[4];
+
+// When a program that leads its session ends, the system takes the terminal away from everybody, and the process that waits comes too late. So the usual
+// signals give it back first, by `on_end` of `x86bsd.rs`, which calls this. The handler is gone then, and the signal comes once more when this returns.
+fn let_go(signal) {
+  sys_release();
+  kill(getpid(), signal);
+}
+
+// As `x86proc.rs` does it: a process stays behind that does nothing but wait for the end of a pipe, whose other end only this program has. The system closes that
+// when the program ends, whatever ended it. It gets the way in which the terminal reads through the pipe, and changes it only if it still is that: a
+// shell that was faster has set its own.
+fn sys_hold(file, how, text, count, output) {
+  let n = 1;
+  // SIGHUP, SIGINT, SIGQUIT and SIGTERM.
+  while n < 16 {
+    if n < 4 || n == 15 {
+      let old[sizeof__sigaction];
+      if sigaction(n, 0, old) == 0 && u64[old] == SIG_DFL { on_signal(n, &on_end, SA_ONSTACK | SA_RESETHAND); }
+    }
+    n = n + 1;
+  }
+  if below(file, 3) || below(output, 3) || below(OUR_TEXT, count) || below(OUR_SILENT, how) { return -L_EINVAL; }
+  // One terminal at a time.
+  if cas(waiter, 0, -1) { return -L_EBUSY; }
+  let was[sizeof__termios];
+  let new[sizeof__termios];
+  let ends[8];
+  let r = ioctl(file, TIOCGETA, was);
+  if r == 0 { r = pipe2(ends, O_CLOEXEC); }
+  if r < 0 {
+    u32[waiter] = 0;
+    return r;
+  }
+  move_up(ends);
+  move_up(ends + 4);
+  // No signal ends the child before it is out of the way.
+  let all[16];
+  let old[16];
+  u64[all] = -1;
+  u64[all + 8] = -1;
+  sigprocmask(SIG_SETMASK, all, old);
+  let child = fork();
+  if child == 0 { stay(file, output, u32[ends], text, count, was); }
+  sigprocmask(SIG_SETMASK, old, 0);
+  close(u32[ends]);
+  if child < 0 {
+    close(u32[ends + 4]);
+    u32[waiter] = 0;
+    return child;
+  }
+  u32[waiter] = child;
+  copy(new, was, sizeof__termios);
+  if how {
+    change(new, how);
+    r = ioctl(file, TIOCSETA, new);
+    // What the system made of it.
+    ioctl(file, TIOCGETA, new);
+  }
+  // Into an empty pipe that nobody else has: all at once.
+  write(u32[ends + 4], new, sizeof__termios);
+  // From here on `Release` works. Before, one of another thread would have the process end that this terminal needs.
+  u32[its_pipe] = u32[ends + 4] + 1;
+  if r < 0 { sys_release(); }
+  return r;
+}
+
+// A program that was started without its standard files has the numbers 0 to 2 free, and what it prints would go into the pipe.
+fn move_up(at) {
+  if !below(u32[at], 3) { return; }
+  let r = fcntl(u32[at], F_DUPFD_CLOEXEC, 3);
+  if r < 0 { return; }
+  close(u32[at]);
+  u32[at] = r;
+}
+
+fn change(t, how) {
+  if how != OUR_RAW {
+    u32[t + termios__c_lflag] = u32[t + termios__c_lflag] & ~ECHO;
+    return;
+  }
+  u32[t] = u32[t] & ~(IGNBRK | BRKINT | PARMRK | ISTRIP | INLCR | IGNCR | ICRNL | IXON);
+  u32[t + termios__c_oflag] = u32[t + termios__c_oflag] & ~OPOST;
+  u32[t + termios__c_cflag] = u32[t + termios__c_cflag] & ~(CSIZE | PARENB) | CS8;
+  u32[t + termios__c_lflag] = u32[t + termios__c_lflag] & ~(ECHO | ECHONL | ISIG | ICANON | IEXTEN);
+  u8[t + termios__c_cc + VMIN] = 1;
+  u8[t + termios__c_cc + VTIME] = 0;
+}
+
+// The process that stays behind.
+fn stay(file, output, end, text, count, was) {
+  let own[OUR_TEXT];
+  let new[sizeof__termios];
+  let now[sizeof__termios];
+  setsid();
+  // The files of the caller have numbers from 3 on, so none is lost here.
+  dup2(end, 1);
+  dup2(output, 2);
+  dup2(file, 0);
+  close_range(3, 0xFFFFFFFF, 0);
+  copy(own, text, count);
+  munmap(OUR_HEAP, u64[room]);
+  let got = 0;
+  while 1 {
+    let r = 0;
+    // All has come: what is read then is the end.
+    if got < sizeof__termios { r = read(1, new + got, sizeof__termios - got); } else { r = read(1, now, 1); }
+    if r == -L_EINTR { continue; }
+    if r <= 0 { break; }
+    if got < sizeof__termios { got = got + r; }
+  }
+  last_words(own, count);
+  // It ended before it sent anything: then nobody else can have set the terminal.
+  if got == sizeof__termios {
+    if ioctl(0, TIOCGETA, now) || !same(now, new, sizeof__termios) { exit(0); }
+  }
+  ioctl(0, TIOCSETA, was);
+  exit(0);
+}
+
+// There may be no room now: up to five seconds. A write that waits for it would keep the terminal as it is, so it is asked first each time, and one byte
+// always has room then.
+fn last_words(text, count) {
+  let entry[8];
+  let tries = 50;
+  let k = 0;
+  while k < count && tries {
+    u32[entry] = 2;
+    u32[entry + 4] = POLLOUT;
+    let r = poll(entry, 1, 100);
+    if r != 0 { r = write(2, text + k, 1); }
+    if r == -L_EINTR { continue; }
+    if r == 0 || r == -L_EAGAIN {
+      tries = tries - 1;
+    } else if r < 0 {
+      return;
+    } else {
+      k = k + 1;
+    }
+  }
+}
+
+// Closes the pipe and waits until the process has done its work.
+fn sys_release() {
+  let end = swap(its_pipe, 0);
+  if end == 0 { return 0; }
+  close(end - 1);
+  reap(u32[waiter]);
+  u32[waiter] = 0;
+  return 0;
+}

@@ -44,6 +44,9 @@ To try Vow without installing it, use the [playground](https://xnetcat.github.io
 
 On Windows a program cannot call C and has no windows of its own yet ([the list](internals/windows.md#what-is-missing)).
 
+There is no `vow` for FreeBSD in the releases. Each of these makes programs for it (`--target freebsd-x86_64`), and `vow` can be built there from its source
+([more](internals/freebsd.md#vow-on-freebsd)).
+
 ## Other ways
 
 **Options of the script.** Put them in front of `sh`, behind the `|`: `curl .. | VOW_VERSION=v0.3.1 sh`. In PowerShell set them first: `$env:VOW_VERSION = 'v0.3.1'`.

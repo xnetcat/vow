@@ -132,8 +132,8 @@ fn datagrams_with_rust() {
             let ip: IpAddr = if *version == "6" { Ipv6Addr::LOCALHOST.into() } else { Ipv4Addr::LOCALHOST.into() };
             let u = UdpSocket::bind((ip, 0)).expect("bind");
             u.set_read_timeout(Some(PATIENCE)).expect("timeout");
-            // This side has the limit of the system, which is 9216 bytes on macOS.
-            let sizes = sizes.map(|n: usize| if cfg!(target_os = "macos") { n.min(9216) } else { n });
+            // This side has the limit of the system, which is 9216 bytes on macOS and FreeBSD.
+            let sizes = sizes.map(|n: usize| if cfg!(any(target_os = "macos", target_os = "freebsd")) { n.min(9216) } else { n });
             let to = SocketAddr::new(ip, line.trim().parse().expect("port"));
             for size in sizes {
                 let bytes: Vec<u8> = (0..size).map(|i| i as u8).collect();
@@ -549,6 +549,42 @@ fn a_real_name_server() {
         drop((udp, tcp));
         let ran = net().run(target, &["ask", &port, "host.example", "1"], b"", &dir.0);
         assert!(["error: connection refused\n", "error: timed out\n"].contains(&ran.text()), "{}", ran.text());
+    }
+}
+
+/// A signal ends an operation with a time limit, and it goes on with what is left of the time. When it had all of it again, a program with a
+/// signal every 50 ms waited for ever. `SIGCONT` ends a wait whether a program looks for it or not.
+#[test]
+#[cfg(unix)]
+fn signals_do_not_make_a_time_limit_longer() {
+    let program = program("crates/cli/tests/outside/limits.vow");
+    let full = cfg!(target_os = "linux");
+    let mut want: String =
+        ["accept", "read_all", "read", "stream", "readable", "write_all", "receive"].map(|what| format!("{what} 11 true\n")).concat();
+    want.insert_str(0, "long 0 true\n");
+    if full {
+        want += "connect 11 true\n";
+    }
+    for target in [Target::Native, Target::Plain] {
+        let mut cmd = program.command(target);
+        let mut child = cmd.args(full.then_some("full")).stdout(Stdio::piped()).spawn().expect("start");
+        let id = child.id().to_string();
+        let start = std::time::Instant::now();
+        while child.try_wait().expect("wait").is_none() {
+            for signal in ["-STOP", "-CONT"] {
+                // It may have ended meanwhile; its number is still its own, because nobody waited for it.
+                let _ = Command::new("kill").args([signal, &id]).stderr(Stdio::null()).status().expect("kill");
+            }
+            if start.elapsed() > Duration::from_secs(60) {
+                child.kill().expect("kill");
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let mut out = String::new();
+        child.stdout.take().expect("stdout").read_to_string(&mut out).expect("text");
+        child.wait().expect("wait");
+        assert_eq!(out, want, "{target:?}");
     }
 }
 

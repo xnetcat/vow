@@ -130,8 +130,8 @@ pipe has gone.
 | `fs.resize(h, size)` | cuts a file or fills it with zeros |
 | `fs.lock(h, kind, first, count)`, `fs.find_lock` | locks on some bytes of a file, against other processes: `read`, `write` or `none`; not in WebAssembly. On Windows others cannot read what has a `write` lock ([more](internals/windows.md)) |
 | `fs.set_mode(h, mode)`, `fs.set_owner(h, uid, gid)` | permissions and owner of an open file; the owner first, since that clears setuid; -1 leaves an owner or a group as it is |
-| `fs.copy_access(from, to)` | the access list of an open file for another one: who may do what beside owner, group and others (POSIX ACL, ACL of macOS, DACL); on Windows not of a directory, which is the error `io.invalid()` |
-| `fs.attributes(h)`, `fs.attribute(h, name)`, `fs.set_attribute(h, name, value)`, `fs.remove_attribute(h, name)` | extended attributes on Linux and macOS, such as `user.note`; elsewhere the error 95 or 38 |
+| `fs.copy_access(from, to)` | the access list of an open file for another one: who may do what beside owner, group and others (POSIX ACL, ACL of macOS, ACL of NFSv4, DACL); on Windows not of a directory, which is the error `io.invalid()` |
+| `fs.attributes(h)`, `fs.attribute(h, name)`, `fs.set_attribute(h, name, value)`, `fs.remove_attribute(h, name)` | extended attributes on Linux, macOS and FreeBSD, such as `user.note`; elsewhere the error 95 or 38 |
 | `fs.sync_path(path)` | `fs.sync` for a file or a directory by its path |
 | `fs.metadata`, `fs.link_metadata`, `fs.metadata_of_handle`, `fs.exists` | kind, size, mode, time of change |
 | `fs.read_link`, `fs.real_path` | where a link leads, and a path from the root on without links, `.` and `..`; an error where a link leads to a place that has no path |
@@ -273,7 +273,10 @@ A connection is an `io.Handle`, so everything of `io` works on it.
 - **Listening.** `net.listen(net.local(port))` listens on 127.0.0.1, which only this machine can reach, `net.any(port)` on every address. Port 0 is
   any free one, and `net.listener_address` says which. `net.accept` waits for the next connection, `net.close_listener` ends it.
 - **Limits of time.** `net.set_timeouts(h, reading, writing)` limits each single read and write; then the error is `io.timed_out()`. Set it on every
-  connection with someone you do not trust. 0 is no limit.
+  connection with someone you do not trust. 0 is no limit. A signal that comes meanwhile does not end the operation: the limit is counted once more from
+  the first signal on, and the others do not change it. So a read or `net.accept` ends within twice its limit, and a write within three times: when there is
+  room for a part of it, it waits for more with its limit again. Where several threads wait for the same listener or connection, the limit is counted once more
+  also when another one took what came.
 - **Ports** are 0 to 65535. With another number every operation is `io.invalid()`, and `net.parse_ip` gives `none`.
 - **Half closed.** `net.finish_writing(h)` tells the other side that nothing more comes, and lets it still answer.
 - **Datagrams.** `net.udp(address)`, `net.send_to`, `net.receive_from`.
@@ -421,7 +424,7 @@ proc main() -> i64 {
   one from a server, a length that is not in its shortest form, bits that nothing has given a meaning, text that is not UTF-8.
 - **Long messages.** `websocket.start`, `piece` and `done` send one in pieces.
 - **Other threads.** `websocket.sender(c)` gives a connection that reads and a `websocket.Sender` for other threads, which
-  `websocket.clone_sender` copies and `websocket.post_text` sends with. `examples/chat.vow` sends what one writes to all.
+  `websocket.clone_sender` copies and `websocket.post_text` sends with. While the connection sends a message in pieces, up to 16 MiB from them wait for its end. `examples/chat.vow` sends what one writes to all.
 - Each connection keeps a thread of `http.serve`: give it as many as there may be connections.
 - `wss://` works as `https://` does. There is no compression (`permessage-deflate`), and no WebSocket over HTTP/2.
 
@@ -429,7 +432,7 @@ In a page `ui.socket` uses the one of the browser: [`WEB.md`](WEB.md).
 
 ## What works where
 
-| | Linux, macOS | WebAssembly in Node | WebAssembly in a browser |
+| | Linux, macOS, FreeBSD | WebAssembly in Node | WebAssembly in a browser |
 |---|---|---|---|
 | Streams, arguments, environment | yes | yes | those given to `loadVow` |
 | Files and directories | yes | yes | `io.unsupported()` |
@@ -439,7 +442,7 @@ In a page `ui.socket` uses the one of the browser: [`WEB.md`](WEB.md).
 
 A WebAssembly module imports the one function `vow.sys`, and only when it uses an operation. `web/vow.js` implements it.
 
-On macOS the error numbers are those of Linux. What the system does differently stays: `a` and `A` are usually the same file, names must be UTF-8 (error
+On macOS and FreeBSD the error numbers are those of Linux. [`internals/freebsd.md`](internals/freebsd.md) has the few things of FreeBSD that show through. What macOS does differently stays: `a` and `A` are usually the same file, names must be UTF-8 (error
 84), there is no `/proc`, a path has at most 1023 bytes (error 36), and the time of a file ends in the year 2262.
 
 ## What is trusted

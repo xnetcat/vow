@@ -153,6 +153,7 @@
 mod arc;
 pub(crate) mod back;
 mod chan;
+mod limit;
 mod record;
 mod rest;
 pub(crate) mod shared;

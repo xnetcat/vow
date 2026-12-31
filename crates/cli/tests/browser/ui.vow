@@ -91,6 +91,8 @@ proc act(s: Str, ref what: Str) -> ui.Step(Str, Msg) {
   let step = ui.done(Str, Msg, s);
   if k == 102 { ui.fetch(Str, Msg, step, "f", "POST", a, "{\"a\":1}", Msg.ran, Msg.bad) } else {
   if k == 97 { Str.drop(a); ui.after(Str, Msg, step, "t", 30, Msg.late) } else {
+  // In 34 days, and in as many milliseconds as there are.
+  if k == 65 { Str.drop(a); ui.every(Str, Msg, ui.after(Str, Msg, step, "far", 3000000000, Msg.late), "never", 9223372036854775807, Msg.late) } else {
   if k == 101 { Str.drop(a); ui.every(Str, Msg, step, "e", 10, Msg.late) } else {
   if k == 120 { ui.cancel(Str, Msg, step, a) } else {
   if k == 99 { ui.custom(Str, Msg, step, "c", a, "text", Msg.ran, Msg.bad) } else {
@@ -105,7 +107,7 @@ proc act(s: Str, ref what: Str) -> ui.Step(Str, Msg) {
   if k == 116 { ui.title(Str, Msg, step, a) } else {
   if k == 108 { ui.load(Str, Msg, step, a) } else {
   if k == 112 { Str.drop(a); ui.listen(Str, Msg, step, "p", "popstate", Msg.ran) } else {
-  if k == 107 { ui.shortcut(Str, Msg, step, "k", a, Msg.ran) } else { Str.drop(a); step }}}}}}}}}}}}}}}}}
+  if k == 107 { ui.shortcut(Str, Msg, step, "k", a, Msg.ran) } else { Str.drop(a); step }}}}}}}}}}}}}}}}}}
 }
 
 proc update(s: Str, m: Msg, ref input: ui.Input) -> ui.Step(Str, Msg) {

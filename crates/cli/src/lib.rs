@@ -358,6 +358,7 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("laws/encoding.vow", include_str!("../../../std/laws/encoding.vow")),
     ("laws/bigmul.vow", include_str!("../../../std/laws/bigmul.vow")),
     ("laws/bigdiv.vow", include_str!("../../../std/laws/bigdiv.vow")),
+    ("laws/sorted.vow", include_str!("../../../std/laws/sorted.vow")),
     ("crypto/ct.vow", include_str!("../../../std/crypto/ct.vow")),
     ("crypto/sha2.vow", include_str!("../../../std/crypto/sha2.vow")),
     ("crypto/sha1.vow", include_str!("../../../std/crypto/sha1.vow")),
@@ -722,6 +723,8 @@ pub struct Checked {
     /// What the dependencies make the program assume: their axioms (also in
     /// [`Checked::axioms`]) and `extern proc`s, by package, sorted by name.
     pub packages: Vec<PackageAssumptions>,
+    /// What runs instead of what, by a `compile fn`. Empty when something is wrong with the program.
+    pub replaced: Vec<vow_lower::Replacement>,
     /// What `derive` made in the user's files.
     pub derived: HashSet<vow_core::Name>,
     /// Where the code that is made of the program is kept, and looked for first.
@@ -938,6 +941,10 @@ pub fn check_loaded(checker: Box<dyn DeclChecker>, loaded: &load::Loaded) -> Che
     let mut checked = check_parsed(checker, parsed);
     if checked.ok() {
         checked.diags = effects::check_limits(&effects::Effects::new(&checked, loaded));
+        // Of a program with errors nothing runs instead of anything.
+        if !checked.ok() {
+            checked.replaced.clear();
+        }
     }
     checked
 }
@@ -987,6 +994,7 @@ fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
     if diags.is_empty() {
         diags.extend(check_whole(checker.env(), &own_files, &package_of, window));
     }
+    let replaced = if diags.is_empty() { vow_lower::replacements(checker.env(), &package_of) } else { Vec::new() };
     let (axioms, laws) = axioms_used(checker.env(), &own);
     let packages = packages.into_values().collect();
     Checked {
@@ -999,6 +1007,7 @@ fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
         user_decls: user_decls(own),
         own_files,
         packages,
+        replaced,
         derived: made,
         made_by,
         foreign,
@@ -1235,11 +1244,12 @@ pub enum Target {
     MacosArm64,
     MacosX86_64,
     WindowsX86_64,
+    FreebsdX86_64,
 }
 
 impl Target {
     /// Every target with the name that `--target` takes.
-    pub const ALL: [(&str, Target); 9] = [
+    pub const ALL: [(&str, Target); 10] = [
         ("wasm", Target::Wasm),
         ("wasi", Target::Wasi),
         ("wasi2", Target::Wasi2),
@@ -1249,6 +1259,7 @@ impl Target {
         ("macos-arm64", Target::MacosArm64),
         ("macos-x86_64", Target::MacosX86_64),
         ("windows-x86_64", Target::WindowsX86_64),
+        ("freebsd-x86_64", Target::FreebsdX86_64),
     ];
 
     pub fn name(self) -> &'static str {
@@ -1275,13 +1286,14 @@ impl Target {
             Target::MacosArm64 => vow_backend::Target::Arm64Macos,
             Target::MacosX86_64 => vow_backend::Target::X86_64Macos,
             Target::WindowsX86_64 => vow_backend::Target::X86_64Windows,
+            Target::FreebsdX86_64 => vow_backend::Target::X86_64FreeBsd,
         }
     }
 }
 
 /// What `vow run` and `vow test` say where they cannot build a program.
 pub const NO_HOST: &str =
-    "there is no native target for this machine and system (vow has linux-x86_64, linux-arm64, macos-arm64, macos-x86_64 and windows-x86_64)";
+    "there is no native target for this machine and system (vow has linux-x86_64, linux-arm64, macos-arm64, macos-x86_64, windows-x86_64 and freebsd-x86_64)";
 
 /// Lowers and emits a checked program. Errors are `E3xxx` diagnostics; a program that
 /// did not check (or that either checker rejected) is never emitted: its diagnostics are
@@ -1420,6 +1432,9 @@ fn native_by<T>(
 ) -> Result<T, Vec<Diag>> {
     if let Some(import) = program.imports.iter().find(|i| i.c.is_none()) {
         return Err(vec![extern_without_host(checked, target, &import.module, &import.name)]);
+    }
+    if let Some(import) = program.imports.iter().find(|i| i.c.is_some() && target == Target::FreebsdX86_64) {
+        return Err(vec![foreign::not_on_freebsd(checked, &import.module, &import.name)]);
     }
     foreign::find_libraries(checked, &mut program, target)?;
     let options = vow_backend::Options { nested: nesting.nested.clone(), ..options.clone() };

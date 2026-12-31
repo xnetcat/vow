@@ -479,11 +479,14 @@ function counting(patience, state) {
   };
 }
 
+// The most that Linux reads or writes at once. Node takes no length of 2 GiB and more, and a program may ask for them.
+const MOST = 0x7ffff000;
+
 // Writes all of `bytes` to a stream of the process. A pipe that does not block may take only a part, or nothing for now.
 function writeAll(stream, bytes) {
   const { writeSync } = process.getBuiltinModule("node:fs");
   for (let at = 0; at < bytes.length;) {
-    try { at += writeSync(stream, bytes, at); } catch (error) {
+    try { at += writeSync(stream, bytes, at, Math.min(bytes.length - at, MOST)); } catch (error) {
       if (error.code !== "EAGAIN") throw error;
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
     }
@@ -640,7 +643,9 @@ export function systemCalls({ memory, base = 0, output, stdin, args = [], env, o
     for (const [bit, theirs] of known) if (flags & bit) bits |= theirs;
     // Windows has no such flag. A new file (O_CREAT and O_EXCL) is never behind a link: that says EEXIST.
     if (flags & 0o400000 && (flags & 0o300) !== 0o300 && !c.O_NOFOLLOW && need().lstatSync(bytes, { throwIfNoEntry: false })?.isSymbolicLink()) throw oserr("ELOOP");
-    const fd = need().openSync(bytes, bits, mode);
+    let fd;
+    // FreeBSD calls a link that is not followed EMLINK.
+    try { fd = need().openSync(bytes, bits, mode); } catch (e) { throw e.code === "EMLINK" ? oserr("ELOOP") : e; }
     const s = need().fstatSync(fd);
     if (s.isDirectory()) return add({ kind: "dir", fd, name: need().realpathSync.native(bytes, { encoding: "buffer" }), users: 1 });
     return add({ kind: "file", fd, regular: s.isFile(), reads: (flags & 3) === 0, append: (flags & 0o2000) !== 0, name: bytes, at: 0, users: 1 });
@@ -763,9 +768,10 @@ export function systemCalls({ memory, base = 0, output, stdin, args = [], env, o
     }
   };
 
+  const some = (len) => (len > MOST ? BigInt(MOST) : len);
   const operations = {
-    0: (h, addr, len) => (isNet(h) ? net.read(file(h), addr, len) : read(h, at(addr, len))),
-    1: (h, addr, len) => (isNet(h) ? net.write(file(h), addr, len) : write(h, at(addr, len))),
+    0: (h, addr, len) => (isNet(h) ? net.read(file(h), addr, len) : read(h, at(addr, some(len)))),
+    1: (h, addr, len) => (isNet(h) ? net.write(file(h), addr, len) : write(h, at(addr, some(len)))),
     2: (addr, flags, mode) => open(addr, Number(flags), Number(mode)),
     3: close,
     4: (p, addr) => stat(addr, need().statSync(named(p), { bigint: true })),

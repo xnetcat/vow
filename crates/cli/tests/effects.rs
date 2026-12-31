@@ -315,6 +315,8 @@ fn a_library_is_held_to_its_own_limits() {
         got.starts_with("E5050,lib.vow,4,") && got.ends_with("vow.pkg:3 says `allow clock`; add `read-files` there if it is meant"),
         "{got}"
     );
+    // Nothing runs, so nothing is replaced either, in the library or here.
+    assert_eq!(node_json(&out.stdout, "j.replaced.length"), "0", "{}", out.stdout);
     // A file that is in no package has no limits.
     put(&dir, "app/vow.pkg", &format!("package app\nversion 0.1.0\nallow none\n{LIB}\n"));
     put(&dir, "alone.vow", "proc main() -> i64 { io.print_i64(1); 0 }\n");

@@ -102,6 +102,7 @@ use vow_ir::{
 use vow_kernel::{pretty, Binding, Env};
 
 pub use blame::explain_levels;
+pub use compile::{replacements, Replacement};
 pub use component::{resources, Resource, World};
 pub use cross::Part;
 pub use host::{interface, Condition, ExportSig, HostType, Interface, STR_DROP as HOST_STR_DROP, STR_NEW as HOST_STR_NEW};
@@ -853,6 +854,9 @@ fn lower_with(
     l.finish_stored();
     if !l.diags.is_empty() {
         return Err(l.diags);
+    }
+    if !l.concurrency.socket {
+        l.fns.without_limits();
     }
     let mut filled = if view.holes { holes::fill(&mut l.fns, &l.types, &l.imports) } else { Vec::new() };
     l.sources.made.extend(l.fns.tries().map(|(id, n)| (id, nest::Made::Runtime(n))));

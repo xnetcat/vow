@@ -25,7 +25,8 @@ use vow_core::Diag;
 #[global_allocator]
 static MEMORY: vow_cli::pool::Pools = vow_cli::pool::Pools;
 
-const TARGETS: &str = "wasm, wasi, wasi2, component, linux-x86_64, linux-arm64, macos-arm64, macos-x86_64, windows-x86_64 or web";
+const TARGETS: &str =
+    "wasm, wasi, wasi2, component, linux-x86_64, linux-arm64, macos-arm64, macos-x86_64, windows-x86_64, freebsd-x86_64 or web";
 
 /// `vow run` statuses that are not the program's own.
 const RUN_NOT_BUILT: u8 = 125;
@@ -248,8 +249,8 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
         return Err("--no-validate is an option of --stack: `vow check` makes machine code for nothing else".into());
     }
     let target = args.target.or(Target::host());
-    if args.cpu == Some(Cpu::Avx2) && !matches!(target, Some(Target::LinuxX86_64 | Target::WindowsX86_64)) {
-        return Err("--cpu avx2 is an option of --target linux-x86_64 and --target windows-x86_64".into());
+    if args.cpu == Some(Cpu::Avx2) && !matches!(target, Some(Target::LinuxX86_64 | Target::WindowsX86_64 | Target::FreebsdX86_64)) {
+        return Err("--cpu avx2 is an option of --target linux-x86_64, --target windows-x86_64 and --target freebsd-x86_64".into());
     }
     if args.cpu == Some(Cpu::Native) && target != Target::host() {
         return Err("--cpu native is for a program that runs on this machine, and --target names another one".into());
@@ -603,7 +604,42 @@ fn summary(args: &Args, c: &Checked, (reused, rechecked): Counts) -> String {
         }
     }
     let foreign = vow_cli::foreign::listed(&c.foreign, args.cmd == Cmd::Check);
-    format!("ok: {} declarations, {reused} reused from cache, {second}; axioms used: {axioms}{laws}{packages}{foreign}", c.declarations)
+    format!(
+        "ok: {} declarations, {reused} reused from cache, {second}; axioms used: {axioms}{laws}{packages}{foreign}{}",
+        c.declarations,
+        replaced(&c.replaced, args.cmd == Cmd::Check)
+    )
+}
+
+/// The lines about what runs instead of what: each function, or how many. Those of the library only `--json` has.
+fn replaced(all: &[vow_lower::Replacement], each: bool) -> String {
+    let mut out = String::new();
+    for of in all.chunk_by(|a, b| a.package == b.package) {
+        let Some(package) = &of[0].package else { continue };
+        let by = if package.is_empty() { "the program".to_string() } else { format!("package {package}") };
+        out.push_str(&format!("\nreplaced by `compile fn` of {by}: {} function{}", of.len(), if of.len() == 1 { "" } else { "s" }));
+        if each {
+            out.extend(of.iter().map(|r| format!("\n  {} runs as {} ({})", r.function, r.by, r.lemma)));
+        } else {
+            out.push_str(", which `vow check` lists");
+        }
+    }
+    out
+}
+
+/// A function that runs as another one. The library counts as a package `std`, which no other can be called.
+fn replacement(r: &vow_lower::Replacement, sources: &[vow_cli::Source]) -> Json {
+    let source = sources.get(r.at.file as usize);
+    let package = r.package.as_deref().unwrap_or(vow_cli::STD_PREFIX);
+    let text = |s: &str| Json::str(s.to_string());
+    Json::Obj(vec![
+        ("package", text(package)),
+        ("name", text(&r.function)),
+        ("runs", text(&r.by)),
+        ("lemma", text(&r.lemma)),
+        ("file", text(source.map_or("", |s| &s.path))),
+        ("line", Json::Num(source.map_or(0, |s| render::position(&s.text, r.at.start as usize).line as i64))),
+    ])
 }
 
 /// A function of C that is assumed to do what its declaration says.
@@ -649,6 +685,7 @@ fn report(args: &Args, c: &Checked, diags: &[Diag], counts: Counts, found: &Foun
                 ),
             ),
             ("foreign", Json::Arr(c.foreign.iter().map(assumed).collect())),
+            ("replaced", Json::Arr(c.replaced.iter().map(|r| replacement(r, &c.sources)).collect())),
         ];
         if args.ends && c.ok() {
             doc.push(("ends", ends::Report::of(c).json(c)));

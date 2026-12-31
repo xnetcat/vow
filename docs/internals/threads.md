@@ -119,8 +119,8 @@ where it needed 143. None of this costs anything as long as there is memory: `tr
 The memory grows from any thread;
 the size is stored before an address behind the old end is given out.
 
-**Memory goes back to the system** in programs for Linux and macOS, with threads or without (`crates/lower/src/rt/back.rs`). Each time 16 MiB
-became free, the pages inside of all free blocks from 1 MiB on are given back, with `madvise` (`MADV_DONTNEED`) or, on macOS, with a new mapping in
+**Memory goes back to the system** in programs for Linux, macOS and FreeBSD, with threads or without (`crates/lower/src/rt/back.rs`). Each time 16 MiB
+became free, the pages inside of all free blocks from 1 MiB on are given back, with `madvise` (`MADV_DONTNEED`) or, on macOS and FreeBSD, with a new mapping in
 their place: `MADV_FREE` leaves them in what the system says the program uses. A program that fills 16 vectors of 32 MB and drops them has
 1 MB afterwards on macOS and 2 MB on Linux, where it kept 490 and 520 MB. Getting pages back costs time: filling and dropping one array of
 96 MB again and again takes four times as long if that happens in every turn. So there is a budget: for each byte that was given back and is needed
