@@ -65,12 +65,18 @@ proc main() -> i64 {
   w.timed("accept", code, from, ns);
   let ok(c) = net.connect(a, 1000000000) else {
     error(code) => {
+      print_line("not connected");
       net.close_listener(l);
       code
     },
   };
-  let ok(s) = net.accept(l) else {
+  // The listener does not wait by itself any more, and the connection may be here a moment after the other side has it.
+  let t = task.new_for(10000000000);
+  let there = net.accept_until(l, t);
+  task.drop(t);
+  let ok(s) = there else {
     error(code) => {
+      print_line("no connection");
       io.close(c);
       net.close_listener(l);
       code

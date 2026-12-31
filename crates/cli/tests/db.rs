@@ -2471,11 +2471,15 @@ fn in_pieces(server: u16, size: usize, rest: Duration) -> u16 {
             let _ = to.shutdown(std::net::Shutdown::Write);
         });
         let mut some = vec![0; size];
+        let mut due = Instant::now();
         while let Ok(n @ 1..) = server.read(&mut some) {
             if client.write_all(&some[..n]).is_err() {
                 return;
             }
-            std::thread::sleep(rest);
+            // A rest that took too long, as they do on macOS, makes the next ones shorter: hundreds of them have to end before the client gives up.
+            let now = Instant::now();
+            due = (due + rest).max(now.checked_sub(Duration::from_millis(20)).unwrap_or(now));
+            std::thread::sleep(due.saturating_duration_since(now));
         }
     });
     port
