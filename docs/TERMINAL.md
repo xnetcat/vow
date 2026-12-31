@@ -210,6 +210,9 @@ proc main() {
 
 `vt.feed(vt.new(80, 24), bytes)` is a terminal without a program: `vt.show` and `vt.row` say what is on it, `vt.mode` which modes are on, and `vt.answers` what it says when it is asked. Any bytes may be fed to it.
 
+On FreeBSD the system throws away what a program wrote last when nobody has read it one second after the program ended. So who starts one behind a terminal has to read all the time, as
+`pty.step`, `pty.wait_text` and `pty.finish` do.
+
 ## The examples
 
 - [`processes.vow`](../examples/tui/processes.vow): which programs take the processor and the memory, and a way to stop one.

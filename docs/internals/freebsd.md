@@ -96,4 +96,5 @@ test as on macOS, by a limit that is built into the program.
 
 `python3 ci/freebsd.py build` makes the tests and examples for FreeBSD on Linux, and `python3 ci/freebsd.py run 14.5 15.2` runs them in virtual machines with the images
 of the FreeBSD project, whose SHA-256 are in the script. It compares each example with what the same program prints on Linux, and builds it again there: the file has to be the
-same. `crates/backend/tests/sys.rs` gives thousands of operations on files, sockets and processes to FreeBSD and to the model of Linux in `crates/backend/src/world.rs`.
+same. When something fails there, it also prints what each test that does not end was waiting for, and who had the memory when the least was free.
+`crates/backend/tests/sys.rs` gives thousands of operations on files, sockets and processes to FreeBSD and to the model of Linux in `crates/backend/src/world.rs`.

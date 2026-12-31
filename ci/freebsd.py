@@ -150,7 +150,8 @@ tar xpf /dev/vtbd1 -C / || say "no work"
 pw useradd vow -m -s /bin/sh
 mkdir -p @ROOT@/target/@TARGET@/tmp @ROOT@/target/tmp /results
 chown -R vow:vow @TOP@ /results
-sysctl kern.corefile=/dev/null kern.coredump=0 > /dev/null
+# Tests crash programs by the hundred: what the system says of each would hide the rest.
+sysctl kern.corefile=/dev/null kern.coredump=0 kern.logsigexit=0 > /dev/null
 # `kcmp` of a process with itself, by which locks of files know their file, has to work without the right to look into other processes.
 sysctl security.bsd.unprivileged_proc_debug=0 > /dev/null
 export ASSUME_ALWAYS_YES=yes
@@ -182,8 +183,10 @@ cat > /tmp/tests.sh <<'END'
 cd @ROOT@/target/freebsd/programs
 run_test() {
   cd "$2"
-  began=$(date +%s)
-  if CARGO_MANIFEST_DIR="$2" timeout -k 10 @LIMIT@ "$3" < /dev/null > "/results/test-$1" 2>&1; then
+  began=$(date +%s) limit=@LIMIT@
+  # It takes 300 to 600 seconds.
+  [ "$1" != backend-par ] || limit=$((limit * 3 / 2))
+  if CARGO_MANIFEST_DIR="$2" timeout -k 10 $limit "$3" < /dev/null > "/results/test-$1" 2>&1; then
     echo "vow: ok $1 ($(($(date +%s) - began)) s)"
   else
     echo "vow: FAILED $1, status $? ($(($(date +%s) - began)) s): $(grep '^test .* FAILED' /results/test-$1 | cut -d' ' -f2 | tr '\n' ' ')"
@@ -201,6 +204,18 @@ for s in signal.valid_signals():
         except OSError: pass
 os.execvp("su", ["su", "-l", "vow", "-c", "sh " + sys.argv[1]])' "$1"
 }
+# What a test that does not end waits for, and who takes the memory: only root can ask for all of it.
+cat > /tmp/look.sh <<'END'
+while sleep 10; do
+  { echo "== $(date '+%T')"; top -b -o res 8 | tail -15; netstat -m | head -3; } >> /results/memory 2>&1
+  ps -axwwo etimes,command | sed 's/^ *//' | grep "^[0-9]* @ROOT@/target/@TARGET@/" | while read age command; do
+    name=$(basename "${command%% *}")
+    [ "$age" -lt @STUCK@ ] || [ -e "/results/stuck-$name" ] ||
+      { echo "$name after $age s"; ps -axwwdo pid,ppid,state,wchan,vsz,rss,etimes,command -U vow; procstat -kk $(pgrep -U vow); netstat -anp tcp | grep -v TIME_WAIT; } > "/results/stuck-$name" 2>&1
+  done
+done
+END
+sh /tmp/look.sh &
 # The programs run with every protection that there is; Node needs pages that can be written and executed.
 strict="kern.elf64.allow_wx kern.elf64.aslr.enable kern.elf64.aslr.stack"
 usual=$(sysctl -e $strict)
@@ -212,11 +227,20 @@ echo 'sh /tmp/tests.sh backend & sh /tmp/tests.sh cli; wait' > /tmp/rows.sh
 as_user /tmp/rows.sh
 ran=$(ls /results | grep -c ^test-) all=$(grep -cE "^(@TESTS@) " @ROOT@/target/freebsd/programs/tests)
 [ "$ran" = "$all" ] || say "FAILED: only $ran of $all tests have run"
-cp /var/log/messages /results/ 2> /dev/null
+dmesg > /results/kernel
 tar cf /dev/vtbd2 -C / results
 say "finished"
 shutdown -p now
 """
+
+
+def least_free(text):
+    """The three of the samples of `top` in `text` with the least free memory."""
+    def free(sample):
+        found = re.search(r"^Mem:.*?(\d+)([KMG]) Free", sample, re.M)
+        return int(found[1]) << {"K": 10, "M": 20, "G": 30}[found[2]] if found else sys.maxsize
+    samples = re.split(r"^(?=== )", text, flags=re.M)
+    return "".join(sorted(sorted(samples, key=free)[:3]))
 
 
 def machine(release):
@@ -236,7 +260,8 @@ def machine(release):
         vow = f.read()
     script = GUEST
     for name, value in {"ROOT": ROOT, "TOP": os.sep.join(ROOT.split(os.sep)[:3]),
-                        "TARGET": TARGET, "PACKAGES": PACKAGES, "VOW": vow, "LIMIT": os.environ.get("VOW_FREEBSD_LIMIT", "600"), "TESTS": os.environ.get("VOW_FREEBSD_TESTS", ".*")}.items():
+                        "TARGET": TARGET, "PACKAGES": PACKAGES, "VOW": vow, "LIMIT": os.environ.get("VOW_FREEBSD_LIMIT", "600"),
+                        "STUCK": os.environ.get("VOW_FREEBSD_STUCK", "540"), "TESTS": os.environ.get("VOW_FREEBSD_TESTS", ".*")}.items():
         script = script.replace(f"@{name}@", value)
     with open(os.path.join(here, "seed", "user-data"), "w", encoding="utf-8") as f:
         f.write(script)
@@ -245,7 +270,8 @@ def machine(release):
     seed = os.path.join(here, "seed.iso")
     run("genisoimage", "-quiet", "-output", seed, "-volid", "cidata", "-joliet", "-rock", os.path.join(here, "seed"))
     drive = lambda file, kind: ["-drive", f"file={file},format={kind},if=virtio,cache=unsafe"]
-    command = ["qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-smp", os.environ.get("VOW_FREEBSD_CPUS", "4"), "-m", "6G", "-display", "none",
+    command = ["qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-smp", os.environ.get("VOW_FREEBSD_CPUS", "4"),
+               "-m", os.environ.get("VOW_FREEBSD_MEMORY", "10G"), "-display", "none",
                "-serial", "stdio", "-monitor", "none", "-no-reboot",
                *drive(disk, "qcow2"), *drive(os.path.join(WORK, "work.tar") + ",readonly=on", "raw"), *drive(results, "raw"),
                "-cdrom", seed, "-nic", "user,model=virtio-net-pci"]
@@ -282,6 +308,14 @@ def machine(release):
             print(f"----- {release}: {os.path.basename(path)}\n{text[-20000:]}")
         for line in sorted(set(re.findall(r"skipped: .*", text))):
             print(f"{release} {os.path.basename(path)[5:]}: {line}")
+    if wrong:
+        # The last of what the system said, who had the memory when the least was free, and what did not end.
+        for path in [os.path.join(here, "results", name) for name in ("kernel", "memory")] + sorted(glob.glob(os.path.join(here, "results", "stuck-*"))):
+            if os.path.exists(path):
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    text = f.read()
+                name = os.path.basename(path)
+                print(f"----- {release}: {name}\n{text[-3000:] if name == 'kernel' else least_free(text) if name == 'memory' else text[:20000]}")
     return [f"{release}: {w}" for w in wrong]
 
 
