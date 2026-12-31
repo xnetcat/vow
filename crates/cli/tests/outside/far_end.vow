@@ -1,0 +1,56 @@
+// Writes up to the last place that a file of WASI 0.2 has, and behind it, in a directory whose files may be so large: nothing goes to the start.
+import "std/fs.vow";
+
+proc f.try(ref h: io.Handle, ref b: Bytes(1048576)) {
+  match io.write_once(h, b, 0, 1048576) {
+    ok(n) => print_line($"wrote {n}"),
+    error(code) => print_line($"error {code}"),
+  }
+}
+proc f.four(ref h: io.Handle, ref b: Bytes(1048576)) {
+  f.try(h, b);
+  f.try(h, b);
+  f.try(h, b);
+  f.try(h, b)
+}
+proc main() -> i64 {
+  fs.write("far", "start");
+  let b = Bytes.new(1048576, 120);
+  // 2^53 - 2^21
+  match fs.open_with("far", 2, 0) {
+    ok(h) => {
+      match fs.seek_once(h, 9007199252643840, 0) {
+        ok(n) => print_line($"at {n}"),
+        error(code) => print_line($"seek: {code}"),
+      }
+      f.four(h, b);
+      fs.seek(h, 0);
+      let first = match io.read(h, Bytes.new(5, 0), 0, 5) {
+        ok(b, n) => {
+          let r = if n == 5 { b[0] } else { 0 };
+          Bytes.drop(b);
+          r
+        },
+        error(b, code) => {
+          Bytes.drop(b);
+          0 - code
+        },
+      };
+      print_line($"first {first}");
+      io.close(h);
+
+    },
+    error(code) => print_line($"open: {code}"),
+  }
+  match fs.append("far") {
+    ok(h) => {
+      f.four(h, b);
+      io.close(h);
+
+    },
+    error(code) => print_line($"append: {code}"),
+  }
+  Bytes.drop(b);
+  fs.remove("far");
+  0
+}

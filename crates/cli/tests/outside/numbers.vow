@@ -1,0 +1,150 @@
+// `net.watch_once` with every kind of number: open handles, closed ones, ones whose place is used again, and ones that the program made up.
+import "std/net.vow";
+import "std/fs.vow";
+import "std/crypto/word.vow";
+
+// What is said of the number `n`, of which something to read is asked.
+proc n.ask(n: i64) -> i64 {
+  let b = word.store(Bytes.new(24, 0), 16, i64.or(i64.and(n, 4294967295), i64.shl(1, 32)));
+  match net.watch_once(b, 8) {
+    ok(b) => {
+      let said = i64.shr_u(word.load(b, 16), 48);
+      Bytes.drop(b);
+      said
+    },
+    error(b, code) => {
+      Bytes.drop(b);
+      0 - code
+    },
+  }
+}
+proc n.changed(ref v: Bytes(256)) -> i64 {
+  loop (i: i64 = 0, n: i64 = 0) -> i64 where 0 <= i {
+    if i < 256 { continue(i + 1, if v[i] == 0 { n } else { n + 1 }) } else { break(n) }
+  }
+}
+// Something that looks like a socket of the runtime of WASI 0.2, with the first resource of the host in each of the fields.
+fn n.fake(kind: i64) -> Bytes(168) {
+  let b = word.store(Bytes.new(168, 0), 0, 6230571168133377536 + kind);
+  let b = word.store(b, 8, 1);
+  let b = word.store(b, 16, 1);
+  let b = word.store(b, 32, 2);
+  let b = word.store(b, 40, 2);
+  word.store(b, 72, 2)
+}
+// How many of the 500 numbers from `from` on are those of something.
+proc n.known(from: i64) -> i64 {
+  let b = loop (i: i64 = 0, b: Bytes(4016) = Bytes.new(4016, 0)) -> Bytes(4016) where 0 <= i {
+    if i < 500 {
+      continue(i + 1, word.store(b, 16 + 8 * i, i64.or(from + i, i64.shl(1, 32))))
+    } else {
+      break(b)
+    }
+  };
+  match net.watch_once(b, 4000) {
+    ok(b) => {
+      let known = loop (i: i64 = 0, known: i64 = 0) -> i64 where 0 <= i {
+        if i < 500 {
+          let said = i64.shr_u(word.load(b, 16 + 8 * i), 48);
+          continue(i + 1, if said == 32 { known } else { known + 1 })
+        } else {
+          break(known)
+        }
+      };
+      Bytes.drop(b);
+      known
+    },
+    error(b, code) => {
+      Bytes.drop(b);
+      code
+    },
+  }
+}
+proc n.made_up() {
+  let fake = n.fake(2);
+  let other = n.fake(3);
+  let victim = Bytes.new(256, 0);
+  let known = loop (from: i64 = 1000, known: i64 = 0) -> i64 {
+    if from < 200000 { continue(from + 500, known + n.known(from)) } else { break(known) }
+  };
+  print_line($"made up: {known} known, {n.changed(victim)} bytes changed");
+  print_line($"negative: {n.ask(0 - 1)} {n.ask(0 - 17)} {n.ask(i64.shl(1, 31))}");
+  print_line($"large: {n.ask(2147483647)} {n.ask(2147483632)} {n.ask(65553)}");
+  Bytes.drop(fake);
+  Bytes.drop(other);
+  Bytes.drop(victim);
+}
+type n.Many : Own { none, some(l: net.Listener, rest: n.Many) }
+proc n.open(n: i64) -> n.Many {
+  if n == 0 {
+    n.Many.none
+  } else {
+    let rest = n.open(n - 1);
+    match net.listen(net.local(0)) {
+      ok(l) => n.Many.some(l, rest),
+      error(code) => rest,
+    }
+  }
+}
+// How many of them have a number that says "nothing yet", and closes them.
+proc n.close(m: n.Many) -> i64 {
+  match m {
+    none => 0,
+    some(l, rest) => {
+      let said = n.ask(net.number(l.h));
+      net.close_listener(l);
+      n.close(rest) + if said == 0 { 1 } else { 0 }
+    },
+  }
+}
+proc main() -> i64 {
+  let ok(first) = net.listen(net.local(0)) else { error(code) => code };
+  let n = net.number(first.h);
+  print_line($"quiet: {n.ask(n)}");
+  n.made_up();
+  net.close_listener(first);
+  print_line($"closed: {n.ask(n)}");
+  let ok(l) = net.listen(net.local(0)) else { error(code) => code };
+  let ok(a) = net.listener_address(l) else {
+    error(code) => {
+      net.close_listener(l);
+      code
+    },
+  };
+  print_line($"used again: {net.number(l.h) == n} {n.ask(n)}");
+  let ok(c) = net.connect(a, 1000000000) else {
+    error(code) => {
+      net.close_listener(l);
+      code
+    },
+  };
+  time.sleep(50000000);
+  print_line($"with a connection: {n.ask(n)}");
+  let many = n.open(300);
+  print_line($"many: {n.close(many)}");
+  print_line($"after many: {n.ask(n)}");
+  match net.accept(l) {
+    ok(s) => {
+      print_line($"accepted: {n.ask(net.number(s))} {n.ask(net.number(c))}");
+      io.write_all(c, "abc");
+      time.sleep(50000000);
+      print_line($"after a write: {n.ask(net.number(s))} {n.ask(net.number(s))}");
+      match io.read(s, Bytes.new(100, 0), 0, 100) {
+        ok(b, k) => {
+          print_line($"{k} bytes, {b[2]}");
+          Bytes.drop(b)
+        },
+        error(b, code) => {
+          print_line($"error {code}");
+          Bytes.drop(b)
+        },
+      }
+      io.close(s);
+
+    },
+    error(code) => print_line($"accept: {code}"),
+  }
+  io.close(c);
+  net.close_listener(l);
+  0
+}

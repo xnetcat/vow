@@ -92,7 +92,7 @@ impl FnTable {
         })
     }
 
-    /// In a program without sockets nothing has a time limit, and this gives [`FnTable::failed`] a body that says only the number of the error.
+    /// In a program without sockets nothing has a time limit, and in a component nothing is interrupted. This gives [`FnTable::failed`] a body that says only the number of the error.
     pub(crate) fn without_limits(&mut self) {
         if let Some(f) = self.memo.get(FAILED).copied() {
             let fb = Fb::new(&[Ty::I64, Ty::I64, Ty::Bool]);

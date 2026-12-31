@@ -17,7 +17,7 @@ A program that `vow check` accepts is right as far as these parts are right. Lin
 | `crates/validate`, the check of the machine code | 9,000 lines | miss a mistake in the allocation of registers; it only ever refuses programs |
 | the code between a program and C: calls, libraries, the tables of the loader (`TO_C` in `ci/trusted.py`) | 5,887 lines | read or write anywhere, in a program that calls C or in a library |
 | `axiom`s in `std/` | 38 | 6 on what memory does, 7 on strings, 9 on `vec.Vec`, 3 on `i64.ctz`; 13 on vector instructions, in a file that only programs with proofs about them import |
-| trusted `builtin`s in `std/` | 485 functions, 27 types; 295 and 12 of them are vectors, about which only the 13 axioms of `std/laws/simd.vow` say something | a signature that promises more than the code does |
+| trusted `builtin`s in `std/` | 486 functions, 27 types; 295 and 12 of them are vectors, about which only the 13 axioms of `std/laws/simd.vow` say something | a signature that promises more than the code does |
 | functions that run in another way on some processors (`crates/lower/src/quick.rs`): CRC, SHA-1, SHA-2, base64; and `u64.quotient`, which is `div` on x86-64 (`crates/backend/src/wide.rs`) | 7 | another result than the body that the proofs are about. Four of them are, on such a processor, machine code written by hand (`crates/backend/src/crypt`), and a mistake there can also read or write memory that is not its own |
 
 The other short forms are part of the first row. For types like `i64 where 0 <= self`, named arguments and `==`, the first checker builds finished terms and compares the types itself. If it left out
@@ -65,8 +65,13 @@ Also trusted:
 - Which function runs instead of which, after `compile fn` ([Language](LANGUAGE.md#515-a-function-that-runs-as-another)): both checkers accept the proof and compare
   the types, and the lowering reads the two names from the statement that they checked. For a proof a sum that ends the program is the one that wraps around, so
   no checker says whether `g` can end a program where `f` does not. The lowering does (`E3072`), and it lets nobody replace a function of another package (`E3071`).
-  `vow check` lists them for the program and each package, and with `--json` also those of the library that the program may call.
+  `vow check` lists them for the program and each package, and with `--json` also those of the parts of the library that the program loads.
 - In a program for Windows, `system.rt` in `crates/backend/src/x86win`: 4,612 lines that do there what the kernel does on Linux.
+- In a component and in a program for WASI 0.2: `crates/lower/src/wasi/two.rs`, which calls the host for files, streams, clocks and sockets, and
+  `crates/cli/src/component.rs` and `wit.rs`, which describe the module. A mistake in the first can give a wrong answer, use the file or connection of
+  another handle, or write outside of a buffer, but not outside of the memory of the module, which the engine keeps. It relies on the conditions of the builtins in `std/` for the ranges of
+  buffers. What they leave open it tests: the numbers in `net.watch_once`, which it looks up among the open handles, the sizes and families of addresses, options, and places in files. A mistake in the others is a component that the host refuses or that reads an argument wrongly. The host itself is trusted, too, and so is the text of
+  its interfaces, `wasi.wit`.
 - In a program that calls C ([FFI](FFI.md)): each `extern "C"` declaration, which `vow check` lists, and the C library itself. A program with `--window` calls C, too: the declarations are those of
   the library, and `vow check --window` lists them. (That the program calls C as the
   declaration says is compared a second time, too.) A mistake in one of them can read or write

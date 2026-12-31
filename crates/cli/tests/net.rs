@@ -15,7 +15,11 @@ fn net() -> &'static Program {
     program("crates/cli/tests/outside/net.vow")
 }
 
-const TARGETS: [Target; 3] = [Target::Native, Target::Plain, Target::Loaded];
+fn targets() -> Vec<Target> {
+    let mut all = vec![Target::Native, Target::Plain, Target::Loaded];
+    all.extend(hosts_of_two());
+    all
+}
 
 fn have_ipv6() -> bool {
     TcpListener::bind("[::1]:0").is_ok()
@@ -51,7 +55,7 @@ fn the_address_without_a_machine() {
         let port = v6.local_addr().expect("an address").port().to_string();
         dials.push(("::", port.clone(), format!("[::1]:{port}\n")));
     }
-    for target in TARGETS {
+    for target in targets() {
         for (name, port, want) in &dials {
             let ran = net().run(target, &["dial", name, port], b"", &dir.0);
             assert_eq!((ran.status, ran.text()), (Some(0), &want[..]), "{target:?}: {name}");
@@ -62,7 +66,7 @@ fn the_address_without_a_machine() {
 #[test]
 fn a_program_talks_to_itself() {
     let dir = Dir::new("talk");
-    for target in TARGETS {
+    for target in targets() {
         for version in versions() {
             let ran = net().run(target, &["talk", version], b"", &dir.0);
             let want = "nobody: timed out\nagain: address in use\ntoo late: timed out\nthe addresses match\nwithout an end: timed out\nserver read: hello\n\
@@ -102,7 +106,7 @@ fn numbers_that_are_no_ports() {
     let dir = Dir::new("ports");
     // A port that is free, and one more than the last: its low bits are those of the free one.
     let port = i64::from(TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).expect("address").port());
-    for target in TARGETS {
+    for target in targets() {
         for port in [-1, 65536, 65536 + port, port - 65536, i64::MIN, i64::MAX] {
             let ran = net().run(target, &["port", &port.to_string()], b"", &dir.0);
             let error = |what: &str| format!("{what}: invalid argument\n");
@@ -118,7 +122,7 @@ fn numbers_that_are_no_ports() {
 
 #[test]
 fn datagrams_with_rust() {
-    for target in TARGETS {
+    for target in targets() {
         for version in versions() {
             let sizes = [0usize, 1, 1000, 65_000];
             let count = sizes.len().to_string();
@@ -146,7 +150,7 @@ fn datagrams_with_rust() {
 /// The program in `examples/`, which answers by lines.
 #[test]
 fn the_example_echo_server_works() {
-    for target in TARGETS {
+    for target in targets() {
         let mut child = program("examples/echo_server.vow").command(target).stdout(Stdio::piped()).spawn().expect("start");
         let mut line = String::new();
         BufReader::new(child.stdout.take().expect("stdout")).read_line(&mut line).expect("line");
@@ -467,7 +471,7 @@ fn a_name_server_that_answers_slowly() {
 fn a_real_name_server_that_answers_slowly() {
     let dir = Dir::new("slow-dns");
     let pause = || std::thread::sleep(Duration::from_millis(350));
-    for target in TARGETS {
+    for target in targets() {
         let (udp, tcp) = both();
         let port = udp.local_addr().expect("address").port().to_string();
         std::thread::scope(|scope| {
@@ -509,7 +513,7 @@ fn both() -> (UdpSocket, TcpListener) {
 #[test]
 fn a_real_name_server() {
     let dir = Dir::new("dns");
-    for target in TARGETS {
+    for target in targets() {
         let (udp, tcp) = both();
         let port = udp.local_addr().expect("address").port().to_string();
         std::thread::scope(|scope| {
@@ -580,5 +584,108 @@ fn signals_do_not_make_a_time_limit_longer() {
         child.stdout.take().expect("stdout").read_to_string(&mut out).expect("text");
         child.wait().expect("wait");
         assert_eq!(out, want, "{target:?}");
+    }
+}
+
+/// A token and a limit end what waits: a listener, reading and writing. A host may say that a new connection can be read before anything came.
+#[test]
+fn deadlines_in_one_thread() {
+    let dir = Dir::new("deadlines");
+    for target in targets() {
+        let ran = program("crates/cli/tests/outside/deadlines.vow").run::<&str>(target, &[], b"", &dir.0);
+        let want = "accept 125 in time\nread 125 in time\nlimit 11 in time\nwritable\nwrite 11 in time\n";
+        assert_eq!((ran.status, ran.text()), (Some(0), want), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
+    }
+}
+
+/// Connections that are closed while the other side reads nothing: closing does not wait, all that was written arrives, and then the end.
+#[test]
+fn closing_loses_nothing() {
+    let dir = Dir::new("left");
+    for target in targets() {
+        let ran = program("crates/cli/tests/outside/left.vow").run::<&str>(target, &[], b"", &dir.0);
+        assert_eq!((ran.status, ran.text()), (Some(0), "20 whole\n"), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
+    }
+}
+
+/// The hosts of WASI 0.2, and Linux to compare them with.
+fn hosts_and_linux() -> Vec<Target> {
+    targets().into_iter().filter(|t| t.is_two() || cfg!(target_os = "linux") && *t == Target::Native).collect()
+}
+
+/// `net.watch_once` takes any number, also one that is the address of something the program wrote. Only those of open handles mean anything.
+#[test]
+fn numbers_that_a_program_made_up() {
+    let want = "quiet: 0\nmade up: 0 known, 0 bytes changed\nnegative: 0 0 0\nlarge: 32 32 32\nclosed: 32\nused again: true 0\nwith a connection: 1\n\
+                many: 300\nafter many: 1\naccepted: 0 0\nafter a write: 1 1\n3 bytes, 99\n";
+    let dir = Dir::new("numbers");
+    for target in hosts_and_linux() {
+        let ran = program("crates/cli/tests/outside/numbers.vow").run::<&str>(target, &[], b"", &dir.0);
+        assert_eq!((ran.text(), ran.status), (want, Some(0)), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
+    }
+}
+
+/// The library always passes 28 bytes of an address, and a program may pass fewer: nothing behind them is read. Linux wants 16 for one family and 28
+/// for the other (it takes 24 to 27, too, which has no scope).
+#[test]
+fn addresses_of_every_size() {
+    let short = "22 22 22";
+    let mut want = String::new();
+    for (family, sizes) in [(2, [0, 1, 15].as_slice()), (10, &[0, 1, 15, 16, 27])] {
+        for n in [0, 1, 15, 16, 27, 28, 40] {
+            want += &format!("{family} {family} {n}: {}\n", if sizes.contains(&n) { short } else { "0 0 -4" });
+        }
+        want += &format!("{family} {} 28: 97 97 97\n{family} 258 28: 97 97 97\n", 12 - family);
+        want += &format!("{family} 0 28: 97 97 97\n");
+    }
+    want += "kind 0: 22\nkind 3: 22\nkind 4097: 22\nkind 2050: 0 11\n";
+    let dir = Dir::new("address-sizes");
+    for target in targets().into_iter().filter(|t| t.is_two()) {
+        let ran = program("crates/cli/tests/outside/address_sizes.vow").run::<&str>(target, &[], b"", &dir.0);
+        assert_eq!((ran.text(), ran.status), (&*want, Some(0)), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
+    }
+}
+
+/// The end of one half of a connection comes behind the last byte, however slowly the other side reads, and nobody waits for that.
+#[test]
+fn ending_a_half_loses_nothing() {
+    let one = "0 0 soon true, more 32, whole true, back";
+    let want = format!("1: {one} 6\n1: {one} 6\n2: {one} 0\n2: {one} 0\nother numbers: 22 22\n");
+    let dir = Dir::new("half");
+    for target in hosts_and_linux() {
+        let ran = program("crates/cli/tests/outside/half.vow").run::<&str>(target, &[], b"", &dir.0);
+        assert_eq!((ran.text(), ran.status), (&*want, Some(0)), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
+    }
+}
+
+/// While the other side of a closed connection still has something to read, lines are in a file when the call that wrote them returns, and each
+/// handle is behind its own last one.
+#[test]
+fn files_beside_a_connection_with_a_rest() {
+    let dir = Dir::new("behind");
+    for target in hosts_and_linux() {
+        let _ = std::fs::remove_file(dir.path("log"));
+        let ran = program("crates/cli/tests/outside/behind.vow").run::<&str>(target, &[], b"", &dir.0);
+        let want = "missing 0, places 5000 5004\nwhole true\n";
+        assert_eq!((ran.text(), ran.status), (want, Some(0)), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
+    }
+}
+
+/// A program that ends, also with `process.end` and an open connection, has sent and printed everything that it wrote.
+#[test]
+fn the_last_words_of_a_program() {
+    let p = program("crates/cli/tests/outside/last_words.vow");
+    for target in hosts_and_linux() {
+        for how in ["open", "closed", "print"] {
+            let dir = Dir::new(&format!("last-{how}-{target:?}"));
+            let (port, came) = slow_server();
+            let ran = p.run(target, &[&port.to_string(), how], b"", &dir.0);
+            let text = if how == "print" { "the last line\n" } else { "" };
+            let said = String::from_utf8_lossy(&ran.stderr);
+            assert_eq!((ran.text(), ran.status), (text, Some(status_on(target, 3))), "{how} {target:?}: {said}");
+            let sent = std::fs::read_to_string(dir.path("sent")).expect("read").parse::<u64>().expect("a number");
+            let came = came.recv_timeout(Duration::from_secs(60)).expect("a connection").expect("the end");
+            assert!(0 < sent && came == sent, "{how} {target:?}: {came} of {sent}");
+        }
     }
 }

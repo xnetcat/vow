@@ -78,6 +78,12 @@ builtin proc net.receive_from_once(
 ) -> io.Read(n, len)
   where 0 <= len, len <= n - 40;
 
+// Asks the system for the addresses of the machine with the name in the first `len` bytes of `name`. Each read of 28 bytes or more gives the
+// next one, as in `net.near_once`, and one of 0 bytes is the end. Only a host of WASI 0.2 has this. Elsewhere it is the error 38, and
+// `net.lookup` finds the names itself.
+builtin proc net.resolve_once(ref name: Str, len: i64) -> io.Open
+  where 0 <= len, len <= Str.len(name);
+
 // ----- Waiting for many -----
 
 // The number of an open file for the system. Nothing makes a handle of a number, so it says something only to `net.watch_once`.
@@ -85,7 +91,8 @@ builtin proc net.number(ref h: io.Handle) -> i64;
 
 // `ppoll` for the entries in the `size` bytes of `b` from 16 on. An entry has eight bytes: a number of `net.number` in four, what is
 // asked in two (1: whether there is something to read), and what is so in two. The first sixteen bytes say for how long to wait:
-// seconds and nanoseconds. Safe: the kernel changes these bytes and no others, and checks each number.
+// seconds and nanoseconds. Safe: the system changes these bytes and no others, and looks each number up, so one that is of no open
+// file is only that (32 in what is so).
 builtin proc net.watch_once(ghost n: i64, b: Bytes(n), size: i64) -> io.Filled(n)
   where 0 <= size, size <= n - 16;
 
@@ -459,6 +466,15 @@ proc net.socket(a: net.Address, kind: i64) -> io.Open {
   net.socket_once(if net.is_v6(a) { 10 } else { 2 }, i64.or(kind, 524288))
 }
 
+// The same for one kind: a program for WASI asks its host only for what it has.
+proc net.tcp_socket(a: net.Address) -> io.Open {
+  net.socket_once(if net.is_v6(a) { 10 } else { 2 }, 524289)
+}
+
+proc net.udp_socket(a: net.Address) -> io.Open {
+  net.socket_once(if net.is_v6(a) { 10 } else { 2 }, 524290)
+}
+
 proc net.bind(ref h: io.Handle, a: net.Address) -> io.Done {
   let b = net.encoded(a)?;
   let r = net.bind_once(h, b, 28);
@@ -469,7 +485,7 @@ proc net.bind(ref h: io.Handle, a: net.Address) -> io.Done {
 // Listens on an address of this machine. Port 0 is any free one: `net.listener_address` says
 // which. An IPv6 address takes IPv6 connections only.
 proc net.listen(a: net.Address) -> net.Listening {
-  let h = net.socket(a, 1)?;
+  let h = net.tcp_socket(a)?;
   // The port can be used again at once after a program that had it.
   net.set(h, 1, 2, 1, 0, false);
   if net.is_v6(a) {
@@ -600,7 +616,7 @@ proc net.far_address(ref h: io.Handle) -> net.Named { net.named(net.far_once(h, 
 // the system tries (minutes).
 proc net.connect(a: net.Address, wait: i64) -> io.Open {
   let b = net.encoded(a)?;
-  let h = net.socket(a, 1)?;
+  let h = net.tcp_socket(a)?;
   net.set_timeout(h, 21, wait);
   let r = loop (tries: i64 = io.tries()) -> io.Done {
     match net.connect_once(h, b, 28) {
@@ -645,7 +661,7 @@ proc net.connect_until(a: net.Address, wait: i64, ref s: task.Stop) -> io.Open {
     io.Open.error(io.stopped())
   } else {
     let b = net.encoded(a)?;
-    let h = net.socket(a, 1)?;
+    let h = net.tcp_socket(a)?;
     net.set_at_once(h, true);
     let r = loop (rounds: i64 = 0) -> io.Done {
       match net.connect_once(h, b, 28) {
@@ -732,7 +748,7 @@ type net.UdpOpen : Own { ok(u: net.Udp), error(code: i64) }
 
 // A socket for datagrams at an address of this machine; port 0 is any free one.
 proc net.udp(a: net.Address) -> net.UdpOpen {
-  let h = net.socket(a, 2)?;
+  let h = net.udp_socket(a)?;
   match net.bind(h, a) {
     ok => net.UdpOpen.ok(net.Udp.mk(h)),
     error(code) => {
@@ -1336,7 +1352,62 @@ proc net.settings(path: Str) -> io.Text {
   }
 }
 
-proc net.lookup_name(
+// The addresses that the system gives on `h` (`net.resolve_once`), 1000 at most, and in 10 seconds at most: that is how long asking its name servers takes elsewhere.
+proc net.resolved(
+  h: io.Handle, port: i64, ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done
+) -> net.Found {
+  let until = time.after(time.monotonic(), 10000000000);
+  let r = loop (
+    four: net.Addresses = net.Addresses.nil, six: net.Addresses = net.Addresses.nil,
+    most: i64 = 1000
+  ) -> net.Found {
+    let left = std.sat_sub(until, time.monotonic());
+    let waited = if left <= 0 { io.Done.error(io.timed_out()) } else { ready(h, false, left) };
+    let ok() = waited else {
+      error(code) => {
+        net.drop_addresses(four);
+        net.drop_addresses(six);
+        break(net.Found.error(code))
+      },
+    };
+    match io.read(h, Bytes.new(40, 0), 0, 28) {
+      error(b, code) => {
+        Bytes.drop(b);
+        net.drop_addresses(four);
+        net.drop_addresses(six);
+        break(net.Found.error(code))
+      },
+      ok(b, got) => {
+        let a = if got == 28 { net.decoded(b) } else { net.Named.error(io.failed()) };
+        Bytes.drop(b);
+        if got == 0 || most <= 0 {
+          let four = net.move_addresses(four, net.Addresses.nil);
+          break(
+            net.found_any(
+              net.move_addresses(four, net.move_addresses(six, net.Addresses.nil)), io.not_found()
+            )
+          )
+        } else {
+          match a {
+            error(code) => continue(four, six, most - 1),
+            ok(a) => {
+              let a = net.with_port(a, port);
+              if net.is_v6(a) {
+                continue(four, net.Addresses.cons(a, six), most - 1)
+              } else {
+                continue(net.Addresses.cons(a, four), six, most - 1)
+              }
+            },
+          }
+        }
+      },
+    }
+  };
+  io.close(h);
+  r
+}
+
+proc net.lookup_here(
   ref name: Str, port: i64, ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done,
   connect: proc(a: net.Address, wait: i64) -> io.Open
 ) -> net.Found {
@@ -1356,6 +1427,21 @@ proc net.lookup_name(
         net.drop_addresses(servers);
         r
       }
+    },
+  }
+}
+
+proc net.lookup_name(
+  ref name: Str, port: i64, ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done,
+  connect: proc(a: net.Address, wait: i64) -> io.Open
+) -> net.Found {
+  match net.resolve_once(name, Str.len(name)) {
+    ok(h) => net.resolved(h, port, ready),
+    // The system finds no names itself.
+    error(code) => if code == 38 {
+      net.lookup_here(name, port, ready, connect)
+    } else {
+      net.Found.error(code)
     },
   }
 }
