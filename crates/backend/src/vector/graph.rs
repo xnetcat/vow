@@ -4,6 +4,7 @@
 //! A [`Body`] says what one turn of the scalar loop does, in terms of values at the start of
 //! the turn. Its nodes come after those they use. Equal nodes are one.
 
+use super::quotient;
 use crate::mir::{Addr, BinOp, Cc, Cfg, Class, Cond, ConvOp, Elem, FBinOp, FUnOp, Fun, Inst, Map, Op, Term, B, NONE, V};
 use crate::range::{self, Range, Walk, ALL};
 
@@ -24,6 +25,12 @@ pub(super) enum Node {
         rem: bool,
         a: N,
         d: i64,
+    },
+    /// The same for any divisor but 0, which it may be in a turn that does not divide.
+    Quot {
+        rem: bool,
+        a: N,
+        d: N,
     },
     /// What access `k` reads.
     Load(u32),
@@ -54,6 +61,10 @@ pub(super) enum Sym {
 /// How long a division or a square root of floats keeps its unit busy, in instructions. That of
 /// two lanes takes as long, that of four twice as long.
 pub(super) const DIVISION: u32 = 5;
+
+/// How long the scalar loop takes for a quotient of integers by what is no constant, in instructions. Processors have needed 6
+/// to 20 cycles for one of small numbers.
+pub(super) const QUOTIENT: u32 = 20;
 
 /// The sum of `terms`, each times its factor, and `c`, wrapping.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -100,10 +111,35 @@ pub(super) enum Update {
     /// By this much in every turn.
     Step(i64),
     Reduce(Reduce),
+    /// Floats go into it one after the other, each step rounded, so that no other order will do.
+    Chain(Chain),
     /// It becomes this: in the next turn it is what the node was in the one before. The node uses no
     /// variable but those that step.
     Last(N),
 }
+
+/// `x = ((x op of) op of) ..`, in each turn.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Chain {
+    pub(super) links: Vec<Link>,
+    /// Whether all of it is in binary32: the first value, what is put to it, and each result, which is rounded.
+    pub(super) single: bool,
+    /// That the first value is, has to be tested when the loop starts.
+    pub(super) test: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Link {
+    pub(super) op: FBinOp,
+    pub(super) of: N,
+    /// The result is rounded to binary32.
+    pub(super) round: bool,
+    /// Whether the scalar loop takes this step in every turn.
+    pub(super) always: bool,
+}
+
+/// The most steps of a chain in one turn.
+const MAX_LINKS: usize = 4;
 
 /// `x = x op of`, or `x = wrap(x + of)`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -132,6 +168,15 @@ pub(crate) enum ReduceOp {
     FMax,
     /// No reduction: what the last turn made ([`Update::Last`]).
     Last,
+    /// Floats in the order of the turns ([`Update::Chain`]).
+    Chain,
+}
+
+impl ReduceOp {
+    /// Whether the value is a float, which a kernel takes and gives as its bits.
+    pub(super) fn float(self) -> bool {
+        matches!(self, ReduceOp::FMin | ReduceOp::FMax | ReduceOp::Chain)
+    }
 }
 
 /// The loop goes on while `x cc limit`, where `x` starts as `start` and changes by `step`.
@@ -167,6 +212,15 @@ pub(super) struct Body {
     pub(super) fixed: Vec<(Linear, Elem)>,
     /// What a turn costs, in instructions.
     pub(super) cost: u32,
+    /// How many of these are divisions and roots of floats, and roundings to binary32.
+    pub(super) divisions: u32,
+    /// Divisions of integers by what is no constant.
+    pub(super) quotients: u32,
+    /// What one test in front of the loop has to say of a value from outside, as its interval here already does.
+    pub(super) asked: Vec<(V, Range)>,
+    /// Whether a node needs what is read behind a write of the same turn.
+    pub(super) late: Vec<bool>,
+    pub(super) roundings: u32,
     pub(super) nv: V,
     /// The new names that hold floats.
     pub(super) floats: Vec<V>,
@@ -242,6 +296,10 @@ pub(super) fn read(f: &Fun, cfg: &Cfg, l: u32, at: &[Range], tested: &Map<V, Ran
         always: 0,
         fixed: Vec::new(),
         cost: 0,
+        divisions: 0,
+        quotients: 0,
+        asked: Vec::new(),
+        roundings: 0,
         nv: f.nv,
         floats: Vec::new(),
     };
@@ -335,13 +393,19 @@ pub(super) fn read(f: &Fun, cfg: &Cfg, l: u32, at: &[Range], tested: &Map<V, Ran
         }
     }
     let test = test?;
-    let updates = r.updates(&next)?;
+    let updates = r.updates(&next, &|k| starts_single(f, cfg, l, k as usize, defs))?;
     let count = r.count(test, &updates)?;
     // What the last turn made is known to all lanes but the first if nothing else of a turn before
     // is in it, and if it is read before anything is written.
     let stepping = |k: u32| matches!(updates[k as usize], Update::Step(_));
     let old = r.depends(|k| !stepping(k));
     let first = r.accesses.iter().position(|a| a.store).unwrap_or(r.accesses.len()) as u32;
+    // Each use of a value has joined what was known of it before.
+    for (v, asked) in &r.asked {
+        if let Some(n) = r.numbers.get(&Node::Inv(Op::V(*v))) {
+            r.range[*n as usize] = meet(r.range[*n as usize], *asked);
+        }
+    }
     let late = r.reads(|a| a >= first);
     if updates.iter().any(|u| matches!(u, Update::Last(n) if old[*n as usize] || late[*n as usize])) {
         return None;
@@ -356,7 +420,7 @@ pub(super) fn read(f: &Fun, cfg: &Cfg, l: u32, at: &[Range], tested: &Map<V, Ran
         return None;
     }
     // Reductions are seen nowhere else.
-    let reduced: Vec<bool> = updates.iter().map(|u| matches!(u, Update::Reduce(_))).collect();
+    let reduced: Vec<bool> = updates.iter().map(|u| matches!(u, Update::Reduce(_) | Update::Chain(_))).collect();
     let depends = r.depends(|k| reduced[k as usize]);
     let mut roots = vec![r.exit];
     for a in &r.accesses {
@@ -365,16 +429,18 @@ pub(super) fn read(f: &Fun, cfg: &Cfg, l: u32, at: &[Range], tested: &Map<V, Ran
             return None;
         }
     }
-    roots.extend(updates.iter().filter_map(|u| if let Update::Reduce(r) = u { Some(r.of) } else { None }));
+    for u in &updates {
+        match u {
+            Update::Reduce(r) => roots.push(r.of),
+            Update::Chain(c) => roots.extend(c.links.iter().map(|l| l.of)),
+            _ => {}
+        }
+    }
     if roots.iter().any(|n| depends[*n as usize]) || count.start.params().any(|(k, _)| reduced[k as usize]) {
         return None;
     }
-    let mut single: Vec<bool> = Vec::with_capacity(r.nodes.len());
-    for n in &r.nodes {
-        single.push(r.single(*n, &single));
-    }
     Some(Body {
-        single,
+        single: r.singles(),
         nodes: r.nodes,
         range: r.range,
         accesses: r.accesses,
@@ -385,6 +451,11 @@ pub(super) fn read(f: &Fun, cfg: &Cfg, l: u32, at: &[Range], tested: &Map<V, Ran
         always: r.always,
         fixed: r.fixed,
         cost: r.cost,
+        divisions: r.divisions,
+        quotients: r.quotients,
+        asked: r.asked,
+        late,
+        roundings: r.roundings,
         nv: r.nv,
         floats: r.floats,
     })
@@ -406,8 +477,54 @@ struct Reader<'a> {
     always: usize,
     fixed: Vec<(Linear, Elem)>,
     cost: u32,
+    divisions: u32,
+    quotients: u32,
+    asked: Vec<(V, Range)>,
+    roundings: u32,
     nv: V,
     floats: Vec<V>,
+}
+
+/// Whether parameter `k` of the header of loop `l` is a number of binary32 each time the loop is entered.
+fn starts_single(f: &Fun, cfg: &Cfg, l: u32, k: usize, defs: &dyn Fn(V) -> Option<Inst>) -> bool {
+    let into = |b: B, k: usize, but: Option<u32>| -> Vec<Op> {
+        let from = cfg.preds[b as usize].iter().filter(|p| but.is_none_or(|l| !cfg.in_loop(**p, l)));
+        from.flat_map(|p| f.blocks[*p as usize].term.edges()).filter(|e| e.to == b).map(|e| e.args[k]).collect()
+    };
+    let mut work = into(cfg.loops[l as usize].header, k, Some(l));
+    // What a parameter gets from itself is what it had, so each is looked at once.
+    let mut seen = Vec::new();
+    while let Some(o) = work.pop() {
+        let v = match o {
+            Op::F(bits) if is_single(bits) => continue,
+            Op::V(v) => v,
+            _ => return false,
+        };
+        if seen.contains(&v) {
+            continue;
+        }
+        seen.push(v);
+        match defs(v) {
+            Some(Inst::FUn { op: FUnOp::Narrow, .. } | Inst::LoadAs { elem: Elem::F32, .. }) => {}
+            Some(_) => return false,
+            None => {
+                let at = f.blocks.iter().enumerate().find_map(|(b, x)| Some((b as B, x.params.iter().position(|p| *p == v)?)));
+                let Some((b, k)) = at.filter(|_| seen.len() < 8) else { return false };
+                let more = into(b, k, None);
+                if more.is_empty() {
+                    return false;
+                }
+                work.extend(more);
+            }
+        }
+    }
+    true
+}
+
+/// Whether binary32 has this number, or it is a NaN.
+fn is_single(bits: u64) -> bool {
+    let x = f64::from_bits(bits);
+    x.is_nan() || f64::from(x as f32).to_bits() == bits
 }
 
 /// The part of `a` that is in `b`, too. If there is none, any interval is right.
@@ -444,10 +561,7 @@ impl Reader<'_> {
     fn single(&self, n: Node, known: &[bool]) -> bool {
         let is = |n: N| known[n as usize];
         match n {
-            Node::Inv(Op::F(bits)) => {
-                let x = f64::from_bits(bits);
-                x.is_nan() || f64::from(x as f32).to_bits() == bits
-            }
+            Node::Inv(Op::F(bits)) => is_single(bits),
             Node::Inv(Op::V(v)) => {
                 let here = |i: &Inst| if i.dst() == Some(v) { Some(i.clone()) } else { None };
                 let def = self.front.iter().find_map(here).or_else(|| (self.defs)(v));
@@ -831,9 +945,13 @@ impl Reader<'_> {
             return Some(());
         }
         self.cost += match i {
-            Inst::FBin { op: FBinOp::Div, .. } | Inst::FUn { op: FUnOp::Sqrt, .. } => DIVISION,
+            Inst::FBin { op: FBinOp::Div, .. } | Inst::FUn { op: FUnOp::Sqrt, .. } => {
+                self.divisions += 1;
+                DIVISION
+            }
             _ => 1,
         };
+        self.roundings += u32::from(matches!(i, Inst::FUn { op: FUnOp::Narrow, .. }));
         let (d, n) = match i {
             // Made after these passes; refused if it were not.
             Inst::Bin { op: BinOp::Rotl | BinOp::Rotl32, .. } => return None,
@@ -844,10 +962,32 @@ impl Reader<'_> {
                 }
                 (*dst, self.bin(*op, a, b, r))
             }
-            Inst::Div { rem, dst, a, b: Op::I(d) } if !matches!(d, 0 | -1) => {
-                self.cost += 6;
-                let a = self.op(*a);
-                (*dst, self.node(Node::Div { rem: *rem, a, d: *d }, r))
+            Inst::Div { rem, dst, a, b } => {
+                let (a, d) = (self.op(*a), self.op(*b));
+                let by = if let Node::Inv(Op::I(k)) = self.get(d) { Some(k) } else { None };
+                let x = self.r(a);
+                match by {
+                    Some(0 | -1) => return None,
+                    Some(k) if k > 1 && x.lo >= 0 && x.hi <= u32::MAX.into() => {
+                        self.cost += 6;
+                        (*dst, self.node(Node::Div { rem: *rem, a, d: k }, r))
+                    }
+                    Some(k) if k.unsigned_abs() > quotient::MOST as u64 => return None,
+                    _ => {
+                        if let Some((first, r)) = quotient::asked(x, self.r(d)) {
+                            let n = if first { a } else { d };
+                            if let Node::Inv(Op::V(v)) = self.get(n) {
+                                self.asked.push((v, r));
+                                self.range[n as usize] = r;
+                            }
+                        }
+                        let x = self.r(a);
+                        self.cost += if by.is_some() { 6 } else { QUOTIENT };
+                        self.quotients += u32::from(by.is_none());
+                        let r = meet(r, quotient::result(x, self.r(d)));
+                        (*dst, self.node(Node::Quot { rem: *rem, a, d }, r))
+                    }
+                }
             }
             Inst::Lea { dst, addr } => {
                 let sum = self.address(addr)?;
@@ -975,7 +1115,7 @@ impl Reader<'_> {
         out
     }
 
-    fn updates(&mut self, next: &[N]) -> Option<Vec<Update>> {
+    fn updates(&mut self, next: &[N], single: &dyn Fn(u32) -> bool) -> Option<Vec<Update>> {
         next.iter()
             .enumerate()
             .map(|(k, &n)| {
@@ -989,7 +1129,8 @@ impl Reader<'_> {
                     let int = r.f.class(r.f.blocks[r.header as usize].params[k as usize]) == Class::Int;
                     (int && !r.depends(|p| p == k)[n as usize] && !matches!(r.get(n), Node::Mask(_)) && p != n).then_some(Update::Last(n))
                 };
-                self.reduction(k, n).map(Update::Reduce).or_else(|| last(self))
+                let reduced = self.reduction(k, n).map(Update::Reduce);
+                reduced.or_else(|| self.chain(k, n, single).map(Update::Chain)).or_else(|| last(self))
             })
             .collect()
     }
@@ -1044,7 +1185,7 @@ impl Reader<'_> {
                 }
                 ReduceOp::FMin => self.node(Node::FBin(FBinOp::Min, of, *p), ALL),
                 ReduceOp::FMax => self.node(Node::FBin(FBinOp::Max, of, *p), ALL),
-                ReduceOp::Last => return None,
+                ReduceOp::Last | ReduceOp::Chain => return None,
             };
         }
         Some(Reduce { op, of, wrap })
@@ -1109,7 +1250,7 @@ impl Reader<'_> {
                 ReduceOp::Add | ReduceOp::Or | ReduceOp::Xor => Op::I(0),
                 ReduceOp::And => Op::I(-1),
                 // No number that fits the lanes is above, or below, every start.
-                ReduceOp::Min | ReduceOp::Max | ReduceOp::Last => return None,
+                ReduceOp::Min | ReduceOp::Max | ReduceOp::Last | ReduceOp::Chain => return None,
                 ReduceOp::FMin => Op::F(f64::INFINITY.to_bits()),
                 ReduceOp::FMax => Op::F(f64::NEG_INFINITY.to_bits()),
             };
@@ -1118,6 +1259,97 @@ impl Reader<'_> {
         };
         parts.push(part);
         self.reduce(k, x, when, depends, op, parts, fuel)
+    }
+
+    /// `n` as floats that go into parameter `k` one after the other.
+    fn chain(&mut self, k: u32, n: N, single: &dyn Fn(u32) -> bool) -> Option<Chain> {
+        if self.f.class(self.f.blocks[self.header as usize].params[k as usize]) != Class::Float {
+            return None;
+        }
+        let depends = self.depends(|p| p == k);
+        let cost = self.cost;
+        let before = self.singles();
+        // The choices that this makes are for the vector loop.
+        let found = self.links(k, n, &depends, &before, true, 24);
+        self.cost = cost;
+        // `ends`: if a turn begins with a number of binary32, it ends with one, so the next turn begins with one as well. Only then may a
+        // rounding be left out because of how a turn begins.
+        let (links, ends) = found?;
+        if links.is_empty() {
+            return None;
+        }
+        let (known, starts) = (self.singles(), single(k));
+        let is = |l: &Link| known[l.of as usize] && (l.round || matches!(l.op, FBinOp::Min | FBinOp::Max));
+        if ends && links.iter().all(is) {
+            return Some(Chain { links, single: true, test: !starts });
+        }
+        let links = if starts && ends { Some(links) } else { self.links(k, n, &depends, &before, false, 24).map(|(links, _)| links) };
+        self.cost = cost;
+        Some(Chain { links: links?, single: false, test: false })
+    }
+
+    /// For each node, whether it is a float that binary32 has.
+    fn singles(&self) -> Vec<bool> {
+        let mut single = Vec::with_capacity(self.nodes.len());
+        for n in &self.nodes {
+            single.push(self.single(*n, &single));
+        }
+        single
+    }
+
+    /// The steps from parameter `k` to `n`, the first one first, and whether `n` is a number of binary32 whichever way the turn takes.
+    /// `single`: the parameter is one. `known`: which nodes are.
+    fn links(&mut self, k: u32, n: N, depends: &[bool], known: &[bool], single: bool, fuel: u32) -> Option<(Vec<Link>, bool)> {
+        let fuel = fuel.checked_sub(1)?;
+        let dep = |n: N| depends.get(n as usize).copied().unwrap_or(false);
+        let (links, is) = match self.get(n) {
+            Node::Param(p) if p == k => (Vec::new(), single),
+            Node::FBin(op, a, b) => {
+                let (x, of) = match (dep(a), dep(b)) {
+                    (true, false) => (a, b),
+                    (false, true) if op.commutes() => (b, a),
+                    _ => return None,
+                };
+                let (mut links, is) = self.links(k, x, depends, known, single, fuel)?;
+                links.push(Link { op, of, round: false, always: true });
+                // The smaller or larger one of two such numbers is one of them.
+                (links, is && matches!(op, FBinOp::Min | FBinOp::Max) && known.get(of as usize) == Some(&true))
+            }
+            Node::FUn(FUnOp::Narrow, x) if dep(x) => {
+                let (mut links, is) = self.links(k, x, depends, known, single, fuel)?;
+                match links.last_mut() {
+                    Some(last) => last.round = true,
+                    // It has that number already.
+                    None if is => {}
+                    None => return None,
+                }
+                (links, true)
+            }
+            // The two sides take their steps together, so that no turn waits for more of them than the longer side has.
+            Node::Select(m, t, f) if !dep(m) => {
+                let (t, t_is) = self.links(k, t, depends, known, single, fuel)?;
+                let (f, f_is) = self.links(k, f, depends, known, single, fuel)?;
+                let mut links = Vec::new();
+                for i in 0..t.len().max(f.len()) {
+                    let (a, b) = (t.get(i).copied(), f.get(i).copied());
+                    let either = a.or(b)?;
+                    if [a, b].into_iter().flatten().any(|l| (l.op, l.round) != (either.op, either.round)) {
+                        return None;
+                    }
+                    // A step that changes nothing, but it rounds what the shorter side has made: that has to be rounded already.
+                    if either.round && (a.is_none() && !t_is || b.is_none() && !f_is) {
+                        return None;
+                    }
+                    let nothing = self.inv(Op::F(nothing(either.op)));
+                    let of = self.select(m, a.map_or(nothing, |l| l.of), b.map_or(nothing, |l| l.of), ALL);
+                    let always = a.zip(b).is_some_and(|(a, b)| a.always && b.always);
+                    links.push(Link { of, always, ..either });
+                }
+                (links, t_is && f_is)
+            }
+            _ => return None,
+        };
+        (links.len() <= MAX_LINKS).then_some((links, is))
     }
 
     fn count(&mut self, test: Cond, updates: &[Update]) -> Option<Count> {
@@ -1145,6 +1377,19 @@ impl Reader<'_> {
         };
         ok.then_some(Count { cc, start, step, limit, swapped })
     }
+}
+
+/// The bits of the number `y` for which `x op y` is `x`, whatever `x` is.
+fn nothing(op: FBinOp) -> u64 {
+    let y: f64 = match op {
+        // `-0.0 + 0.0` is `0.0`.
+        FBinOp::Add => -0.0,
+        FBinOp::Sub => 0.0,
+        FBinOp::Mul | FBinOp::Div => 1.0,
+        FBinOp::Min => f64::INFINITY,
+        FBinOp::Max => f64::NEG_INFINITY,
+    };
+    y.to_bits()
 }
 
 /// Adds `k * v` for a value from outside the loop, taken apart where that may show that two
@@ -1178,6 +1423,10 @@ pub(super) fn children(n: &Node, mut f: impl FnMut(N)) {
     match *n {
         Node::Mask(_) | Node::Inv(_) | Node::Param(_) | Node::Load(_) => {}
         Node::Div { a, .. } | Node::Not(a) | Node::FUn(_, a) | Node::Conv(_, a) => f(a),
+        Node::Quot { a, d, .. } => {
+            f(a);
+            f(d);
+        }
         Node::Bin(_, a, b) | Node::Cmp(_, a, b) | Node::And(a, b) | Node::Or(a, b) | Node::FBin(_, a, b) => {
             f(a);
             f(b);

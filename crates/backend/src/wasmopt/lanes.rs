@@ -111,7 +111,7 @@ impl Select<'_> {
                 (_, Some(n)) => (number(n), Imm::None, vec![self.wide(x), self.wide(y)]),
                 _ => unreachable!("{what:?} is made of others"),
             },
-            Act::Repeat | Act::Table | Act::Steps | Act::Sum => unreachable!("not for WebAssembly"),
+            Act::Repeat | Act::Table | Act::Steps | Act::Sum | Act::SumBoth => unreachable!("not for WebAssembly"),
         };
         self.put(Code::Simd(code, imm), Order::Pure, args, vec![dst]);
     }

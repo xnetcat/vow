@@ -221,6 +221,8 @@ pub(crate) enum VF2 {
     Zero,
     /// From integers of the same width, with a sign.
     FromInt,
+    /// To signed integers as wide, towards 0; one that does not fit becomes the nearest that does.
+    ToInt,
 }
 
 pub(crate) fn float2(op: VF2, wide: bool, d: u8, n: u8) -> u32 {
@@ -233,6 +235,7 @@ pub(crate) fn float2(op: VF2, wide: bool, d: u8, n: u8) -> u32 {
         VF2::Up => (0, 2, 0b11000),
         VF2::Zero => (0, 2, 0b11001),
         VF2::FromInt => (0, 0, 0b11101),
+        VF2::ToInt => (0, 2, 0b11011),
     };
     0x0E20_0800 | Q | u | size(a | u8::from(wide)) | code << 12 | v(n) << 5 | v(d)
 }
@@ -305,6 +308,11 @@ pub(crate) fn pick(p: Pick, l: Lane, d: u8, n: u8, m: u8) -> u32 {
         Pick::Odd => 0b101,
     };
     0x0E00_0800 | Q | size(l) | code << 12 | v(m) << 16 | v(n) << 5 | v(d)
+}
+
+/// `zip1 d.2s, n.2s, m.2s`: the lowest 32 bits of `n` and then those of `m`, and zeros above.
+pub(crate) fn zip_low(d: u8, n: u8, m: u8) -> u32 {
+    0x0E00_3800 | size(2) | v(m) << 16 | v(n) << 5 | v(d)
 }
 
 /// `ext d, n, m, #k`: 16 bytes of `n` and then `m`, from byte `k` on.

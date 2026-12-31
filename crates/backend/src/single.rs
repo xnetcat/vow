@@ -44,6 +44,8 @@ pub(crate) enum SingleOp {
     Shorten,
     /// The `f64` of the same value.
     Lengthen,
+    /// Both numbers, `a` in the lowest 32 bits and `b` in the next: 64 bits that count (`slp/short.rs`).
+    Zip,
 }
 
 impl SingleOp {
@@ -54,7 +56,7 @@ impl SingleOp {
 
     /// Whether there is a second operand. If not, it is `F(0)`.
     pub(crate) fn two(self) -> bool {
-        matches!(self, SingleOp::Bin(_) | SingleOp::Pick(_))
+        matches!(self, SingleOp::Bin(_) | SingleOp::Pick(_) | SingleOp::Zip)
     }
 
     /// Whether the code reads an operand after it wrote the result.

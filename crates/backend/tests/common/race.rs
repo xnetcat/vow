@@ -1412,6 +1412,8 @@ impl<'m> Machine<'m> {
             // Between binary32 and binary64, and from integers.
             0x5E => pair(pop(), 64, 32, |x| u64::from((f64::from_bits(x) as f32).to_bits())),
             0x5F => pair(pop(), 32, 64, |x| f64::from(f32::from_bits(x as u32)).to_bits()),
+            0xF8 => each(32, pop(), 0, |x, _, _| f32::from_bits(x as u32) as i32 as u32 as u64),
+            0xFC => pair(pop(), 64, 32, |x| u64::from(f64::from_bits(x) as i32 as u32)),
             0xFE => pair(pop(), 32, 64, |x| f64::from(x as i32).to_bits()),
             0xFA => each(32, pop(), 0, |x, _, _| u64::from((x as i32 as f32).to_bits())),
             0x67..=0x6A | 0x74 | 0x75 | 0x7A | 0x94 => {

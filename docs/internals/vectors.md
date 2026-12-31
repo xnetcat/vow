@@ -20,7 +20,7 @@ counter round, run no turn at all) it still does itself. What has to be shown is
   conversions need the whole value and so an interval that fits.
 - **Reductions** of integers are associative and commutative. So are the minimum and the
   maximum of floats with the rules of [`../FLOATS.md`](../FLOATS.md) (every NaN is one value, and `-0.0`
-  is below `0.0`). The sum of floats is neither, and stays scalar.
+  is below `0.0`). The sum and the product of floats are neither: their steps keep the order of the turns (below).
 - **Floats.** Each operation is the one of IEEE 754 on each element, with the same
   operands, rounded once. Nothing is fused, reordered or replaced by an estimate.
 - **Order of memory.** The reads and writes of one turn keep their order, each for `F` turns
@@ -40,6 +40,42 @@ counter round, run no turn at all) it still does itself. What has to be shown is
   not hold. A test in front makes sure that all elements up to the counter's limit lie
   inside the memory, so that such a read can neither fault nor trap. It is left out where the same
   turn reads below and above the place without a condition.
+
+### Floats in the order of the turns
+
+`Update::Chain` is a variable that takes steps with floats: `+.`, `-.`, `*.`, `/.`, `f64.min`, `f64.max`, each perhaps under a condition. The vector loop computes the operands
+of the steps, takes the lanes out one after the other, and does each turn's steps with scalar instructions on a scalar variable. A step under a condition is a
+choice between the old and the new value. So the same operations run in the same order as in the scalar loop, and a NaN or a `-0.0` goes the same way.
+
+A step on `f32` is a step on `float` that is rounded. It becomes one instruction for binary32, without a rounding, only if the running value is a number of binary32 in
+front of the loop and after the steps of every path through the turn. If one path leaves it unrounded, or it begins as any other `float`, the roundings stay where
+the program has them (`links` in `graph.rs`).
+
+This pays only if the rest of the turn takes longer than the steps, which wait for each other in both loops. `in_order` in
+`vector.rs` estimates the cycles of both and wants a clear gain. `sum +. a[i]`, `sum +. a[i] *. b[i]` and the like stay scalar for that reason.
+
+### Quotients
+
+`quotient.rs` has the proof that a quotient of floats, cut off, is that of the integers, and the largest numbers for which that holds: 2^21 for floats of 32 bits, 2^50 with a margin for those of
+64. A number that stays the same is one multiplication for each quotient, by a reciprocal that is rounded up. Vow rounds towards 0, as the conversion does. Divisions
+of floats do not trap, so a divisor of 0 in a turn that does not divide does no harm. `least / -1` has a result only in the scalar loop.
+
+An operand that nothing is known about is compared with these limits: once in front of the loop if it stays the same, else in each round (`Vop::LeaveAny`, with
+AVX2 and in WebAssembly). If one is too large, the vector loop ends before the round has written anything, and the scalar loop goes on. Because the first number may be such a one, the loop
+has to be long enough that what stands in front is less than about a sixteenth of it.
+
+After the first number that is too large the scalar loop does all the rest, so the vector loop is not tried again. A short loop with such numbers in it still loses:
+`sum +% a[i] / 1000` with every second number above 2^50 takes 0.70 ns instead of 0.35 for each of 40 numbers and 0.82 instead of 0.39 for each of 70. From 200 numbers on it takes
+as long as without the vector loop. The scalar loop has the same instructions in both; only its short runs are slower behind the test.
+
+A multiplication by a constant with the upper half of a product (what a scalar division by a constant is) takes about 20 instructions for four lanes, because AVX2 has only products
+of 32 bits. So constants go through floats too, with the test.
+
+### Shifts
+
+Vow takes the number of a shift modulo 64, a vector instruction does not: from the width of a lane on it gives 0 or the sign. So the number is masked with 63, unless its interval says that it is
+small, and with narrower lanes the difference is exactly what is wanted, but in WebAssembly, where the number counts modulo the width. NEON shifts to the right by shifting to the left by a negative number.
+A loop that puts up to eight bytes into a word is short: with a shift in it, two whole rounds are the least.
 
 ### Whether two arrays are the same
 
@@ -170,6 +206,11 @@ of 32 bytes (`Class::Quad`). A function gets a second body for this only when al
 and the clearing of upper halves cost, so most programs have none. Four sums over an array of 1024 numbers, written out, took 634
 instead of 890 million cycles.
 
+`slp/short.rs` puts four floats of 32 bits into one register, on x86-64 and ARM64. It runs late, behind `single.rs`, because only that pass knows which values have 32 bits. Its groups begin
+with four stores next to each other. A group is computed where its last member was, so the graph needs no new order. What the four lanes have in common with nothing is put together by `SingleOp::Zip`
+(`unpcklps`, `zip1`), one number for all lanes by the same. Divisions and square roots of such numbers are left out of the pairs of `slp.rs`, whose conversions cost more than
+the pair saves. In WebAssembly there is no `single.rs`, so nothing has 32 bits there outside of vector loops.
+
 `unroll.rs` writes out loops with a known number of turns before that. It walks through the
 loop as it will run, with the numbers that are known: if every branch on the way is decided and
 at most 512 instructions remain, their list takes the place of the loop. Stores that a later turn
@@ -198,11 +239,31 @@ around the instruction they belong to. x86-64 and ARM64 have them.
 
 `crates/backend/tests/straight.rs` has random straight-line code and loops with it: arrays that overlap,
 chains with an odd operation, members that something else needs, and accesses, calls, output and an end
-of the program between them.
+of the program between them. `short.rs` has the same for four floats of 32 bits.
 
 `crates/backend/tests/vector_shapes.rs` has every kind of loop named here with 0 to 70 turns, arrays
 that overlap by any number of bytes, elements at both ends of the memory, counters at the ends of
 the numbers, and loops that must stay as they are. `vectors.rs` makes random loops and near misses
-of them. Each program gives in the interpreter, natively (on x86-64 with AVX2, without it, and compiled for SSE2
+of them, and of loops with floats in their order (`chosen_sums`), quotients (`chosen_quotients`) and shifts (`chosen_shifts`). Each program gives in the interpreter, natively (on x86-64 with AVX2, without it, and compiled for SSE2
 only; on ARM64 with NEON and with general registers only) and in Wasm the same output. `VOW_SEEDS=from..to cargo test -p vow-backend --test vectors --
 --ignored chosen_seeds` runs more of them.
+
+## AVX-512: a plan, not built
+
+There is no code for AVX-512, because it could not be tested in every run of CI. The `ubuntu-24.04` machines of GitHub for public repositories are of several kinds, and nobody can ask for one.
+[A count of December 2026](https://runs-on.com/benchmarks/github-actions-cpu-performance/) found 43 of 100 jobs on an EPYC 7763, which has no AVX-512. The EPYC 9V74, the EPYC 9V45 and the Xeons have it, though
+not every virtual machine shows it. `qemu-x86_64` does not know these instructions, and Bochs emulates a whole computer, which has to be started first. None of the machines on which Vow was measured has them.
+
+If a machine that has it is always there, a job can ask with the first two steps below, and has to fail, not pass, if the answer is no. Then:
+
+1. **Which processor.** `cpuid` leaf 7: F (EBX bit 16), DQ (17), BW (30) and VL (31), all four, and `xgetbv` with the bits `0xE6` set: the system saves the mask registers, the
+   upper halves of the first 16 registers and the other 16. `SysOp::Processor` gets one more bit, and `quick.rs` a row for each function.
+2. **SHA-512** first: it stays in registers of 32 bytes. The schedule has two rotations and a shift for each of its two functions. With AVX2 a rotation is two shifts and an `or`; here it is one `vprorq`, and
+   `vpternlogq` does two exclusive ors. So one such function takes 4 instructions in place of 9. The rounds themselves are scalar and stay, so the gain is at most the part that the schedule has.
+3. **BLAKE3** next. A step of its mixing has two sums with three operands, an exclusive or and a rotation, twice: with AVX2 the rotations by 16 and 8 are a shuffle and those by 12 and 7 are three instructions,
+   18 in all; with `vprord` 14. The 16 lanes of the state fill all 16 registers of AVX2, so words of it go to memory. 32 registers hold state and message. Sixteen blocks at a time double that once more, on processors that run
+   registers of 64 bytes at the full rate.
+4. **The end**: `vzeroupper` as today. It also clears what the registers 0 to 15 have above; 16 to 31 have no transition to pay.
+5. **The check**: EVEX encodings have to be decoded, with their meaning, in `crates/validate`.
+
+These are counts of instructions and no measurements. They also say where to begin without AVX-512: BLAKE3 takes 2.2 times the cycles of its C library, which has the same AVX2 ([`speed.md`](speed.md), 11).

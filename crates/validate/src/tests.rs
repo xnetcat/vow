@@ -1298,6 +1298,24 @@ fn a_routine_for_arm64_returns_to_its_caller() {
 }
 
 #[test]
+fn a_vector_instruction_reads_as_many_bytes_as_it_has() {
+    let load = |text: &str| {
+        let mut s = crate::machine::Step::default();
+        crate::x86::decode(&hex(text), ORIGIN, false, &mut s).unwrap();
+        s.load.map(|l| l.1)
+    };
+    // cvttps2dq xmm0, [rdi], and with ymm0; vmovddup xmm0, [rdi], and with ymm0
+    assert_eq!(load("f3 0f 5b 07"), Some(16));
+    assert_eq!(load("c5 fe 5b 07"), Some(32));
+    assert_eq!(load("c5 fb 12 07"), Some(8));
+    assert_eq!(load("c5 ff 12 07"), Some(32));
+    // sqrtss and addsd of one number, sqrtps of four
+    assert_eq!(load("f3 0f 51 07"), Some(4));
+    assert_eq!(load("f2 0f 58 07"), Some(8));
+    assert_eq!(load("0f 51 07"), Some(16));
+}
+
+#[test]
 fn what_stands_behind_0f_ae_is_known() {
     let decode = |text: &str| {
         let mut s = crate::machine::Step::default();

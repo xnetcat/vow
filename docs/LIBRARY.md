@@ -814,7 +814,8 @@ proc main() {
 }
 ```
 
-Each addition of floats is rounded, so the order changes the result, and the compiler never changes the order that a program has.
+Each addition of floats is rounded, so the order changes the result, and the compiler never changes the order that a program has. It does compute
+[what is added](VECTORS.md#floats-in-their-order) several at a time, but in a plain sum or a sum of products there is nothing else to compute, and each addition waits for the one before.
 These functions add element `i` to sum `i mod 8`, then the eight sums together, and then what is left when the length is no
 multiple of 8. That order is part of what they promise: the result is the same on every target, and not that of a loop that adds one
 element after the other. On x86-64 with AVX2 the sum of 4,096 numbers takes 0.13 of the cycles of such a loop.

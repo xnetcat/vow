@@ -101,6 +101,7 @@ pub(super) fn of(i: &Inst, test: Option<Test>, zero: bool, small: bool) -> Meani
             SingleOp::Pick(more) => Meaning::ShortPick { more: *more },
             SingleOp::Shorten => Meaning::Shorten,
             SingleOp::Lengthen => Meaning::Lengthen,
+            SingleOp::Zip => Meaning::Zip,
         },
         Inst::StoreAs { elem: Elem::F32, .. } => Meaning::StoreSingle,
         Inst::Wide { op, .. } => match op {
@@ -165,6 +166,7 @@ fn lanes(what: Lanewise) -> Meaning {
         Act::Table => LaneOp::Table,
         Act::Steps => LaneOp::Table,
         Act::Sum => LaneOp::Total,
+        Act::SumBoth => LaneOp::TotalOfBoth,
         Act::Ir(op) => match op {
             SimdOp::Splat => LaneOp::Splat,
             SimdOp::Add => LaneOp::Add,

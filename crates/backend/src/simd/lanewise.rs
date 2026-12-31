@@ -44,6 +44,8 @@ pub(crate) enum Act {
     /// ARM64: the sum of the lanes of `x`, an integer; for `U8` those of each half apart, that of the
     /// upper one 256 times.
     Sum,
+    /// ARM64: for `U8` those of `x`, and in the next two bytes those of `y`.
+    SumBoth,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -68,6 +70,7 @@ impl Lanewise {
             Act::Ir(SimdOp::Splat) => ([Some(number), None, None], v),
             Act::Ir(SimdOp::Shl | SimdOp::ShrU | SimdOp::ShrS) => ([x, Some(Class::Int), None], v),
             Act::Ir(SimdOp::Bits) | Act::Sum => ([x, None, None], Class::Int),
+            Act::SumBoth => ([x, y, None], Class::Int),
             Act::Ir(SimdOp::Low | SimdOp::High) => ([Some(Class::Quad), None, None], Class::Pair),
             Act::Ir(SimdOp::Join) => ([Some(Class::Pair), Some(Class::Pair), None], Class::Quad),
             Act::Repeat => ([Some(Class::Int), Some(Class::Int), None], v),
@@ -606,14 +609,17 @@ pub(crate) fn any(f: &Fun) -> bool {
 /// Leaves only instructions that the target has.
 pub(crate) fn lower(f: &mut Fun, has: Has) {
     if has != Has::Avx2 {
-        halve(f);
+        halve(f, has);
     }
-    // Constants, and what bounds the numbers in a shuffle.
+    // Constants, what bounds the numbers in a shuffle, and what makes masks.
     let mut known: HashMap<V, Inst> = HashMap::new();
     for i in f.blocks.iter().flat_map(|b| &b.insts) {
         match i {
             Inst::Wide { op: WideOp::Const(..), dst, .. }
             | Inst::Lanes { op: Lanewise { act: Act::Repeat | Act::Ir(SimdOp::And | SimdOp::ShrU), .. }, dst, .. } => {
+                known.insert(*dst, i.clone());
+            }
+            Inst::Lanes { dst, .. } if has == Has::Neon => {
                 known.insert(*dst, i.clone());
             }
             _ => {}
@@ -698,15 +704,26 @@ impl Code<'_> {
                 self.blend(less, x, y)
             }
             Act::Blend if has == Has::Sse2 => self.blend(x, y, z),
-            // One bit of each lane, and their sum.
+            // One bit of each lane, and their sum. With `y`, which `halve` gives, those of 32 bytes.
             Act::Ir(SimdOp::Bits) if has == Has::Neon => {
-                let all = self.lanes(Lanewise { act: Act::Spread, lanes, wide }, &[x]);
                 let mut bits = [0; 16];
                 (0..lanes.count())
                     .for_each(|k| meaning::set(lanes, &mut bits, k as usize, Num::Int(1 << if lanes == Lanes::U8 { k % 8 } else { k })));
                 let bits = self.constant(wide, bits);
-                let one = self.ir(SimdOp::And, bitwise, wide, &[all, bits]);
-                self.lanes(Lanewise { act: Act::Sum, lanes, wide }, &[one])
+                let mut one = |x: Op| {
+                    // A comparison has the highest bit in all of the lane already.
+                    let find = |x: Op| if let Op::V(v) = x { known.get(&v) } else { None };
+                    let spread = Lanewise { act: Act::Spread, lanes, wide };
+                    let all = if full(&find, x, lanes, 4) { x } else { self.lanes(spread, &[x]) };
+                    self.ir(SimdOp::And, bitwise, wide, &[all, bits])
+                };
+                if y == Op::I(0) {
+                    let one = one(x);
+                    self.lanes(Lanewise { act: Act::Sum, lanes, wide }, &[one])
+                } else {
+                    let both = [one(x), one(y)];
+                    self.lanes(Lanewise { act: Act::SumBoth, lanes, wide }, &both)
+                }
             }
             _ => return None,
         })
@@ -720,7 +737,7 @@ impl Code<'_> {
 }
 
 /// Makes two pairs of each quad.
-fn halve(f: &mut Fun) {
+fn halve(f: &mut Fun, has: Has) {
     let quads: Vec<V> = (0..f.nv).filter(|v| f.class(*v) == Class::Quad).collect();
     if quads.is_empty() {
         return;
@@ -737,7 +754,7 @@ fn halve(f: &mut Fun) {
         let insts = std::mem::take(&mut block.insts);
         let mut c = Code { f, out: Vec::with_capacity(insts.len()) };
         for i in insts {
-            c.halved(i, &half, &both);
+            c.halved(i, &half, &both, has);
         }
         let out = c.out;
         f.blocks[b].insts = out;
@@ -745,7 +762,7 @@ fn halve(f: &mut Fun) {
 }
 
 impl Code<'_> {
-    fn halved(&mut self, i: Inst, half: &HashMap<V, [V; 2]>, both: &dyn Fn(Op) -> Option<[Op; 2]>) {
+    fn halved(&mut self, i: Inst, half: &HashMap<V, [V; 2]>, both: &dyn Fn(Op) -> Option<[Op; 2]>, has: Has) {
         let next = |addr: Addr, k: usize| Addr { disp: addr.disp.wrapping_add(16 * k as i64), ..addr };
         match i {
             Inst::LoadAs { elem: Elem::Quad, dst, addr } => {
@@ -769,6 +786,11 @@ impl Code<'_> {
                     let [Op::I(x), Op::I(y), _] = args else { unreachable!("two constants") };
                     let op = WideOp::Const(x as u64, y as u64);
                     half[&dst].iter().for_each(|dst| self.out.push(Inst::Wide { op, dst: *dst, a: Op::I(0), b: Op::I(0) }));
+                }
+                // The sums of the halves have steps in common.
+                Act::Ir(SimdOp::Bits) if has == Has::Neon && lanes == Lanes::U8 => {
+                    let [low, high] = both(args[0]).expect("a quad");
+                    self.out.push(Inst::Lanes { op: Lanewise { act, lanes, wide: false }, dst, args: [low, high, Op::I(0)] });
                 }
                 Act::Ir(SimdOp::Bits) => {
                     let [low, high] = both(args[0]).expect("a quad").map(|h| self.ir(SimdOp::Bits, lanes, false, &[h]));

@@ -1,7 +1,7 @@
 // Sums and products of many floats, several at a time. `import "std/sums.vow";`
 //
 // A sum of floats depends on the order of the additions, because each one is rounded. The compiler keeps the order that is
-// written, so a loop that adds one number after another cannot do several at a time. These functions have another order,
+// written, so a loop that adds one number after another cannot do several additions at a time. These functions have another order,
 // which is always the same: element `i` goes to sum `i mod 8`, the eight sums are added up, and then the elements that are
 // left when the length is no multiple of 8, one after another. The result is the same on every target. It is another one
 // than that of a plain loop, mostly in the last digits, and on average nearer to the exact sum.
