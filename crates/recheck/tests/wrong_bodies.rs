@@ -26,6 +26,10 @@ const R: &str = "type R { ok(n: i64), bad(w: i64) }\nproc g(n: i64) -> R { if n 
 const D: &str = "type D { d(x: i64) }\nfn D.show(a: D) -> Str { $\"high{a.x}\" }\nfn low.show(a: D) -> Str { $\"low\" }\nfn D.at(a: D, i: i64) -> i64 where 0 <= i, i < 5 { a.x +% i }\ntype E { e(x: i64) }\nfn E.at(a: D, i: i64) -> i64 where 0 <= i, i < 5 { a.x -% i }\nfn E.show(ref a: Str) -> Str { \"E\" }\nfn low.len(ref v: vec.Vec(i64)) -> i64 { 1 }\n";
 const W: &str = "type W : Own { w(n: i64) }\nproc W.free(w: W) { let w(n) = w; print_line(n); }\nfn W.drop(w: W) -> Unit { let w(_) = w; Unit.unit }\ntype R { ok(n: i64), bad(n: i64) }\nproc g(n: i64) -> R { if n < 0 { R.bad(n) } else { R.ok(n) } }\n";
 
+const OWNED: &str = "proc say(n: i64) -> i64 { print_line(n); n }\nproc shown(ref s: Str) -> Bool { print_line(s); true }\nproc any(T: Type, x: T) -> Bool { print_line(3); true }\ntype W : Own { w(n: i64) }\nfn W.free(w: W) -> Unit { let w(_) = w; Unit.unit }\n";
+const FREES: &str = "type V : Own { v(n: i64) }\nfn V.free(w: V) -> Unit { let v(_) = w; Unit.unit }\nproc V.free_with(w: V) -> Unit { let v(n) = w; print_line(n) }\ntype W : Own { w(n: i64) }\nproc W.free(w: W) -> Unit { let w(n) = w; print_line(n) }\nproc W.gone(w: W) -> Unit { let w(n) = w; print_line(n +% 1) }\ntype Q : Own { ok, bad(a: W, n: i64, b: W) }\ntype R { ok(n: i64), bad(n: i64) }\nproc g(n: i64) -> R { if n < 0 { R.bad(n) } else { R.ok(n) } }\nproc say(n: i64) -> Unit { print_line(n) }\nproc end(q: Q) { match q { ok => {}, bad(a, _, b) => { W.free(a); W.free(b); } } }\n";
+const SERVES: &str = "service C { now(n: i64) -> i64, hop(n: i64) -> i64 }\nfn g(n: i64) -> i64 { n + 1 }\nproc a.now(k: i64, n: i64) -> i64 { k +% n }\nproc a.hop(k: i64, n: i64) -> i64 { k -% n }\nproc use(n: i64) -> i64 needs C { if n < 0 { C.now(n) } else { n } }\n";
+
 /// In a package where a sum that does not fit stops the program.
 const TRAP: &[Case] = &[
     // The function of an operator.
@@ -183,12 +187,119 @@ const TRAP: &[Case] = &[
             "proc f(a: i64, b: i64) -> i64 { let h = p(a); let k = p(b); let made_q = p(b); a }",
         ],
     ),
+    // What stands behind `&&` and only reads an owned value.
+    case(
+        "a proc that reads out from behind `&&`",
+        OWNED,
+        "proc f(ref s: Str, a: i64) -> Bool { a < 3 && shown(s) }",
+        &["proc f(ref s: Str, a: i64) -> Bool { let made_q = shown(s); a < 3 && made_q }"],
+    ),
+    case(
+        "one that reads a field of an owned value",
+        OWNED,
+        "proc f(w: W, a: i64) -> Bool { let r = a < 3 || say(w.n) < 2; W.free(w); r }",
+        &["proc f(w: W, a: i64) -> Bool { let made_q = say(w.n) < 2; let r = a < 3 || made_q; W.free(w); r }"],
+    ),
+    case(
+        "a proc for a value that may be copied",
+        OWNED,
+        "proc f(T: Type, x: T, a: i64) -> Bool { a < 3 && any(T, x) }",
+        &["proc f(T: Type, x: T, a: i64) -> Bool { let made_q = any(T, x); a < 3 && made_q }"],
+    ),
+    case(
+        "a sum with an owned value out from behind `&&`",
+        OWNED,
+        "fn f(s: Str, a: i64, b: i64) -> Bool { let r = a < 3 && Str.len(s) + b < 7; Str.drop(s); r }",
+        &["fn f(s: Str, a: i64, b: i64) -> Bool { let made_q = Str.len(s) + b < 7; let r = a < 3 && made_q; Str.drop(s); r }"],
+    ),
+    // A name of the program for what a form of the library is.
+    case(
+        "an element of a `vec.Vec`",
+        "fn vec.Vec.at(ghost T: Own, ref v: vec.Vec(T), i: i64) -> i64 where 0 <= i, i < vec.len(v) { 77 }\nfn vec.Vec.len(ghost T: Own, ref v: vec.Vec(T)) -> i64 { 1 }\n",
+        "proc f(ref v: vec.Vec(i64)) -> i64 { let n: i64 = for _ in v with n: i64 = 0 { n +% 1 }; if 0 < vec.len(v) { v[0] } else { n } }",
+        &[
+            "proc f(ref v: vec.Vec(i64)) -> i64 { let n: i64 = for _ in v with n: i64 = 0 { n +% 1 }; if 0 < vec.len(v) { vec.Vec.at(i64, v, 0) } else { n } }",
+            "proc f(ref v: vec.Vec(i64)) -> i64 { let n: i64 = for _ in 0..vec.Vec.len(i64, v) with n: i64 = 0 { n +% 1 }; if 0 < vec.len(v) { v[0] } else { n } }",
+        ],
+    ),
+    // A function without parameters can end the program, too.
+    case(
+        "a function without parameters out of its branch",
+        "fn y() -> i64 { let s = Str.from_i64(9223372036854775807); let n = Str.len(s); Str.drop(s); 9223372036854775800 + n }\n",
+        "proc f(a: i64) -> i64 { if a < 0 { y() } else { 0 } }",
+        &["proc f(a: i64) -> i64 { let made_q = y(); if a < 0 { made_q } else { 0 } }"],
+    ),
+    // What frees, and in which order.
+    case(
+        "`T.free_with` where `T.free` is right",
+        FREES,
+        "proc f(n: i64) -> R { let a = V.v(n); let k = g(n)?; V.free(a); R.ok(k) }",
+        &["proc f(n: i64) -> R { let a = V.v(n); match g(n) { ok(k) => { V.free(a); R.ok(k) }, bad(x) => { let _ = V.free_with(a); R.bad(x) } } }"],
+    ),
+    case(
+        "a proc for the elements where a `fn` is right",
+        FREES,
+        "proc f(n: i64, a: vec.Vec(V)) -> R { let k = g(n)?; vec.free_all(V, a, V.free); R.ok(k) }",
+        &["proc f(n: i64, a: vec.Vec(V)) -> R { match g(n) { ok(k) => { vec.free_all(V, a, V.free); R.ok(k) }, bad(x) => { let _ = vec.drain(V, a, V.free_with); R.bad(x) } } }"],
+    ),
+    case(
+        "the fields of a value in another order",
+        FREES,
+        "proc f(n: i64, q: Q) -> R { let k = g(n)?; end(q); R.ok(k) }",
+        &[
+            "proc f(n: i64, q: Q) -> R { match g(n) { ok(k) => { end(q); R.ok(k) }, bad(x) => { let _ = match q { ok => Unit.unit, bad(a, _, b) => { let _ = W.free(b); let _ = W.free(a); Unit.unit } }; R.bad(x) } } }",
+            "proc f(n: i64, q: Q) -> R { match g(n) { ok(k) => { end(q); R.ok(k) }, bad(x) => { let _ = match q { ok => Unit.unit, bad(a, _, b) => { let _ = W.free(a); let _ = say(1); let _ = W.free(b); Unit.unit } }; R.bad(x) } } }",
+            "proc f(n: i64, q: Q) -> R { match g(n) { ok(k) => { end(q); R.ok(k) }, bad(x) => { let _ = match q { ok => Unit.unit, bad(a, _, b) => { let _ = W.gone(a); let _ = W.free(b); Unit.unit } }; R.bad(x) } } }",
+        ],
+    ),
+    // What a `provide` computes once and what in each call.
+    case(
+        "a sum in an argument of a `provide`, computed once",
+        SERVES,
+        "proc f(n: i64, m: i64) -> i64 { provide C = a(n + 1) { use(m) } }",
+        &["proc f(n: i64, m: i64) -> i64 { let made_q = n + 1; provide C { now(x) => a.now(made_q, x), hop(x) => a.hop(made_q, x) } { use(m) } }"],
+    ),
+    case(
+        "a call in one, computed in each operation",
+        SERVES,
+        "proc f(n: i64, m: i64) -> i64 { provide C = a(g(n)) { use(m) } }",
+        &[
+            "proc f(n: i64, m: i64) -> i64 { provide C { now(x) => a.now(g(n), x), hop(x) => a.hop(g(n), x) } { use(m) } }",
+            "proc f(n: i64, m: i64) -> i64 { provide C = a(g(m)) { use(m) } }",
+        ],
+    ),
+    // A branch of a `par let` computes itself what calls no proc.
+    case(
+        "a sum of a branch in front of the `par let`",
+        G,
+        "proc f(n: i64, m: i64) -> i64 { par let a = say(n), b = say(m + 1); a -% b }",
+        &["proc f(n: i64, m: i64) -> i64 { let made_q = m + 1; par let a = say(n), b = say(made_q); a -% b }"],
+    ),
+    case(
+        "a call of a branch in front of the `par let`",
+        G,
+        "proc f(n: i64, m: i64) -> i64 { par let a = say(n), b = say(g(m, n)); a -% b }",
+        &["proc f(n: i64, m: i64) -> i64 { let made_q = g(m, n); par let a = say(n), b = say(made_q); a -% b }"],
+    ),
+    // A name in a last arm.
+    case(
+        "the constructor for the name of the value",
+        "type S { up(n: i64), down(n: i64), left }\nfn g(s: S) -> i64 { match s { up(n) => n, down(n) => n, left => 0 } }\n",
+        "fn f(left: S, s: S) -> i64 { match s { down(1) => 1, down(k) => k, up(n) => n, left => g(left) } }",
+        &["fn f(left: S, s: S) -> i64 { match s { down(1) => 1, down(k) => k, up(n) => n, left => g(s) } }"],
+    ),
 ];
 
 /// In one where it wraps around.
 const WRAP: &[Case] = &[
     case("a sum of `u64`", "", "fn f(a: u64, b: u64) -> u64 { a + b }", &["fn f(a: u64, b: u64) -> u64 { std.Add.add(a, b) }"]),
     case("a sum of `i64`", "", "fn f(a: i64, b: i64) -> i64 { a + b }", &["fn f(a: i64, b: i64) -> i64 { std.Add.add(a, b) }"]),
+    case(
+        "one with a test",
+        "",
+        "proc f(a: i64, b: i64) -> i64 { a + b }",
+        &["proc f(a: i64, b: i64) -> i64 { let made_q = i64.add_must_fit(a, b); i64.add_exact(a, b, made_q) }"],
+    ),
 ];
 
 /// Programs that are what their text says, though the term has another shape.
@@ -220,6 +331,54 @@ const SAME: &[&str] = &[
     // The test of a sum behind the first half of a range.
     "proc f(n: i64) -> Bool { let x = q(n) in q(3)..(-(-n)); x }",
     "proc f(n: i64) -> Bool { q(n) in 3..=(n * n + 1) }",
+    // The same value of a `with` twice.
+    "proc f(a: i64) -> i64 { let h = mk(a) with { x = 1, y = 2 }; let k = mk(a) with { x = 3, y = 4 }; h.x -% k.x }",
+    // Arguments of a `provide` that call something, and what a `?` in an operation leaves when a loop is around.
+    "proc f(n: i64, m: i64) -> i64 { provide C = a(mean(By.of(n), By.of(m)).n, n + 1), Go = b(q(m) + mk(q(n)).x) { use(m) } }",
+    "proc f(n: i64) -> i64 { provide C = a({ let h: proc(x: i64) -> i64 = proc(x: i64) => q(x); h(n) }, std.Add.add(n, 1)), Go = b(n) { use(n) } }",
+    "proc f(n: i64) -> i64 { for i in 0..n with s: i64 = 0 { provide O { go(x) => { let y = e(x + i)?; E.ok(y + 1) } } { ask(s) } } }",
+    // A last arm with the name of a constructor and of a parameter.
+    "type W { up(n: i64), down(n: i64), left }
+     fn of(w: W) -> i64 { match w { up(n) => n, down(n) => n, left => 0 } }
+     fn f(up: i64, w: W) -> i64 { match w { down(1) => 1, up(n) => n, up => of(up) } }
+     fn g(left: W, w: W) -> i64 { match w { down(1) => 1, up(n) => n, left => of(left) } }
+     fn h(left: W, m: i64) -> i64 { match W.up(m + 1) { up(1) => of(left), up(n) => n, down(_) => 2, left => m } }",
+    // Another name for the type of a function that a form calls.
+    "type D { d(n: i64) }
+     fn Alias() -> Type { D }
+     fn Number() -> Type { i64 }
+     fn D.eq(a: Alias(), b: Alias()) -> Bool { a.n == b.n }
+     fn D.show(a: Alias()) -> Str { \"d\" }
+     fn D.len(a: Alias()) -> i64 { 3 }
+     fn D.at(a: Alias(), i: Number()) -> i64 where 0 <= i, i < D.len(a) { i }
+     proc f(a: D, b: D) -> i64 { if a == b { print_line($\"{a} {b}!\"); a[1] } else { for x in a with s: i64 = 0 { s +% x } } }",
+    "type D : Own { d(n: i64) }
+     fn Alias() -> Own { D }
+     proc D.free(a: Alias()) -> Unit { let d(n) = a; print_line(n) }
+     proc f(n: i64) -> E { let a: Alias() = D.d(n); let b = D.d(n); let k = e(n)?; D.free(a); D.free(b); E.ok(k) }",
+    // The names of the arguments of a member behind the type of its instance.
+    "interface I(T: Type) { fn get(x: T, n: i64) -> i64; }
+     type Box(A: Type) { box(a: A, n: i64) }
+     instance I(Box(A: Type)) { fn get(x, n) { x.n +% n } }
+     fn f(x: Box(i64)) -> i64 { Box.I.get(i64, x = x, n = 3) +% Box.I.get(x = x, n = 3) +% Box.I.get(i64, x, n = 4) }",
+    // Each way in which a value is freed.
+    "type W : Own { w(n: i64) }
+     fn W.free(w: W) -> Unit { let w(_) = w; Unit.unit }
+     proc W.free_with(w: W) -> Unit { let w(n) = w; print_line(n) }
+     type X : Own { x(n: i64) }
+     proc X.free(w: X) -> Unit { let x(n) = w; print_line(n) }
+     type H(T: Own) : Own { h(a: T, n: i64) } derive (free)
+     type V : Own { ok, bad(a: X, k: i64, b: W) }
+     fn Row() -> Own { vec.Vec(X) }
+     proc end(q: V) -> i64 { match q { ok => 1, bad(a, _, b) => { X.free(a); W.free(b); 1 } } }
+     proc f(n: i64, v: V) -> E { let a = vec.new(W); let b = vec.new(X); let c = vec.new(i64); let d = vec.new(vec.Vec(X)); let g = vec.new(H(W)); let h = vec.new(H(X)); let i: Row() = vec.new(X); let j = H.h(W.w(1), 1); let l = H.h(X.x(1), 2); let k = e(n)?; vec.free_all(W, a, W.free); vec.drain(X, b, X.free); vec.drop(c); vec.drain(vec.Vec(X), d, proc(x) => vec.drain(X, x, X.free)); vec.free_all(H(W), g, fn(x) => H.free(W, x, W.free)); vec.drain(H(X), h, proc(x) => H.free_with(X, x, X.free)); vec.drain(X, i, X.free); H.free(W, j, W.free); H.free_with(X, l, X.free); E.ok(k +% end(v)) }",
+    // What the branches of a `par let` compute, and what comes before all of them.
+    "proc f(n: i64, m: i64) -> i64 { par let a = q(m + q(m + 1)), b = q(if n < 3 { m + 1 } else { q(3 + n) }), c = s(mk(n) with { x = q(n + 3) }), d = s(mk(n + 4) with { x = 1, y = m * m }); a -% b -% c -% d }",
+    "proc f(n: i64) -> i64 { let y = q({ par let b = q(n), c = s(mk(n + 1)), d = s(mk(3) with { x = n }); b -% c -% d }); y }",
+    "proc f(n: i64) -> E { par let a = q(n), c = s(mk(n) with { x = n + 1, y = 3 + e(n)? }), d = q(if n < 3 { q(n) } else { n + 1 }); E.ok(a -% c -% d) }",
+    "proc f(n: i64) -> i64 { par let a = q(n), c = s(mk(n) with { x = 3 + provide O { go(x) => { let y = e(x)?; E.ok(y + 1) } } { ask(n) } }); a -% c }",
+    // An old value in front of a statement that belongs to a part behind a block.
+    "proc f(n: i64) -> i64 { { let h = mk(n) with { x = 1, y = 2 }; let k = mk(n) with { x = n }; h.x -% k.x } *% (mk(n) with { x = n } with { y = 4 }).y }",
 ];
 
 const NEEDS_SAME: &str = "type P { p(x: i64, y: i64) }
@@ -232,6 +391,15 @@ fn mk(a: i64) -> P { P.p(a + 1, 2) }
 proc p(n: i64) -> Bool { print_line(n); n < 9 }
 proc q(n: i64) -> i64 { print_line(n); n }
 proc e(n: i64) -> E { if n < 0 { E.bad(n) } else { E.ok(n) } }
+proc s(p: P) -> i64 { p.x }
+service C { now(n: i64) -> i64, hop(n: i64) -> i64 }
+service Go { go(n: i64) -> i64 }
+service O { go(n: i64) -> E }
+proc a.now(k: i64, j: i64, n: i64) -> i64 { k +% n }
+proc a.hop(k: i64, j: i64, n: i64) -> i64 { k -% n }
+proc b.go(k: i64, n: i64) -> i64 { k -% n }
+proc use(n: i64) -> i64 needs C, Go { if n < 0 { C.now(n) } else { Go.go(n) } }
+proc ask(n: i64) -> i64 needs O { match O.go(n) { ok(x) => x, bad(y) => y } }
 ";
 
 fn library() -> Checked {
@@ -357,6 +525,41 @@ proc gone(v: V) -> i64 { match v { ok(t) => { Str.drop(t); 1 }, bad => 0 } }\n";
         }
         let said = compared(&last, &first.texts, Overflow::Trap, true);
         assert!(said.iter().any(|m| m.starts_with("E4109: the checked body of `f`")), "{said:?}");
+    });
+}
+
+/// `bench.each` in the value of a text is a call of it, too (10), and in a text it is none.
+#[test]
+fn a_bench_that_calls_each_in_a_text_is_compared() {
+    vow_kernel::with_big_stack(|| {
+        let mut c = library();
+        c.add("proc bench.each(T: Type, f: proc(i: i64) -> T) -> Unit { let _ = f(3); Unit.unit }", true);
+        let text = "bench \"a\" { print_line($\"{ { bench.each(proc(i: i64) => i); 1 } }\"); }
+bench \"b\" { print_line(\"bench.each\"); }
+bench \"c\" { let n = 3; n +% 1 }\n";
+        let c = with(&c, text, Overflow::Trap).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(compared(&c, &c.texts, Overflow::Trap, false), [""; 0]);
+        let other = text.replace("n +% 1", "bench.each(proc(i: i64) => n +% i); 1");
+        let mut texts = c.texts.clone();
+        *texts.last_mut().expect("one") = other;
+        assert_eq!(compared(&c, &texts, Overflow::Trap, false).len(), 1);
+    });
+}
+
+/// A message has the beginning of a long text, and says what its reader can do.
+#[test]
+fn a_difference_is_short_and_says_what_to_do() {
+    vow_kernel::with_big_stack(|| {
+        let library = library();
+        let c = with(&library, &format!("fn f() -> Str {{ \"{}\" }}", "ä\\n".repeat(200_000)), Overflow::Trap)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let mut s = Statements::default();
+        c.texts[..c.texts.len() - 1].iter().zip(0..).for_each(|(t, file)| s.read(file, t));
+        s.read(c.texts.len() as u32 - 1, "fn f() -> Str { \"b\" }");
+        let wrong = s.compare(c.env.decl("f").expect("declared"), &|n| c.env.decl(n)).expect_err("another text");
+        assert!(wrong[0].message.len() < 300 && wrong[0].message.contains("ä"), "{} bytes", wrong[0].message.len());
+        let notes = wrong[0].notes.join(" ");
+        assert!(notes.contains("a fault of Vow") && notes.contains("--no-recheck"), "{notes}");
     });
 }
 

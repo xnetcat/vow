@@ -276,7 +276,7 @@ impl<'s> Statements<'s> {
             let Some(s) = self.find(name).or_else(|| self.made(name).map(|(_, s)| s)) else {
                 if !self.unread.iter().any(|u| u.name == name) {
                     let msg = format!("`{name}` was checked, and no declaration of this name is in the file");
-                    wrong.push(Diag::new(E_NO_STATEMENT, span, msg));
+                    wrong.push(fault(E_NO_STATEMENT, span, msg));
                 }
                 return;
             };
@@ -285,7 +285,7 @@ impl<'s> Statements<'s> {
                 Ok(()) => {}
                 Err(Wrong::Statement(part)) => {
                     let msg = format!("the checked statement of `{name}` does not say what the file says: {part}");
-                    wrong.push(Diag::new(E_STATEMENT, s.span, msg));
+                    wrong.push(fault(E_STATEMENT, s.span, msg));
                 }
                 Err(Wrong::Body(d)) => wrong.push(d),
             }
@@ -355,7 +355,7 @@ impl<'s> Statements<'s> {
         for s in self.all.values().filter(|s| of(s.span.file)) {
             if let Some(names) = self.stands_for(s) {
                 for name in names.into_iter().filter(|n| declared(n).is_none()) {
-                    out.push(Diag::new(E_NO_STATEMENT, s.span, format!("`{name}` is in the file and was not checked")));
+                    out.push(fault(E_NO_STATEMENT, s.span, format!("`{name}` is in the file and was not checked")));
                 }
                 continue;
             }
@@ -367,7 +367,7 @@ impl<'s> Statements<'s> {
             let results = matches!(&s.says, Says::Procedure(p) if p.has_record()).then(|| format!("{}.{RESULT}", s.name));
             for name in std::iter::once(s.name.clone()).chain(operations).chain(results) {
                 if declared(&name).is_none() {
-                    out.push(Diag::new(E_NO_STATEMENT, s.span, format!("`{name}` is in the file and was not checked")));
+                    out.push(fault(E_NO_STATEMENT, s.span, format!("`{name}` is in the file and was not checked")));
                 }
             }
         }
@@ -467,6 +467,13 @@ const MOST_LOOKED: u32 = 200_000;
 pub(crate) const MOST_LAYERS: usize = 32;
 
 pub(crate) type Said = Result<(), String>;
+
+/// A difference for which no program can be blamed, with what its reader can do.
+fn fault(code: &'static str, at: Span, message: String) -> Diag {
+    Diag::new(code, at, message)
+        .note("this is a fault of Vow, not of the program: please report it with the program, https://github.com/xnetcat/vow/issues")
+        .note("hint: `vow check`, `run`, `test` and `build` with `--no-recheck` do without this comparison and the second checker. What runs then can do something else than the file says")
+}
 
 /// What differs: a part of the statement, or something in the body.
 enum Wrong {
@@ -811,7 +818,7 @@ where
                     f.name,
                     print(&f.body, &names, 60)
                 );
-                return Err(Wrong::Body(Diag::new(E_STATEMENT, s.span, msg)));
+                return Err(Wrong::Body(fault(E_STATEMENT, s.span, msg)));
             }
             return Ok(());
         };
@@ -837,7 +844,7 @@ where
             "the checked body of `{}` does not do what the file says: the file says `{written}`, and what was checked is `{checked}`",
             f.name
         );
-        Err(Wrong::Body(Diag::new(E_STATEMENT, span, msg)))
+        Err(Wrong::Body(fault(E_STATEMENT, span, msg)))
     }
 
     /// Whether `written` is the measure of `f`.
@@ -936,6 +943,7 @@ where
     pub(crate) fn same(&mut self, e: &'p Expr<'s>, t: &TermRef) -> bool {
         let same = match e {
             Expr::Let { .. } => self.statement(e, |l| l.same_there(e, t)),
+            Expr::Runs(r) if matches!(**r, Runs::Par(..) | Runs::Spawn(..)) => self.statement(e, |l| l.same_there(e, t)),
             _ => self.same_there(e, t),
         };
         if !same && self.inside.on {
@@ -1621,7 +1629,11 @@ where
             return names.iter().all(|(i, n)| own.get(first + i) == Some(n));
         }
         if let Some((Made::Instance(full, _), _)) = self.all.made(name) {
-            return names.iter().all(|(i, n)| *n != "_" && full.member.params.get(*i).is_some_and(|p| p.name == *n));
+            // The parameters of the type stand first.
+            let own = &full.member.params;
+            let of_type = self.of_the_type(name, own.len());
+            let is = |i: usize, n: &str| (first + i).checked_sub(of_type).and_then(|i| own.get(i)).is_some_and(|p| p.name == n);
+            return names.iter().all(|(i, n)| *n != "_" && is(*i, n));
         }
         let Some((params, ..)) = self.written(name) else { return false };
         names.iter().all(|(i, n)| *n != "_" && params.get(first + i).is_some_and(|p| p.name == *n))
@@ -1685,6 +1697,11 @@ where
         Some(self.computed_if(false, |l| l.all(rest, types)) && self.computed_if(is_value, |l| l.same(last, value)))
     }
 
+    /// How many parameters the function `name` of an instance has in front of the `own` ones of the member.
+    fn of_the_type(&self, name: &str, own: usize) -> usize {
+        self.parameters(name).map_or(0, |n| self.written_places(name, n).len()).saturating_sub(own)
+    }
+
     /// How many first arguments and how many facts a call of `name` leaves out that has `lists` lists of
     /// arguments, `given` arguments in all (3.6, 3.7).
     pub(crate) fn left_out(&self, name: &str, lists: usize, given: usize) -> (usize, usize) {
@@ -1696,7 +1713,7 @@ where
         if let Some((Made::Instance(full, _), _)) = self.all.made(name) {
             let own = &full.member.params;
             let facts = own.iter().rev().take_while(|p| p.condition).count();
-            let first = self.parameters(name).map_or(0, |n| self.written_places(name, n).len()).saturating_sub(own.len());
+            let first = self.of_the_type(name, own.len());
             let left = own.len().checked_sub(given).filter(|left| lists == 1 && (*left == 0 || *left == facts));
             return left.map_or((0, 0), |facts| (first, facts));
         }
@@ -2105,13 +2122,20 @@ where
         // The old value is computed also if nothing of it is left.
         let old = if self.inside.on { self.old_value(value) } else { None };
         let own = &args[d.params.len()..];
+        // Up to the last one with a `?` they stand in front of a `par let` around this (7.4).
+        let last = new.iter().rposition(|(_, e)| crate::body::tries_out(e));
         // The old value comes first, and then the new ones in the order of the text.
         let is_new = |f: &Param| new.iter().position(|(field, _)| *field == &*f.name);
         let mut order: Vec<_> = c.fields.iter().zip(own).collect();
         order.sort_by_key(|(f, _)| is_new(f).map_or(0, |i| i + 1));
         for (f, a) in order {
             let same = match is_new(f) {
-                Some(i) => self.computed_if(f.mult != Mult::Ghost, |l| l.same(&new[i].1, a)),
+                Some(i) => {
+                    let beside = if last.is_some_and(|last| i <= last) { self.inside.beside.take() } else { None };
+                    let same = self.computed_if(f.mult != Mult::Ghost, |l| l.same(&new[i].1, a));
+                    self.inside.beside = self.inside.beside.or(beside);
+                    same
+                }
                 None if self.field(a, &f.name, |l, s| l.same(value, s)) => {
                     is_read = true;
                     true
@@ -2230,7 +2254,7 @@ where
     }
 
     /// The declaration of the constructor `ctor` of the type `ty`.
-    fn ctor_of(&self, ty: &TermRef, ctor: &str) -> Option<&'d CtorDecl> {
+    pub(crate) fn ctor_of(&self, ty: &TermRef, ctor: &str) -> Option<&'d CtorDecl> {
         let Term::Global { name, .. } = head_of(ty) else { return None };
         let Some(Decl::Data(d)) = (self.declared)(name) else { return None };
         d.ctors.iter().find(|c| *c.name == *ctor)

@@ -2050,7 +2050,7 @@ proc main() -> i64 { match both(2) { ok(n) => n, error(code) => 10 + code } }
    have a `?` itself: `let all = loop (..) -> Texts { let t = read(i)?; .. }?;`.
 6. **What is freed.** Every owned variable that is alive there (7.2), the last one first, and what earlier parts of the same expression made. The function
    that does it is the one that `derive (free)` calls (5.8): `Str.drop`, `T.free`, `vec.free_all` with what frees the elements. The value of a type that
-   itself fits rule 1 needs none: what it holds is freed. A `T.free` counts if it stands before this function, in this file or in one that it imports; one in another file counts only if that file was checked first. If there is none, or only a proc and this is a `fn`, it is `E2062`, which names the variable. An `io.Handle`
+   itself fits rule 1 needs none: what it holds is freed, the first field first. `T.free_with` is called, and `vec.drain`, only where what frees an element is a proc. A `T.free` counts if it stands before this function, in this file or in one that it imports; one in another file counts only if that file was checked first. If there is none, or only a proc and this is a `fn`, it is `E2062`, which names the variable. An `io.Handle`
    has none, because closing a file can fail, and neither has a type parameter. A type that must not get lost simply has no `T.free`.
    A failure with an owned field cannot be taken out of a value that is only borrowed (`E2063`).
 
@@ -2298,7 +2298,9 @@ The mark has no meaning for reduction.
 ### 7.4 Parallel calls and threads
 
 `par let x = f(a), y = g(b);` means what `let x = f(a); let y = g(b);` means, and may run the calls
-at the same time; proc calls inside the arguments come before all of them. `spawn f(a);` starts a `proc` returning `Unit` in a thread of its own. The
+at the same time; proc calls inside the arguments come before all of them, and a block, an `if`, a `match`, a loop or a `with { .. }` in which there is one does so as a whole.
+So do the `p` of a `p with { .. }` (3.7) and, up to the last one with an `e?`, its new values. Any other sum or call of a `fn` in an argument belongs to its
+branch: `par let x = f(1), y = g(big + 1);` runs `f` and ends at the sum, one before the other or both at once. `spawn f(a);` starts a `proc` returning `Unit` in a thread of its own. The
 rules (a branch does not use an earlier result, what one borrows no other consumes, what is
 spawned owns its arguments) make data races impossible; [`THREADS.md`](THREADS.md) states them and
 argues why they are sound. In core terms `par let` is the nested `let`s with a mark and `spawn` a
@@ -2831,6 +2833,10 @@ an instance, a `bench` block, and what `derive` or `by derive` writes. `E4109` i
 t.vow:2:41: error[E4109]: the checked body of `f` does not do what the file says: the file says `a - b`, and what was checked is `(b - a)`
 ```
 
+An `E4109` or `E4110` is a fault of Vow, of the compiler or of the comparison, and not one of the program, but for the names below. The message says so. Please
+[report it](https://github.com/xnetcat/vow/issues) with the program. Until it is repaired, `--no-recheck` checks, tests, runs and builds the program: `vow build --no-recheck a.vow`. Then nothing is
+compared and the kernel alone checks, so what runs can be something else than the file says. Another way to write the place that the message shows often does without the flag.
+
 `E4110` is a declaration that is only in the file or only among the checked ones. A program that declares a name of the library for which this checker looks, such as `vec.Vec`, is `E4109`, too,
 and so is a name that two files declare. A form that this parser does not know is no error; `vow check` lists the declaration as `not compared with its
 file`. The library, the applications, the examples and the site have no such one. The length of a declaration does not matter: this parser stops at 20,000 operators, calls and `else` that nest in each other, and the first one refuses less than that
@@ -2843,12 +2849,12 @@ operation of a service is meant. For an operator, `a[i]`, `for x in a` and `$"{a
 
 | In the term | Why it can stand there |
 |---|---|
-| a `let` with a name that begins with `%`, for a call, a loop or a sum in an expression | its value is the text at the place where the name is used, and it stands in the branch where the text has it: `a && f()` calls `f` only behind the test. Each call of a proc and each `e?` is found once, in the order of the text. A sum that can end the program and a call of a `fn`, in which there can be one, are found as well, and none stands in front of a proc or an `e?` that is further left (7.3). So what is printed, and whether the program ends there, is as in the text |
+| a `let` with a name that begins with `%`, for a call, a loop or a sum in an expression | its value is the text at the place where the name is used, and it stands in the branch where the text has it: `a && f()` calls `f` only behind the test, unless `f()` consumes an owned variable (7.3), and a sum of a branch of a `par let` stands in that branch (7.4). Each call of a proc and each `e?` is found once, in the order of the text. A sum that can end the program and a call of a `fn`, in which there can be one, are found as well, and none stands in front of a proc or an `e?` that is further left (7.3). So what is printed, and whether the program ends there, is as in the text |
 | a proof, a `ghost let` with a fact | nothing of it runs, and both checkers check that it proves what is asked |
 | the test of a sum (5.13) | it is found for each sum that says it needs it, with the same operands, in the same branch, and only where the file has `overflow trap` |
 | a value into a refinement type or out of it (5.11) | it is the same value, and both checkers check the types |
 | a first argument (3.7), a type of a variable | see below |
-| what an `e?` frees when it leaves the function or the loop | each call is that of the function which frees the type of its variable, the last variable first (6.9). That none is left out both checkers check (7.2) |
+| what an `e?` frees when it leaves the function or the loop | each call is that of the one function which frees the type of its variable, the last variable first, and fields in their order (6.9). That none is left out both checkers check (7.2) |
 | the name of the value of a match, the equation of an arm | it is another name for what the text matches on |
 
 Two sums or calls of a `fn` with no proc between them can stand in the other order in the term, and either can stand behind a proc that is further right in the text (7.3). If one of them does not fit,

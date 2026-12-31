@@ -48,8 +48,15 @@ fn sign(name: &str) -> Option<&'static str> {
 }
 
 impl Printer {
+    /// A long name or text is cut, too.
     fn say(&mut self, s: &str) {
-        self.out.push_str(s);
+        match s.char_indices().find(|(at, _)| *at > self.most) {
+            Some((at, _)) => {
+                self.out.push_str(&s[..at]);
+                self.out.push_str("..");
+            }
+            None => self.out.push_str(s),
+        }
     }
 
     fn list(&mut self, items: &[TermRef]) {
@@ -95,7 +102,8 @@ impl Printer {
             Term::Own { .. } => self.say("Own"),
             Term::Int { value, .. } => self.say(&value.to_string()),
             Term::Float { bits, .. } => self.say(&format!("{:?}", f64::from_bits(*bits))),
-            Term::Str { bytes, .. } => self.say(&format!("{:?}", String::from_utf8_lossy(bytes))),
+            // No byte is written shorter than it is.
+            Term::Str { bytes, .. } => self.say(&format!("{:?}", String::from_utf8_lossy(&bytes[..bytes.len().min(self.most + 4)]))),
             Term::Auto { .. } => self.say("auto"),
             Term::Hole { .. } | Term::LeftOut { .. } | Term::ByType { .. } => self.say("?"),
             Term::Pi { mult: m, name, dom, cod, .. } => {

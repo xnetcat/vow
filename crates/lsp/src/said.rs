@@ -13,8 +13,8 @@ pub(crate) struct File<'s> {
     /// The files whose names it can use.
     pub visible: &'s [u32],
     pub derived: &'s [Derived],
-    /// Its declarations as they were parsed, if they are to be compared.
-    pub decls: Vec<&'s Decl>,
+    /// Its declarations as they were parsed, if they are to be compared. There can be none, though the text has one.
+    pub decls: Option<Vec<&'s Decl>>,
 }
 
 /// The differences between the declarations and the texts of `files`, which are all files of a program.
@@ -32,14 +32,14 @@ pub(crate) fn differences<'d>(files: &[File], declared: Declared<'d>) -> Vec<Dia
         derived.sort_by_key(|d| (d.span.start, d.span.end));
         derived.iter().for_each(|d| texts.read_derived(d.span, &d.text));
     }
-    let compared = || files.iter().filter(|f| !f.decls.is_empty());
+    let compared = || files.iter().filter_map(|f| Some((f.number, f.decls.as_ref()?)));
     let mut wrong = Vec::new();
-    for f in compared() {
+    for (_, decls) in compared() {
         texts.start();
-        let decls = f.decls.iter().flat_map(|d| d.names()).filter_map(|n| declared(n));
+        let decls = decls.iter().flat_map(|d| d.names()).filter_map(|n| declared(n));
         wrong.extend(decls.filter_map(|d| texts.compare(d, &|n| declared(n)).err()).flatten());
     }
-    wrong.extend(texts.missing_of(declared, |n| compared().any(|f| f.number == n)));
+    wrong.extend(texts.missing_of(declared, |n| compared().any(|(number, _)| number == n)));
     wrong
 }
 
@@ -55,7 +55,7 @@ mod tests {
         let options = ParseOptions { allow_builtin: false, visible: None };
         let (decls, derived) = parse_file_expanding(&mut globals, 0, checked, &options).expect("parses");
         decls.iter().for_each(|d| drop(env.check_decl(d).expect("checks")));
-        let decls = decls.iter().collect();
+        let decls = Some(decls.iter().collect());
         let file = File { number: 0, text: said, library: false, overflow: Overflow::Trap, visible: &[], derived: &derived, decls };
         let place = |d: Diag| (d.code, said[d.span.start as usize..d.span.end as usize].to_string());
         differences(&[file], &|n| env.decl(n)).into_iter().map(place).collect()
@@ -69,5 +69,8 @@ mod tests {
         assert_eq!(between(text, &text.replace("fn first(a: i64, b", "fn first(b: i64, a"))[0].0, "E4109");
         let more = format!("{text}fn third(a: i64) -> i64 {{ a }}\n");
         assert_eq!(between(text, &more).iter().map(|d| d.0).collect::<Vec<_>>(), ["E4110"]);
+        // The only one of its file.
+        let only = "fn lost() -> i64 { 1 }";
+        assert_eq!(between("", only), [("E4110", only.to_string())]);
     }
 }

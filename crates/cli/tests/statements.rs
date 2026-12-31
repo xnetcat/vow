@@ -95,13 +95,14 @@ fn every_body_of_the_repository_is_compared() {
     all.retain(|p| !p.ends_with("site/programs/sum.vow"));
     let results = Results::new();
     let (seen, shards) = (Mutex::new(HashSet::<String>::new()), 4);
+    // The texts of the programs that check, each with whether it was compared there.
+    let checked = Mutex::new(Vec::<(String, bool)>::new());
     let study = |shard: usize| {
         let (mut bodies, mut open, mut bad) = (0, Vec::new(), Vec::new());
         for path in all.iter().skip(shard).step_by(shards) {
             let name = path.to_string_lossy();
             let parsed = parse_loaded(&load(&name, None, FIRST_USER_FILE).expect("loads"));
-            let new: Vec<bool> = parsed.sources.iter().map(|s| seen.lock().expect("no panic").insert(s.text.clone())).collect();
-            if !new[FIRST_USER_FILE as usize..].contains(&true) {
+            if parsed.sources[FIRST_USER_FILE as usize..].iter().all(|s| seen.lock().expect("no panic").contains(&s.text)) {
                 continue;
             }
             let mut checker = results.checker();
@@ -113,6 +114,10 @@ fn every_body_of_the_repository_is_compared() {
                 }
                 continue;
             }
+            // What a program with an error imports is left for the next one.
+            let new: Vec<bool> = parsed.sources.iter().map(|s| seen.lock().expect("no panic").insert(s.text.clone())).collect();
+            let texts = parsed.sources.iter().map(|s| s.text.clone()).zip(new.iter().copied());
+            checked.lock().expect("no panic").extend(texts.skip(FIRST_USER_FILE as usize));
             let env = checker.env();
             let texts = read_all(&parsed);
             for d in
@@ -131,6 +136,10 @@ fn every_body_of_the_repository_is_compared() {
         let threads: Vec<_> = (0..shards).map(|i| s.spawn(move || study(i))).collect();
         threads.into_iter().map(|t| t.join().expect("no panic")).collect()
     });
+    let checked = checked.into_inner().expect("no panic");
+    let compared: HashSet<&str> = checked.iter().filter(|(_, compared)| *compared).map(|(text, _)| text.as_str()).collect();
+    let left = checked.iter().find(|(text, _)| !compared.contains(text.as_str()));
+    assert!(left.is_none(), "a file was not compared: {:.200}", left.map_or("", |(text, _)| text));
     let bodies: usize = found.iter().map(|f| f.0).sum();
     let open: Vec<&str> = found.iter().flat_map(|f| &f.1).map(String::as_str).collect();
     let bad: Vec<&str> = found.iter().flat_map(|f| &f.2).map(String::as_str).collect();

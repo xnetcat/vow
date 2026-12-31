@@ -137,6 +137,22 @@ impl<'p, 's, 'd> Look<'p, 's, 'd>
 where
     's: 'p,
 {
+    /// The type `ty` behind the parameters `before`, if it stands for another one.
+    pub(crate) fn computed_behind(&self, before: &[vow_core::Param], ty: &TermRef) -> Option<TermRef> {
+        if !matches!(head_of(ty), Term::Global { name, .. } if (self.declared)(name).is_some_and(|d| d.fns().any(|f| f.name == *name))) {
+            return None;
+        }
+        let known = &self.all.known;
+        let mut core = known.try_borrow_mut().ok()?;
+        let mut seen = HashSet::new();
+        before.iter().map(|p| &p.ty).chain([ty]).for_each(|ty| learn(&mut core, &mut seen, self.declared, ty));
+        drop(core);
+        let core = known.borrow();
+        let mut ctx = Ctx::default();
+        ctx.e.extend(before.iter().map(|p| Entry { name: "_".into(), ty: p.ty.clone(), mult: Mult::Many, def: None }));
+        Machine::new(&core.globals, FUEL, Span::NONE).whnf(&ctx, ty).ok()
+    }
+
     /// Runs `f` with a machine for the scope as it is, which knows what `t` and `e` mention.
     pub(crate) fn computing<T>(
         &mut self,

@@ -1,9 +1,9 @@
 //! What an `e?` frees when `e` is a failure (docs/LANGUAGE.md 6.9): each owned variable that is alive, the last one first, with the function
 //! of its type that `derive (free)` calls, too (5.8). That each is freed once and none is left is what the ownership checkers verify. Here it is
-//! that the function is the one of the type, which no type says.
+//! that the function is the one of the type, and that fields are freed in their order, which no type says.
 
 use vow_core::builtins::*;
-use vow_core::{Decl, Name, Term, TermRef};
+use vow_core::{Decl, FnKind, Mult, Name, Run, Term, TermRef};
 
 use crate::body::deeper;
 use crate::env::{head_of, spine};
@@ -37,90 +37,187 @@ pub fn functions_of(of: &str) -> [String; 2] {
     functions(of)
 }
 
+/// How deep types may be nested in each other of which `?` takes the values apart.
+const MOST_PARTS: usize = 16;
+
+/// How a value of an owned type is freed, which the type says.
+struct Free {
+    how: How,
+    /// Whether that is or needs a proc.
+    by_proc: bool,
+}
+
+enum How {
+    /// `name(.., x, functions)` with so many arguments of the type before the value, and for each of them that is a type of owned values what frees those.
+    /// `None` is for one whose values may be copied.
+    Call { name: String, given: usize, functions: Vec<Option<Free>> },
+    /// Of each constructor its owned fields, in their order.
+    Fields(Vec<(Name, Vec<Option<Free>>)>),
+}
+
 impl<'p, 's, 'd> Look<'p, 's, 'd>
 where
     's: 'p,
 {
-    /// The level of the variable that `t` frees, if it does nothing else.
+    /// The level of the variable that `t` frees as its type says, if it does nothing else.
     pub(crate) fn frees(&mut self, t: &TermRef) -> Option<usize> {
-        if let Term::Match { scrut, arms, .. } = &**t {
-            // A value that could stand before a `?` itself needs no function: what it holds is freed.
-            let level = self.level_of(scrut)?;
-            let (of, _) = self.owned_type(level)?;
-            let has_function = functions(&of).iter().any(|f| (self.declared)(f).is_some() && self.is_before(f));
-            let Some(Decl::Data(d)) = (self.declared)(&of) else { return None };
-            if has_function || !d.ctors.iter().any(|c| is_success(&c.name)) {
-                return None;
-            }
-            let ty = self.types[level].as_ref().and_then(|ty| deeper(ty, self.depth - level));
-            for a in arms {
-                let types = self.types_of_fields(ty.as_ref(), &a.ctor);
-                (0..a.binders.len()).for_each(|i| self.bind("_", types.get(i).cloned().flatten().as_ref()));
-                let same = self.frees_fields(&a.body);
-                self.unbind(a.binders.len());
-                if !same {
-                    return None;
-                }
-            }
-            return Some(level);
-        }
-        let (head, args) = spine(t);
-        let Term::Global { name, .. } = &*head else { return None };
-        // The arguments of the type, the variable, and a function for each of those arguments that is an owned type.
-        for (i, a) in args.iter().enumerate() {
-            let Some(level) = self.level_of(a) else { continue };
-            let Some((of, _)) = self.owned_type(level).filter(|(_, n)| *n == i) else { continue };
-            let is_it = functions(&of).iter().any(|f| **f == **name);
-            // One of `vec` for elements that may be copied, which its type says.
-            let is_it = is_it || *of == *VEC && **name == *VEC_DROP;
-            return (is_it && args[i + 1..].iter().all(|f| self.is_freeing(f))).then_some(level);
-        }
-        None
+        let level = match &**t {
+            Term::Match { scrut, .. } => self.level_of(scrut)?,
+            // The arguments of the type come before the variable.
+            _ => spine(t).1.iter().enumerate().find_map(|(i, a)| {
+                let level = self.level_of(a)?;
+                let ty = self.type_at(level)?;
+                self.owned(&ty).is_some_and(|(_, given, _)| given.len() == i).then_some(level)
+            })?,
+        };
+        let ty = self.type_at(level)?;
+        let free = self.freed(&ty, 0)??;
+        self.frees_as(&free, level, t).then_some(level)
     }
 
-    /// Whether `t` frees fields and is `Unit.unit`.
-    fn frees_fields(&mut self, t: &TermRef) -> bool {
-        match &**t {
-            Term::Let { val, body, .. } => {
-                self.frees(val).is_some() && {
-                    self.bind("_", None);
-                    let same = self.frees_fields(body);
-                    self.unbind(1);
-                    same
+    /// How a value of the type `ty` is freed. `Some(None)` if it may be copied, so that nothing is to be done, and `None` if nothing frees it.
+    fn freed(&mut self, ty: &TermRef, around: usize) -> Option<Option<Free>> {
+        let Some((of, given, ty)) = self.owned(ty) else { return Some(None) };
+        // One that holds itself needs a function.
+        if around > MOST_PARTS {
+            return None;
+        }
+        if *of == *VEC && self.owned(given.first()?).is_none() {
+            // Elements that may be copied are not visited one by one.
+            return Some(Some(Free {
+                how: How::Call { name: VEC_DROP.into(), given: given.len(), functions: Vec::new() },
+                by_proc: false,
+            }));
+        }
+        let [plain, with] = functions(&of);
+        let (plain_is, with_is) = (self.freeing_function(&plain), self.freeing_function(&with));
+        let (mut name, mut found) = (plain, plain_is);
+        let (mut functions, mut by_proc) = (Vec::new(), false);
+        if found.map_or(with_is.is_some(), |(n, _)| n != given.len() + 1) {
+            for (arg, may_own) in given.iter().zip(self.owned_parameters(&of)) {
+                if may_own {
+                    let f = self.freed(arg, around + 1)?;
+                    by_proc |= f.as_ref().is_some_and(|f| f.by_proc);
+                    functions.push(f);
                 }
             }
-            t => is_global(t, UNIT_UNIT),
+            // A `fn` cannot take a proc.
+            if by_proc && (with_is.is_some() || !found.is_some_and(|(_, is_proc)| is_proc)) {
+                (name, found) = (with, with_is);
+            }
         }
+        if let Some((_, is_proc)) = found {
+            return Some(Some(Free { how: How::Call { name, given: given.len(), functions }, by_proc: is_proc }));
+        }
+        // A value that could stand before a `?` itself needs no function: what it holds is freed.
+        let Some(Decl::Data(d)) = (self.declared)(&of) else { return None };
+        if !is_result(d.ctors.iter().map(|c| &c.name)) {
+            return None;
+        }
+        let (mut ctors, mut by_proc) = (Vec::new(), false);
+        for c in &d.ctors {
+            let types = self.types_of_fields(Some(&ty), &c.name);
+            let mut fields = Vec::new();
+            for (i, f) in c.fields.iter().enumerate() {
+                let ty = types.get(i).cloned().flatten();
+                let free = match &ty {
+                    _ if f.mult == Mult::Ghost => Some(None),
+                    Some(ty) => self.freed(ty, around + 1),
+                    None => None,
+                };
+                self.bind("_", ty.as_ref());
+                fields.push(free);
+            }
+            self.unbind(c.fields.len());
+            let fields: Vec<Option<Free>> = fields.into_iter().collect::<Option<_>>()?;
+            by_proc |= fields.iter().flatten().any(|f| f.by_proc);
+            ctors.push((c.name.clone(), fields));
+        }
+        Some(Some(Free { how: How::Fields(ctors), by_proc }))
     }
 
-    /// Whether `t` is a function that frees what it gets.
-    fn is_freeing(&mut self, t: &TermRef) -> bool {
-        match &**t {
-            Term::Lam { dom, body, .. } => {
-                let level = self.depth;
-                self.bind("_", Some(dom));
-                // For an element that may be copied there is nothing to do.
-                let same = match self.owned_type(level) {
-                    None => is_global(body, UNIT_UNIT),
-                    Some(_) => self.frees(body) == Some(level),
-                };
-                self.unbind(1);
-                same
+    /// Whether `t` frees the variable at `level` as `free` says, and does nothing else.
+    fn frees_as(&mut self, free: &Free, level: usize, t: &TermRef) -> bool {
+        match (&free.how, &**t) {
+            (How::Fields(ctors), Term::Match { scrut, arms, .. }) => {
+                self.level_of(scrut) == Some(level)
+                    && arms.len() == ctors.len()
+                    && arms.iter().all(|a| {
+                        let Some((_, fields)) = ctors.iter().find(|(c, _)| *c == a.ctor) else { return false };
+                        let first = self.depth;
+                        a.binders.iter().for_each(|_| self.bind("_", None));
+                        let same = fields.len() == a.binders.len() && self.frees_fields(fields, first, &a.body);
+                        self.unbind(a.binders.len());
+                        same
+                    })
             }
-            Term::Global { name, .. } => {
-                let params = match (self.declared)(name) {
-                    Some(Decl::Extern(e)) => &e.params,
-                    Some(d) => match d.fns().find(|f| f.name == *name) {
-                        Some(f) => &f.params,
-                        None => return false,
-                    },
-                    None => return false,
-                };
-                let [p] = params.as_slice() else { return false };
-                matches!(head_of(&p.ty), Term::Global { name: of, .. } if functions(of).iter().any(|f| **f == **name))
+            (How::Call { name, given, functions }, _) => {
+                let (head, args) = spine(t);
+                is_global(&head, name)
+                    && args.len() == given + 1 + functions.len()
+                    && self.level_of(&args[*given]) == Some(level)
+                    && functions.iter().zip(&args[given + 1..]).all(|(f, a)| self.is_freeing(f.as_ref(), a))
             }
             _ => false,
         }
+    }
+
+    /// Whether `t` frees the owned ones of the `fields` from the level `first` on, in their order, and is `Unit.unit`.
+    fn frees_fields(&mut self, fields: &[Option<Free>], first: usize, t: &TermRef) -> bool {
+        let (mut t, mut bound, mut same) = (t.clone(), 0, true);
+        for (i, f) in fields.iter().enumerate() {
+            let Some(f) = f else { continue };
+            let Term::Let { val, body, run: Run::Here, .. } = &*t.clone() else {
+                same = false;
+                break;
+            };
+            same = self.frees_as(f, first + i, val);
+            if !same {
+                break;
+            }
+            self.bind("_", None);
+            bound += 1;
+            t = body.clone();
+        }
+        self.unbind(bound);
+        same && is_global(&t, UNIT_UNIT)
+    }
+
+    /// Whether `t` is a function that frees what it gets, or does nothing for what may be copied.
+    fn is_freeing(&mut self, free: Option<&Free>, t: &TermRef) -> bool {
+        match (free, &**t) {
+            (Some(Free { how: How::Call { name, given: 0, functions }, .. }), Term::Global { .. }) => {
+                functions.is_empty() && is_global(t, name)
+            }
+            (_, Term::Lam { dom, body, .. }) => {
+                let level = self.depth;
+                self.bind("_", Some(dom));
+                let same = free.map_or_else(|| is_global(body, UNIT_UNIT), |f| self.frees_as(f, level, body));
+                self.unbind(1);
+                same
+            }
+            _ => false,
+        }
+    }
+
+    /// The number of parameters of the function `name` and whether it is a proc, if it is known here (6.9).
+    fn freeing_function(&self, name: &str) -> Option<(usize, bool)> {
+        let of = match (self.declared)(name) {
+            Some(Decl::Extern(e)) => Some((e.params.len(), e.kind == FnKind::Proc)),
+            Some(d) => d.fns().find(|f| *f.name == *name).map(|f| (f.params.len(), f.kind == FnKind::Proc)),
+            None => None,
+        };
+        of.filter(|_| self.is_before(name))
+    }
+
+    /// Which parameters of the type `of` are types whose values can be owned.
+    fn owned_parameters(&self, of: &str) -> Vec<bool> {
+        let params = match (self.declared)(of) {
+            Some(Decl::Data(d)) => &d.params,
+            Some(Decl::TypeConst(t)) => &t.params,
+            _ => return Vec::new(),
+        };
+        params.iter().map(|p| matches!(&*p.ty, Term::Own { .. })).collect()
     }
 
     fn level_of(&self, t: &Term) -> Option<usize> {
@@ -128,8 +225,13 @@ where
         self.depth.checked_sub(*idx as usize + 1)
     }
 
-    /// The name of the type of the variable at `level`, if its values are owned, and the number of its arguments.
-    pub(crate) fn owned_type(&mut self, level: usize) -> Option<(Name, usize)> {
+    /// The type of the variable at `level`, in the scope as it is.
+    fn type_at(&self, level: usize) -> Option<TermRef> {
+        deeper(self.types.get(level)?.as_ref()?, self.depth - level)
+    }
+
+    /// The name of the type `ty`, if its values are owned, its arguments, and the type itself without another name for it.
+    fn owned(&mut self, ty: &TermRef) -> Option<(Name, Vec<TermRef>, TermRef)> {
         let declared = self.declared;
         let named = |ty: &TermRef| {
             let (head, args) = spine(ty);
@@ -139,15 +241,13 @@ where
                 Decl::TypeConst(t) => t.sort,
                 _ => return None,
             };
-            Some((sort == vow_core::Sort::Own).then(|| (name.clone(), args.len())))
+            Some((sort == vow_core::Sort::Own).then(|| (name.clone(), args, ty.clone())))
         };
-        let ty = self.types.get(level)?.clone()?;
-        match named(&ty) {
+        match named(ty) {
             Some(of) => of,
             // Another name for a type, `fn Row() -> Own { Array(i64, 2) }`.
-            None if matches!(head_of(&ty), Term::Global { .. } | Term::Match { .. }) => {
-                let ty = deeper(&ty, self.depth - level)?;
-                named(&self.computing(&ty, None, |_, m, ctx| m.whnf(ctx, &ty).ok())??)?
+            None if matches!(head_of(ty), Term::Global { .. } | Term::Match { .. }) => {
+                named(&self.computing(ty, None, |_, m, ctx| m.whnf(ctx, ty).ok())??)?
             }
             None => None,
         }

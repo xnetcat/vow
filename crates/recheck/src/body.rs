@@ -162,6 +162,8 @@ pub(crate) struct Inside<'p, 's> {
     pub services: Vec<Given<'p, 's>>,
     /// Whether the order in which something is found is that of the rule and not that of the text ([`Look::in_order`]).
     unordered: bool,
+    /// In a branch of a `par let`: the number of `lets` in front of it, and that of `open`.
+    pub beside: Option<(usize, usize)>,
     pub furthest: Option<Difference>,
     /// Whether there is a `?` in the body.
     tries: bool,
@@ -314,24 +316,49 @@ fn tries(e: &Expr) -> usize {
 
 /// Whether a `?` is anywhere in `e`.
 fn has_try(e: &Expr) -> bool {
-    let mut found = false;
+    finds(e, &|e| matches!(e, Expr::Runs(r) if matches!(**r, Runs::Try(_))).then_some(true))
+}
+
+/// Whether an `e?` in `e` leaves the function around `e`.
+pub(crate) fn tries_out(e: &Expr) -> bool {
+    finds(e, &|e| match e {
+        Expr::Lambda(..) => Some(false),
+        Expr::Runs(r) => match &**r {
+            Runs::Try(_) => Some(true),
+            // An operation that is written out is the body of a function, too.
+            Runs::Provide(all, body) => {
+                Some(tries_out(body) || all.iter().any(|p| matches!(p, Provided::With { args, .. } if args.iter().any(tries_out))))
+            }
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
+/// Whether `f` says yes for `e` or for a part of it. It answers for a whole part, or not at all.
+fn finds(e: &Expr, f: &dyn Fn(&Expr) -> Option<bool>) -> bool {
+    if let Some(answer) = f(e) {
+        return answer;
+    }
+    let any = |all: &[&Expr]| all.iter().any(|e| finds(e, f));
     match e {
         Expr::Runs(r) => {
-            found = matches!(**r, Runs::Try(_));
-            r.parts(&mut |e| found = found || has_try(e));
+            let mut found = false;
+            r.parts(&mut |e| found = found || finds(e, f));
+            found
         }
-        Expr::Call(f, args) => found = has_try(f) || args.iter().any(has_try),
-        Expr::Named(_, a) | Expr::Field(a, _) | Expr::Not(a) | Expr::Minus(a) | Expr::Among(a, _) | Expr::Apart(a) => found = has_try(a),
-        Expr::At(a, b) | Expr::Two(_, a, b) => found = has_try(a) || has_try(b),
-        Expr::Within { value, lo, hi, .. } => found = has_try(value) || has_try(lo) || has_try(hi),
-        Expr::With(of, new) => found = has_try(of) || new.iter().any(|(_, e)| has_try(e)),
-        Expr::Lambda(_, body) => found = has_try(body),
-        Expr::Let { val, body, .. } => found = has_try(val) || has_try(body),
-        Expr::If { cond, yes, no, .. } => found = has_try(cond) || has_try(yes) || has_try(no),
-        Expr::Match { on, arms, .. } => found = has_try(on) || arms.iter().any(|a| has_try(&a.body)),
-        _ => {}
+        Expr::Call(g, args) => finds(g, f) || args.iter().any(|a| finds(a, f)),
+        Expr::List(all) => all.iter().any(|a| finds(a, f)),
+        Expr::Named(_, a) | Expr::Field(a, _) | Expr::Not(a) | Expr::Minus(a) | Expr::Among(a, _) | Expr::Apart(a) => finds(a, f),
+        Expr::At(a, b) | Expr::Two(_, a, b) => any(&[a, b]),
+        Expr::Within { value, lo, hi, .. } => any(&[value, lo, hi]),
+        Expr::With(of, new) => finds(of, f) || new.iter().any(|(_, e)| finds(e, f)),
+        Expr::Lambda(_, body) => finds(body, f),
+        Expr::Let { val, body, .. } => any(&[val, body]),
+        Expr::If { cond, yes, no, .. } => any(&[cond, yes, no]),
+        Expr::Match { on, arms, .. } => finds(on, f) || arms.iter().any(|a| finds(&a.body, f)),
+        _ => false,
     }
-    found
 }
 
 /// `t` where `n` variables more are around it.
@@ -340,13 +367,6 @@ pub(crate) fn deeper(t: &TermRef, n: usize) -> Option<TermRef> {
         return Some(t.clone());
     }
     Machine::new(&crate::env::Globals::default(), FUEL, Span::NONE).shift(t, u32::try_from(n).ok()?).ok()
-}
-
-/// Whether `t` mentions the variable with the index `idx`.
-fn mentions(t: &TermRef, idx: usize) -> bool {
-    let globals = crate::env::Globals::default();
-    let m = Machine::new(&globals, FUEL, Span::NONE);
-    u32::try_from(idx).is_ok_and(|idx| m.has_free_of(t, idx, 1).unwrap_or(true))
 }
 
 /// `t` without the innermost `n` variables, if it mentions none of them.
@@ -534,8 +554,10 @@ where
                 }
                 match (self.declared)(name) {
                     // A constant is computed by the compiler, and a function without its arguments is only passed on.
-                    Some(d @ (Decl::Fn(_) | Decl::Rec(_))) => d.fns().any(|f| f.name == *name && !f.constant) && !args.is_empty(),
-                    Some(Decl::Extern(_)) => !args.is_empty(),
+                    Some(d @ (Decl::Fn(_) | Decl::Rec(_))) => {
+                        d.fns().any(|f| f.name == *name && !f.constant && (f.params.is_empty() || !args.is_empty()))
+                    }
+                    Some(Decl::Extern(e)) => e.params.is_empty() || !args.is_empty(),
                     Some(Decl::Data(d)) => {
                         let ctor = d.ctors.iter().find(|c| name.strip_prefix(&*d.name).and_then(|n| n.strip_prefix('.')) == Some(&*c.name));
                         ctor.is_some_and(|c| {
@@ -640,7 +662,9 @@ where
         if inside.lets[i].met || !inside.runs {
             return true;
         }
-        inside.lets[i].met = i >= inside.base;
+        // A branch of a `par let` computes itself what calls no proc (7.4), but for what an argument that comes before all of them needs.
+        let is_before = inside.beside.is_some_and(|(lets, open)| i < lets && inside.open.len() == open);
+        inside.lets[i].met = i >= inside.base && !is_before;
         inside.lets[i].met
     }
 
@@ -681,7 +705,8 @@ where
         let Term::Var { idx, .. } = &**proof else { return true };
         let Some(level) = self.depth.checked_sub(*idx as usize + 1) else { return false };
         let Some(i) = self.inside.lets.iter().position(|m| m.level == level && m.does == Does::Tests) else { return true };
-        self.meets_stop(i)
+        // A sum that wraps around has none.
+        self.inside.overflow == Overflow::Trap && self.meets_stop(i)
     }
 
     /// Whether the term `t` may stand for a sum of the text that is computed with `how` of [`Sum`].
@@ -750,7 +775,7 @@ where
         self.link(*first, known)
             && self.under_equation(equation, None, |l| {
                 let value = l.made_up_variable(second).and_then(|level| l.value_of(level));
-                match value.is_some_and(|val| l.uses_owned(&val)) {
+                match value.is_some_and(|val| l.consumes(&val, 0, false) && !l.calls(&val, 0)) {
                     true => l.chain(and, more, second),
                     false => l.branch(|l| l.chain(and, more, second)),
                 }
@@ -898,12 +923,21 @@ where
     /// The variable in front of the statement whose value is that of `e`, the old value of a `with`. It is computed there also if nothing of it
     /// is left. A name needs none.
     pub(crate) fn old_value(&mut self, e: &'p Expr<'s>) -> Option<TermRef> {
-        let levels: Vec<usize> = self.invented.iter().copied().filter(|l| *l < self.depth && self.values[*l].is_some()).collect();
+        let mut levels: Vec<usize> = self.invented.iter().copied().filter(|l| *l < self.depth && self.values[*l].is_some()).collect();
+        // One that was found is that of the same text further left, and one in front of the block around this can be that of a text further right.
+        let from = self.inside.statement.map_or(0, |(_, from)| from).max(self.inside.base);
+        let found = |level: usize| {
+            let at = self.inside.lets.iter().position(|m| m.level == level);
+            at.map(|i| (self.inside.lets[i].met && self.inside.lets[i].does != Does::Nothing, i < from))
+        };
+        levels.sort_by_key(|level| found(*level));
         for level in levels {
             let var = crate::env::var(u32::try_from(self.depth - level - 1).ok()?);
             let (met, furthest, unsure) = (self.met(), self.inside.furthest.take(), self.unsure.len());
+            // It stands in front of a `par let`, too.
+            let beside = self.inside.beside.take();
             let same = self.same(e, &var);
-            self.inside.furthest = furthest;
+            (self.inside.furthest, self.inside.beside) = (furthest, beside);
             if same {
                 return Some(var);
             }
@@ -1003,7 +1037,7 @@ where
                 let Term::Let { mult, ty, val, body, run: Run::Spawn, .. } = &**t else { return false };
                 *mult != Mult::Ghost && self.same(call, val) && self.settled() && self.then("_", ty.as_ref(), val, rest, body, end)
             }
-            Runs::Provide(all, body) => self.provide(all, body, t),
+            Runs::Provide(all, body) => self.provide(all, &[], &mut Vec::new(), body, t),
         }
     }
 
@@ -1041,7 +1075,9 @@ where
                 };
             // No branch sees the ones before it.
             let hidden = self.names.split_off(self.names.len() - bound);
+            let outer = self.inside.beside.replace((self.inside.lets.len(), self.inside.open.len()));
             same = *run == mark && *mult != Mult::Ghost && same_ty && self.same(of, val);
+            self.inside.beside = outer;
             self.names.extend(hidden);
             if !same {
                 break;
@@ -1501,48 +1537,96 @@ where
 
     // ----- services -----------------------------------------------------------------
 
-    /// `provide S { op(x) => e } { body }`: a `let` with a proc for each operation of each service, in the order of the service.
-    fn provide(&mut self, all: &'p [Provided<'s>], body: &'p Expr<'s>, t: &TermRef) -> bool {
-        let mut t = t.clone();
+    /// `provide S { op(x) => e } { body }`: a `let` with a proc for each operation of each service, in the order of the service. In front of those of
+    /// `S = m(a, b)` stands a `let` for each argument that calls something (5.10). `once` are the levels of these for the first arguments of the first of
+    /// `all`, and `given` is what the ones before it give.
+    fn provide(
+        &mut self,
+        all: &'p [Provided<'s>],
+        once: &[Option<usize>],
+        given: &mut Vec<Given<'p, 's>>,
+        body: &'p Expr<'s>,
+        t: &TermRef,
+    ) -> bool {
+        let Some((p, rest)) = all.split_first() else {
+            let around = self.inside.services.len();
+            self.inside.services.append(given);
+            let same = self.branch(|l| l.same(body, t));
+            self.inside.services.truncate(around);
+            return same;
+        };
         let depth = self.depth;
-        let mut given = Vec::new();
-        let mut same = true;
-        for p in all {
-            let (Provided::Each { of, .. } | Provided::With { of, .. }) = p;
-            let everything = self.all;
-            let Some(Says::Service { ops, .. }) = everything.says(of) else {
-                same = false;
-                break;
-            };
-            let mut levels = Vec::new();
-            for op in ops {
-                let Term::Let { mult, ty, val, body: rest, run: Run::Here, .. } = &*t.clone() else {
-                    same = false;
-                    break;
-                };
-                same = *mult != Mult::Ghost && self.operation_given(p, op, val);
-                if !same {
-                    break;
+        if let Provided::With { args, .. } = p {
+            if let Some(e) = args.get(once.len()) {
+                if !self.calls_something(e) {
+                    return self.provide(all, &[once, &[None]].concat(), given, body, t);
                 }
-                levels.push(Some(self.depth));
-                self.bind("_", ty.as_ref());
-                t = rest.clone();
+                return self.statement(e, |l| {
+                    let Term::Let { name, mult, ty, val, body: next, run: Run::Here, .. } = &**t else { return false };
+                    if !name.contains(".argument_") {
+                        return l.under_made_up(t, &mut |l, t| l.provide(all, once, given, body, t));
+                    }
+                    *mult != Mult::Ghost && l.same(e, val) && l.settled() && {
+                        l.bind("_", ty.as_ref());
+                        let same = l.branch(|l| l.provide(all, &[once, &[Some(depth)]].concat(), given, body, next));
+                        l.unbind(1);
+                        same
+                    }
+                });
             }
-            if !same {
-                break;
-            }
-            given.push(Given { name: of.clone(), levels, types: &[] });
         }
-        let around = self.inside.services.len();
-        self.inside.services.extend(given);
-        same = same && self.branch(|l| l.same(body, &t));
-        self.inside.services.truncate(around);
+        let (Provided::Each { of, .. } | Provided::With { of, .. }) = p;
+        let everything = self.all;
+        let Some(Says::Service { ops, .. }) = everything.says(of) else { return false };
+        let mut t = t.clone();
+        let mut levels = Vec::new();
+        for op in ops {
+            let is_given = match &*t.clone() {
+                Term::Let { mult, ty, val, body: next, run: Run::Here, .. } if *mult != Mult::Ghost => {
+                    self.operation_given(p, once, op, val) && {
+                        levels.push(Some(self.depth));
+                        self.bind("_", ty.as_ref());
+                        t = next.clone();
+                        true
+                    }
+                }
+                _ => false,
+            };
+            if !is_given {
+                self.unbind(self.depth - depth);
+                return false;
+            }
+        }
+        given.push(Given { name: of.clone(), levels, types: &[] });
+        let same = self.provide(rest, &[], given, body, &t);
         self.unbind(self.depth - depth);
         same
     }
 
-    /// Whether `t` is the proc that `p` gives for the operation `op`.
-    fn operation_given(&mut self, p: &'p Provided<'s>, op: &'p crate::read::Operation<'s>, t: &TermRef) -> bool {
+    /// Whether `e` calls a function or runs a loop when it is computed.
+    fn calls_something(&self, e: &Expr<'s>) -> bool {
+        let is_function = |path: &[&str]| {
+            let name = path.join(".");
+            self.variable(path[0]).is_some()
+                || match (self.declared)(&name) {
+                    Some(Decl::Data(_) | Decl::TypeConst(_) | Decl::Axiom(_)) => false,
+                    Some(_) => true,
+                    None => {
+                        !BUILTINS.iter().any(|(b, kind)| *b == name && !matches!(kind, GlobalKind::Fn { .. } | GlobalKind::Proc { .. }))
+                    }
+                }
+        };
+        finds(e, &|e| match e {
+            // Its body runs when it is called.
+            Expr::Lambda(..) => Some(false),
+            Expr::Runs(r) if matches!(**r, Runs::Loop { .. } | Runs::For { .. }) => Some(true),
+            Expr::Call(f, _) if !matches!(&**f, Expr::Name(path) if !is_function(path)) => Some(true),
+            _ => None,
+        })
+    }
+
+    /// Whether `t` is the proc that `p` gives for the operation `op`. `once` are the levels of those of its arguments that are computed before.
+    fn operation_given(&mut self, p: &'p Provided<'s>, once: &[Option<usize>], op: &'p crate::read::Operation<'s>, t: &TermRef) -> bool {
         let mut t = t.clone();
         let depth = self.depth;
         let mults: Vec<Mult> = if op.params.is_empty() { vec![Mult::Many] } else { op.params.iter().map(|p| p.mult).collect() };
@@ -1569,25 +1653,37 @@ where
                 Provided::Each { ops, .. } => {
                     let own = op.params.iter().filter(|p| !p.condition).count();
                     let e = ops.iter().find(|(n, ..)| *n == op.name).map(|(.., e)| e);
-                    (names.len() == own || names.len() == op.params.len())
-                        && e.is_some_and(|e| self.branch(|l| l.at_its_end(|l| l.same(e, &t))))
+                    (names.len() == own || names.len() == op.params.len()) && e.is_some_and(|e| self.lambda_body(|l| l.same(e, &t)))
                 }
                 Provided::With { module, args, .. } => {
-                    let (head, core) = spine(&t);
-                    let own = op.params.len();
-                    let place = core.len().checked_sub(own);
-                    is_global(&head, &format!("{module}.{}", op.name))
-                        && place.is_some_and(|place| {
-                            let (first, last) = core.split_at(place);
-                            // First ones that follow from these are left out.
-                            let first = first.len().checked_sub(args.len()).map(|n| &first[n..]);
-                            first.is_some_and(|first| args.iter().zip(first).all(|(e, a)| self.same(e, a)))
-                                && (0..own).all(|i| self.is_level(&last[i], depth + i) || self.proved(&last[i]))
-                        })
+                    let name = format!("{module}.{}", op.name);
+                    self.lambda_body(|l| l.passes_to(&name, (args, once), (op.params.len(), depth), &t))
                 }
             };
         self.unbind(n);
         same
+    }
+
+    /// Whether `t` calls `name` with `args` and then the `own` variables from the level `first` on.
+    fn passes_to(
+        &mut self,
+        name: &str,
+        (args, once): (&'p [Expr<'s>], &[Option<usize>]),
+        (own, first): (usize, usize),
+        t: &TermRef,
+    ) -> bool {
+        if let Term::Let { .. } = &**t {
+            return self.under_made_up(t, &mut |l, t| l.passes_to(name, (args, once), (own, first), t));
+        }
+        let (head, core) = spine(t);
+        let Some(place) = core.len().checked_sub(own).filter(|_| is_global(&head, name)) else { return false };
+        let (before, last) = core.split_at(place);
+        // First ones that follow from these are left out.
+        let Some(left) = before.len().checked_sub(args.len()) else { return false };
+        args.iter().zip(once).zip(&before[left..]).all(|((e, once), a)| match once {
+            Some(level) => self.is_level(a, *level),
+            None => self.same(e, a),
+        }) && (0..own).all(|i| self.is_level(&last[i], first + i) || self.proved(&last[i]))
     }
 
     /// Runs `f` for the body of a function of its own: no loop is around it, and it has its own end.
@@ -1821,34 +1917,85 @@ where
         outside(&body, n)
     }
 
-    /// Whether `t` mentions an owned variable.
-    fn uses_owned(&self, t: &TermRef) -> bool {
-        let is_owned = |level: usize| {
-            let head = self.types.get(level).cloned().flatten().map(|ty| spine(&ty).0);
-            match head.as_deref() {
-                Some(Term::Global { name, .. }) => match (self.declared)(name) {
-                    Some(Decl::Data(d)) => d.sort == vow_core::Sort::Own,
-                    Some(Decl::TypeConst(t)) => t.sort == vow_core::Sort::Own,
-                    _ => false,
-                },
-                // A value of a type parameter can be owned.
-                Some(Term::Var { .. }) => true,
-                _ => false,
+    /// Whether `t`, below `inner` more variables than are in scope, consumes an owned one of these. A `place` is only looked at (7.2).
+    fn consumes(&self, t: &TermRef, inner: usize, place: bool) -> bool {
+        match &**t {
+            Term::Var { idx, .. } => {
+                let level = (*idx as usize).checked_sub(inner).and_then(|i| self.depth.checked_sub(i + 1));
+                !place && level.is_some_and(|level| self.is_owned(level))
             }
-        };
-        (0..self.depth).any(|level| is_owned(level) && mentions(t, self.depth - level - 1))
+            Term::App { .. } => {
+                let (head, args) = spine(t);
+                let mults = self.mults_of(&head, inner);
+                args.iter().enumerate().any(|(i, a)| match mults.get(i) {
+                    Some(Mult::Ghost) => false,
+                    m => self.consumes(a, inner, m == Some(&Mult::Ref)),
+                })
+            }
+            Term::Let { mult, val, body, .. } => {
+                (*mult != Mult::Ghost && self.consumes(val, inner, *mult == Mult::Ref)) || self.consumes(body, inner + 1, place)
+            }
+            Term::Match { scrut, eq_name, arms, borrow, .. } => {
+                let more = usize::from(eq_name.is_some());
+                self.consumes(scrut, inner, *borrow) || arms.iter().any(|a| self.consumes(&a.body, inner + a.binders.len() + more, place))
+            }
+            Term::Lam { body, .. } => self.consumes(body, inner + 1, false),
+            Term::EqElim { base, .. } => self.consumes(base, inner, place),
+            _ => false,
+        }
+    }
+
+    /// Whether the variable at `level` can hold a value that has to be consumed.
+    fn is_owned(&self, level: usize) -> bool {
+        let Some(Some(ty)) = self.types.get(level) else { return false };
+        match &*spine(ty).0 {
+            Term::Global { name, .. } => match (self.declared)(name) {
+                Some(Decl::Data(d)) => d.sort == vow_core::Sort::Own,
+                Some(Decl::TypeConst(t)) => t.sort == vow_core::Sort::Own,
+                // Another name for a type.
+                Some(d) => d.fns().any(|f| f.name == *name && matches!(&*f.ret, Term::Own { .. })),
+                None => false,
+            },
+            // A value of a type parameter `T: Own`.
+            Term::Var { idx, .. } => {
+                let of = level.checked_sub(*idx as usize + 1).and_then(|of| self.types.get(of));
+                matches!(of, Some(Some(ty)) if matches!(&**ty, Term::Own { .. }))
+            }
+            _ => false,
+        }
+    }
+
+    /// How the parameters of `f`, below `inner` more variables, take their arguments.
+    fn mults_of(&self, f: &Term, inner: usize) -> Vec<Mult> {
+        let of = |params: &[vow_core::Param]| params.iter().map(|p| p.mult).collect::<Vec<_>>();
+        match f {
+            Term::Global { name, .. } => match (self.declared)(name) {
+                Some(d @ (Decl::Fn(_) | Decl::Rec(_))) => d.fns().find(|f| f.name == *name).map(|f| of(&f.params)).unwrap_or_default(),
+                Some(Decl::Extern(e)) => of(&e.params),
+                Some(Decl::Data(d)) => {
+                    let ctor = d.ctors.iter().find(|c| name.strip_prefix(&*d.name).and_then(|n| n.strip_prefix('.')) == Some(&*c.name));
+                    vec![Mult::Ghost; d.params.len()].into_iter().chain(ctor.map(|c| of(&c.fields)).unwrap_or_default()).collect()
+                }
+                _ => Vec::new(),
+            },
+            Term::Var { idx, .. } => {
+                let level = (*idx as usize).checked_sub(inner).and_then(|i| self.depth.checked_sub(i + 1));
+                let mut ty = level.and_then(|level| self.types.get(level).cloned().flatten());
+                let mut out = Vec::new();
+                while let Some(Term::Pi { mult, cod, .. }) = ty.as_deref() {
+                    out.push(*mult);
+                    ty = Some(cod.clone());
+                }
+                out
+            }
+            _ => Vec::new(),
+        }
     }
 
     /// Whether each parameter of `f` is ghost, if that is a variable.
     pub(crate) fn ghosts_of_variable(&self, f: &Term) -> Vec<bool> {
-        let mut out = Vec::new();
-        let Term::Var { idx, .. } = f else { return out };
-        let mut ty = self.depth.checked_sub(*idx as usize + 1).and_then(|level| self.types.get(level).cloned().flatten());
-        while let Some(Term::Pi { mult, cod, .. }) = ty.as_deref() {
-            out.push(*mult == Mult::Ghost);
-            ty = Some(cod.clone());
-        }
-        out
+        let Term::Var { .. } = f else { return Vec::new() };
+        self.mults_of(f, 0).into_iter().map(|m| m == Mult::Ghost).collect()
     }
 
     /// The level of the operation `op` of the service `of`, if one is given here: what the nearest `provide` gives, or what the function got.

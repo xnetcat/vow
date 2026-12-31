@@ -11,17 +11,17 @@ use crate::single::SINGLE;
 use crate::statement::{is_global, Look};
 
 /// The function that reads an element, with the number of arguments before the value, and the one that counts the elements, of each type of
-/// the library that has no `D.at`.
-const ELEMENTS: [(&str, usize, &str); 9] = [
-    ("Array.get", 2, "Array.len"),
-    ("vec.at", 1, "vec.len"),
-    ("vec.part_at", 1, "vec.part_len"),
-    ("text.part_at", 0, "text.part_len"),
-    ("Str.byte", 0, "Str.len"),
-    ("Bytes.get", 1, "Bytes.len"),
-    ("I32s.get", 1, "I32s.len"),
-    ("I16s.get", 1, "I16s.len"),
-    ("F32s.get", 1, "F32s.len"),
+/// the library that has no `D.at`. For these types a function of a program with such a name is not meant.
+const ELEMENTS: [(&str, &str, usize, &str); 9] = [
+    ("Array", "Array.get", 2, "Array.len"),
+    ("vec.Vec", "vec.at", 1, "vec.len"),
+    ("vec.Part", "vec.part_at", 1, "vec.part_len"),
+    ("text.Part", "text.part_at", 0, "text.part_len"),
+    ("Str", "Str.byte", 0, "Str.len"),
+    ("Bytes", "Bytes.get", 1, "Bytes.len"),
+    ("I32s", "I32s.get", 1, "I32s.len"),
+    ("I16s", "I16s.get", 1, "I16s.len"),
+    ("F32s", "F32s.get", 1, "F32s.len"),
 ];
 
 /// What a form gives to the function besides the value itself.
@@ -57,7 +57,12 @@ where
         };
         let is_near = f.span.file == file || f.span.file == self.file();
         let ghost = |ps: &[Param]| ps.iter().all(|p| p.mult == Mult::Ghost);
-        let is_value = |p: &Param| p.mult != Mult::Ghost && is_global(head_of(&p.ty), of);
+        // The type of a parameter can be another name for `of`.
+        let is = |i: usize, name: &str| {
+            let ty = &f.params[i].ty;
+            is_global(head_of(ty), name) || self.computed_behind(&f.params[..i], ty).is_some_and(|ty| is_global(head_of(&ty), name))
+        };
+        let is_value = |i: usize| f.params[i].mult != Mult::Ghost && is(i, of);
         // In front of the last ones anything may be ghost. In front of facts stand the parameters of the type.
         let first = match besides {
             Besides::Nothing => f.params.len().checked_sub(1)?,
@@ -66,10 +71,10 @@ where
         };
         let (before, rest) = f.params.split_at_checked(first)?;
         let takes = match (besides, rest) {
-            (Besides::Nothing, [a]) => is_value(a),
-            (Besides::Another, [a, b]) => is_value(a) && is_value(b),
-            (Besides::Facts, [a, facts @ ..]) => is_value(a) && ghost(facts),
-            (Besides::Number, [a, i, facts @ ..]) => is_value(a) && i.mult != Mult::Ghost && is_global(&i.ty, I64) && ghost(facts),
+            (Besides::Nothing, [_]) => is_value(first),
+            (Besides::Another, [_, _]) => is_value(first) && is_value(first + 1),
+            (Besides::Facts, [_, facts @ ..]) => is_value(first) && ghost(facts),
+            (Besides::Number, [_, i, facts @ ..]) => is_value(first) && i.mult != Mult::Ghost && is(first + 1, I64) && ghost(facts),
             _ => false,
         };
         (is_near && ghost(before) && takes).then_some(first)
@@ -77,18 +82,23 @@ where
 
     /// The number of arguments before the value in a call of `name`, if that is the function of `a[i]` for the type of its parameter.
     pub(crate) fn element_of(&self, name: &str) -> Option<usize> {
-        match ELEMENTS.iter().find(|(at, ..)| *at == name) {
-            Some((_, first, _)) => Some(*first),
-            None => self.of_type(name.strip_suffix(".at")?, "at", Besides::Number),
+        match ELEMENTS.iter().find(|(_, at, ..)| *at == name) {
+            Some((_, _, first, _)) => Some(*first),
+            None => self.of_own_type(name.strip_suffix(".at")?, "at", Besides::Number),
         }
     }
 
     /// The same for the number of elements of `a` in `for x in a`.
     pub(crate) fn length_of(&self, name: &str) -> Option<usize> {
         match ELEMENTS.iter().find(|(.., len)| *len == name) {
-            Some((_, first, _)) => Some(*first),
-            None => self.of_type(name.strip_suffix(".len")?, "len", Besides::Facts),
+            Some((_, _, first, _)) => Some(*first),
+            None => self.of_own_type(name.strip_suffix(".len")?, "len", Besides::Facts),
         }
+    }
+
+    /// [`Self::of_type`] for a type that is none of [`ELEMENTS`].
+    fn of_own_type(&self, of: &str, what: &str, besides: Besides) -> Option<usize> {
+        self.of_type(of, what, besides).filter(|_| ELEMENTS.iter().all(|(t, ..)| *t != of))
     }
 
     /// Whether `name`, with `n` parameters, is the function `D.eq` that `a == b` is for two values of `D`.

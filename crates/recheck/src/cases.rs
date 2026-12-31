@@ -8,7 +8,7 @@
 use std::rc::Rc;
 
 use vow_core::builtins::{I64_EQ, STR_EQ};
-use vow_core::{Name, Run, Term, TermRef};
+use vow_core::{Mult, Name, Run, Term, TermRef};
 
 use crate::body::Whole;
 use crate::env::{head_of, spine};
@@ -67,6 +67,10 @@ struct Tree<'p, 's> {
     named: bool,
     used: Vec<bool>,
     places: Vec<Place>,
+    /// Whether only the arms are looked at and no body.
+    looks: bool,
+    /// Whether a value was found that no arm matches.
+    open: bool,
 }
 
 impl Tree<'_, '_> {
@@ -150,13 +154,13 @@ where
             t = body;
         }
         match &**t {
-            // Beside a nested pattern a new name is one for the value, also if a constructor has it, and so is any name behind a pattern
-            // that takes this constructor apart (3.4).
-            Term::Match { scrut_ty: Some(ty), .. } => {
-                self.fields_of(ty, name).is_none()
-                    || (arms.iter().any(|a| a.pattern.is_some()) && self.is_new(name))
-                    || arms.iter().any(|a| matches!(&a.pattern, Some(Pattern::Ctor(c, of)) if c == name && !of.is_empty()))
-            }
+            // Beside a nested pattern a new name is one for the value, also if a constructor has it, and so is that of a constructor with fields (3.4).
+            Term::Match { scrut_ty: Some(ty), .. } => match self.ctor_of(ty, name) {
+                None => true,
+                Some(c) => {
+                    arms.iter().any(|a| a.pattern.is_some()) && (self.is_new(name) || c.fields.iter().any(|f| f.mult != Mult::Ghost))
+                }
+            },
             _ => false,
         }
     }
@@ -177,16 +181,35 @@ where
             named: self.names_value(arms, t),
             used: vec![false; arms.len()],
             places: vec![Place::default()],
+            looks: false,
+            open: false,
         };
+        // A name alone that is no new one is a constructor, if each value then has an arm and each arm a value.
+        if !tree.named && matches!(arms.last(), Some(Arm { ctor: Some(_), fields, .. }) if fields.is_empty()) {
+            let (met, unsure) = (self.met(), self.unsure.len());
+            tree.looks = true;
+            self.branches(&mut tree, t, &mut |_, _, _| true);
+            self.forget(&met);
+            self.unsure.truncate(unsure);
+            tree.named = tree.open || tree.used.last() == Some(&false);
+            // The variable that has the value was not met.
+            (tree.looks, tree.used, tree.places) = (false, vec![false; arms.len()], vec![Place::default()]);
+        }
         self.branches(&mut tree, t, of) && tree.used.into_iter().all(|u| u)
     }
 
     fn branches(&mut self, tree: &mut Tree<'p, 's>, t: &TermRef, of: Ends<'_, 'p, 's, 'd>) -> bool {
         let first = (0..tree.arms.len()).map(|i| (i, tree.arm(i))).find(|(_, fits)| *fits != Fits::No);
         match first {
-            None => return false,
+            None => {
+                tree.open = true;
+                return tree.looks;
+            }
             Some((i, Fits::Yes)) => {
                 tree.used[i] = true;
+                if tree.looks {
+                    return true;
+                }
                 return self.taken(tree, i, t, of);
             }
             _ => {}

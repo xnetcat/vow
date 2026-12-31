@@ -1201,7 +1201,7 @@ impl Engine {
             overflow: self.host.prelude_overflow(path),
             visible: &[],
             derived: &[],
-            decls: Vec::new(),
+            decls: None,
         });
         let own = loaded.order().zip(stages).map(|(f, stage)| {
             let is_new = !f.library && !self.agreed.contains(&stage.key);
@@ -1212,14 +1212,14 @@ impl Engine {
                 overflow: f.overflow,
                 visible: &f.visible,
                 derived: &stage.report.derived,
-                decls: if is_new { stage.report.decls.iter().map(|c| &*c.decl).collect() } else { Vec::new() },
+                decls: is_new.then(|| stage.report.decls.iter().map(|c| &*c.decl).collect()),
             }
         });
         let files: Vec<said::File> = prelude.chain(own).collect();
-        if files.iter().all(|f| f.decls.is_empty()) {
+        if files.iter().all(|f| f.decls.is_none()) {
             return Vec::new();
         }
-        self.compared += files.iter().filter(|f| !f.decls.is_empty()).count();
+        self.compared += files.iter().filter(|f| f.decls.is_some()).count();
         let wrong = said::differences(&files, &|n| env.decl(n));
         if wrong.is_empty() {
             let known = &self.stages;

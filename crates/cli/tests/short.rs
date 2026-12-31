@@ -133,6 +133,29 @@ proc main() {
     );
 }
 
+/// A `?` in an operation that a new value gives leaves the operation and not the function around the `with`, so the new value may still take what is
+/// owned out of the old one.
+#[test]
+fn a_new_value_with_a_question_mark_of_its_own() {
+    prints(
+        "import \"std/vec.vow\";
+type E { ok(n: i64), bad(w: i64) }
+service O { go(n: i64) -> E }
+type L : Own { l(items: vec.Vec(i64), n: i64) }
+proc small(n: i64) -> E { if n < 9 { E.ok(n) } else { E.bad(n) } }
+proc ask(n: i64) -> i64 needs O { match O.go(n) { ok(x) => x, bad(y) => 0 -% y } }
+proc add(v: L, n: i64) -> L { v with { items = vec.push(v.items, provide O { go(x) => { let y = small(x)?; E.ok(y + 1) } } { ask(n) }) } }
+proc main() {
+  let l(items, n) = add(add(L.l(vec.new(i64), 2), 4), 10);
+  for x in items { print_line(x); }
+  print_line(n);
+  vec.drop(items);
+}
+",
+        "5\n-10\n2\n",
+    );
+}
+
 /// `x with { .. }` for values that may be copied, that are owned, and that carry a proof.
 #[test]
 fn with_new_fields() {
