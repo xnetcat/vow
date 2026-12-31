@@ -3623,7 +3623,7 @@ code is missing here):
 | `E4106` | Second ownership checker: a loop consumes a variable from outside of it |
 | `E4107` | Second ownership checker: a function consumes what is outside of it, or it borrows something or holds an argument where it might be kept |
 | `E4108` | Second ownership checker: a thread is given a borrow |
-| `E4109` | The statement of a declaration that was checked is not the one in the file |
+| `E4109` | The statement or the body of a declaration that was checked is not the one in the file |
 | `E4110` | A declaration that was checked is not in the file, or one in the file was not checked |
 | `E4120` | A mistake of the compiler: the machine code it made is not that of the program. Nothing is written |
 | `E5050` | A package reaches a part of the system that a `vow.pkg` does not allow (4.4) |
