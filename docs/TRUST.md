@@ -66,7 +66,7 @@ Also trusted:
   the types, and the lowering reads the two names from the statement that they checked. For a proof a sum that ends the program is the one that wraps around, so
   no checker says whether `g` can end a program where `f` does not. The lowering does (`E3072`), and it lets nobody replace a function of another package (`E3071`).
 - In a program for Windows, `system.rt` in `crates/backend/src/x86win`: 4,611 lines that do there what the kernel does on Linux.
-- In a program for FreeBSD, `system.rt` in `crates/backend/src/x86bsd`: 2,016 lines that turn the calls, structs, flags, signals and errors of Linux into those of FreeBSD, and
+- In a program for FreeBSD, `system.rt` in `crates/backend/src/x86bsd`: 2,022 lines that turn the calls, structs, flags, signals and errors of Linux into those of FreeBSD, and
   `x86bsd.rs`, which starts the program and its threads. A C compiler has compared their numbers with the headers of FreeBSD 14.5 and 15.2 (`ci/freebsd_constants.py`).
 - In a program that calls C ([FFI](FFI.md)): each `extern "C"` declaration, which `vow check` lists, and the C library itself. A program with `--window` calls C, too: the declarations are those of
   the library, and `vow check --window` lists them. (That the program calls C as the

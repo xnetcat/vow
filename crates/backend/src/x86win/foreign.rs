@@ -103,7 +103,7 @@ pub(crate) fn functions_of_c(asm: &mut Asm, start: Label, calls: bool) {
     if !x86c::is_library(asm) {
         asm.address(RCX, list);
         data(asm, &[0x48, LEA], RDX, TABLE);
-        let bind = routine(asm, "bind");
+        let bind = routine(asm, "bind_libraries");
         asm.call(bind);
     }
     // The start of a library may have changed it.

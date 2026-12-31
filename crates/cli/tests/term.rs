@@ -185,6 +185,20 @@ fn a_terminal_is_held_by_threads_and_without_a_reader() {
     terminal_with("hold", "holds", "race true\nfull true\nbroken true\nexited(0)\n");
 }
 
+/// A signal for a program that is just being started does not take the terminal of the one that starts it.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[test]
+fn a_terminal_is_held_while_programs_begin() {
+    terminal_with("hold", "signals", "signals true\nexited(0)\n");
+}
+
+/// Linux has two signals that the others have not. They are an error there, and no other signal.
+#[cfg(any(target_os = "macos", target_os = "freebsd"))]
+#[test]
+fn signals_that_are_not_there() {
+    processes("strangers", "22\n22\nstill here\n", 0);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_terminal_of_one_cell_and_bytes_that_are_nothing() {

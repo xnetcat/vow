@@ -125,6 +125,8 @@ def build():
         listed = list(pool.map(example, programs()))
     with open(os.path.join(out, "list"), "w", encoding="utf-8") as f:
         f.writelines(listed)
+    with open(os.path.join(out, "count"), "w", encoding="utf-8") as f:
+        f.write(str(len(listed)))
     with open(os.path.join(out, "tests"), "w", encoding="utf-8") as f:
         f.writelines(" ".join(t) + "\n" for t in sorted(found))
     with open(os.path.join(out, "vow-path"), "w", encoding="utf-8") as f:
@@ -168,12 +170,12 @@ vow=@VOW@
 export VOW_CACHE_DIR=/tmp/vow-cache
 "$vow" --version > /results/version 2>&1 || echo "vow: FAILED vow --version"
 while read name source; do
-  { timeout 300 ./$name.freebsd-x86_64; echo "status $?"; } > /results/$name.out 2> /results/$name.err
+  { timeout 300 ./$name.freebsd-x86_64; echo "status $?"; } < /dev/null > /results/$name.out 2> /results/$name.err
   if cmp -s $name.want /results/$name.out; then echo "ok program $name"; else echo "FAILED program $name"; fi
-  timeout 600 "$vow" build $source -o /tmp/again > /results/$name.build 2>&1
+  timeout 600 "$vow" build $source -o /tmp/again < /dev/null > /results/$name.build 2>&1
   cmp $name.freebsd-x86_64 /tmp/again || echo "FAILED program $name is another when it is built here"
 done < list > /results/programs
-echo "vow: programs: $(grep -c ^ok /results/programs) right, $(grep -c ^FAILED /results/programs) wrong"
+echo "vow: programs: $(grep -c ^ok /results/programs) of $(wc -l < list | tr -d ' ') right"
 grep ^FAILED /results/programs | sed 's/^/vow: /'
 END
 cat > /tmp/tests.sh <<'END'
@@ -181,7 +183,7 @@ cd @ROOT@/target/freebsd/programs
 run_test() {
   cd "$2"
   began=$(date +%s)
-  if CARGO_MANIFEST_DIR="$2" timeout -k 10 @LIMIT@ "$3" > "/results/test-$1" 2>&1; then
+  if CARGO_MANIFEST_DIR="$2" timeout -k 10 @LIMIT@ "$3" < /dev/null > "/results/test-$1" 2>&1; then
     echo "vow: ok $1 ($(($(date +%s) - began)) s)"
   else
     echo "vow: FAILED $1, status $? ($(($(date +%s) - began)) s): $(grep '^test .* FAILED' /results/test-$1 | cut -d' ' -f2 | tr '\n' ' ')"
@@ -247,7 +249,7 @@ def machine(release):
                "-serial", "stdio", "-monitor", "none", "-no-reboot",
                *drive(disk, "qcow2"), *drive(os.path.join(WORK, "work.tar") + ",readonly=on", "raw"), *drive(results, "raw"),
                "-cdrom", seed, "-nic", "user,model=virtio-net-pci"]
-    wrong, finished, began = [], False, time.monotonic()
+    wrong, finished, programs, began = [], False, None, time.monotonic()
     with open(os.path.join(here, "console"), "w", encoding="utf-8") as log:
         child = subprocess.Popen(["timeout", str(60 * MINUTES), *command], stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True, errors="replace")
         for line in child.stdout:
@@ -258,9 +260,15 @@ def machine(release):
                 text = found[1].rstrip()
                 print(f"{release} {time.monotonic() - began:5.0f} s: {text}", flush=True)
                 finished = finished or text == "finished"
+                programs = programs or re.fullmatch(r"programs: (\d+) of (\d+) right", text)
                 if text.startswith("FAILED"):
                     wrong.append(text)
         child.wait()
+    # What did not run says nothing. The number of programs is that of the machine that made them.
+    with open(os.path.join(WORK, "programs", "count"), encoding="utf-8") as f:
+        count = f.read()
+    if not programs or not programs[1] == programs[2] == count:
+        wrong.append(f"{programs[0] if programs else 'no word of the programs'}, and there are {count}")
     if finished:
         run("tar", "xf", results, "-C", here)
     else:

@@ -254,6 +254,7 @@ jobs:
           path: |
             target/freebsd/work.tar
             target/freebsd/programs/vow-path
+            target/freebsd/programs/count
 
   freebsd:
     name: FreeBSD ${{ matrix.release }}

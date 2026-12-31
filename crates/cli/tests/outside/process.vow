@@ -195,6 +195,13 @@ proc numbers() {
   print_line(code(process.send(0, 0)));
 }
 
+// `SIGSTKFLT` and `SIGPWR`, which only Linux has. Another signal in their place would end this program.
+proc strangers() {
+  print_line(code(process.send(process.id(), 16)));
+  print_line(code(process.send(process.id(), 30)));
+  print_line("still here");
+}
+
 // What other programs still write does not keep this one waiting.
 proc waits() {
   let begin = time.monotonic();
@@ -300,6 +307,7 @@ proc main() -> i64 {
     "much" => much(),
     "stops" => stops(),
     "numbers" => numbers(),
+    "strangers" => strangers(),
     "waits" => waits(),
     "throws" => throws(),
     "files" => files(),

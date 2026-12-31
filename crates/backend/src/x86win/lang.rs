@@ -307,6 +307,19 @@ impl Parser {
         names
     }
 
+    /// The name of something new. A second one would take the place of the first from there on, and what is above keeps the first.
+    fn new_name(&mut self) -> String {
+        let line = self.line();
+        let name = self.name();
+        let m = &self.module;
+        let known = m.constants.contains_key(&name)
+            || m.state.contains_key(&name)
+            || m.functions.contains_key(&name)
+            || m.foreign.contains_key(&name);
+        assert!(!known, "system.rt:{line}: {name} is there twice");
+        name
+    }
+
     fn items(&mut self) {
         while self.at < self.tokens.len() {
             let line = self.line();
@@ -315,7 +328,7 @@ impl Parser {
                 self.want("{");
                 while !self.is("}") {
                     let result = self.width().unwrap_or_else(|| self.fail("what counts of the result"));
-                    let name = self.name();
+                    let name = self.new_name();
                     let params = self.list().len();
                     self.want(";");
                     self.module.foreign.insert(name, Foreign { library: format!("{library}.dll"), number: None, result, params });
@@ -324,20 +337,19 @@ impl Parser {
                 self.want("{");
                 while !self.is("}") {
                     let number = Some(self.constant());
-                    let name = self.name();
+                    let name = self.new_name();
                     let params = self.list().len();
                     self.want(";");
-                    let old = self.module.foreign.insert(name, Foreign { library: String::new(), number, result: Width::U64, params });
-                    assert!(old.is_none(), "system.rt:{line}: a system call twice");
+                    self.module.foreign.insert(name, Foreign { library: String::new(), number, result: Width::U64, params });
                 }
             } else if self.word("const") {
-                let name = self.name();
+                let name = self.new_name();
                 self.want("=");
                 let value = self.constant();
                 self.want(";");
                 self.module.constants.insert(name, value);
             } else if self.word("state") {
-                let name = self.name();
+                let name = self.new_name();
                 self.want("[");
                 let size = self.constant();
                 self.want("]");
@@ -346,11 +358,10 @@ impl Parser {
                 self.module.state.insert(name, at);
                 self.module.state_size = (at + size as u64).next_multiple_of(16);
             } else if self.word("fn") {
-                let name = self.name();
+                let name = self.new_name();
                 let params = self.list();
                 let body = self.block();
-                let old = self.module.functions.insert(name.clone(), Function { params, body, line });
-                assert!(old.is_none(), "system.rt:{line}: {name} twice");
+                self.module.functions.insert(name, Function { params, body, line });
             } else {
                 self.fail("`dll`, `kernel`, `const`, `state` or `fn`");
             }

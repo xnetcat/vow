@@ -102,3 +102,21 @@ fn the_file_is_one_for_freebsd() {
     let at = long(note + 8) as usize;
     assert_eq!((word(at), word(at + 4), word(at + 8), &file[at + 12..at + 20], word(at + 20)), (8, 4, 1, &b"FreeBSD\0"[..], 1_404_000));
 }
+
+/// The constants are put in while the text is read, so a second one of the same name would count from there on only, and nobody would see it.
+#[test]
+fn a_name_that_is_there_twice_is_refused() {
+    let first = "kernel { 3 read(file); }\nconst ONE = 1;\nstate two[8];\nfn three() {\n}\n";
+    let read = |more: &str| {
+        let text = format!("{first}{more}\n");
+        std::panic::catch_unwind(|| Module::read(&text, lang::Has::NOTHING)).err().map(|e| *e.downcast::<String>().expect("a text"))
+    };
+    assert_eq!(read("const FOUR = ONE;"), None);
+    for name in ["read", "ONE", "two", "three", "SOCKETS"] {
+        for item in
+            [format!("const {name} = 1;"), format!("state {name}[8];"), format!("fn {name}() {{ }}"), format!("kernel {{ 4 {name}(); }}")]
+        {
+            assert_eq!(read(&item), Some(format!("system.rt:6: {name} is there twice")), "{item}");
+        }
+    }
+}

@@ -353,8 +353,9 @@ fn linux_signal(n) {
   return n;
 }
 
-// 0 for a number of Linux that is nothing here.
+// 0 for a number of Linux that is nothing here, as those of `SIGSTKFLT` and `SIGPWR`.
 fn own_signal(n) {
+  if n == 16 || n == 30 { return 0; }
   if below(n, 32) { return u8[&own_signals + n]; }
   return 0;
 }
@@ -400,8 +401,7 @@ fn own_set(set, to) {
   let bits = 0;
   let n = 1;
   while n < 32 {
-    // `SIGSTKFLT` and `SIGPWR` are nothing here: others stand for them, which nobody named.
-    if (set >> (n - 1)) & 1 && n != 16 && n != 30 { bits = bits | (1 << (own_signal(n) - 1)); }
+    if (set >> (n - 1)) & 1 && own_signal(n) { bits = bits | (1 << (own_signal(n) - 1)); }
     n = n + 1;
   }
   u64[to] = bits;
@@ -716,7 +716,7 @@ const OUR_ROOT = 0;
 const OUR_DOT = 1;
 const OUR_DOT_DOT = 2;
 const OUR_NAME = 3;
-const OUR_LONG = 4;
+const OUR_TOO_LONG = 4;
 // More than those: slashes behind it.
 const OUR_SLASH = 8;
 
@@ -750,7 +750,7 @@ fn place(directory, path) {
     while u8[own + at] && u8[own + at] != '/' { at = at + 1; }
     let size = at - from;
     last = OUR_NAME;
-    if size > OUR_NAME_MOST { last = OUR_LONG; }
+    if size > OUR_NAME_MOST { last = OUR_TOO_LONG; }
     if u8[own + from] == '.' {
       if size == 1 { last = OUR_DOT; }
       if size == 2 && u8[own + from + 1] == '.' { last = OUR_DOT_DOT; }
@@ -763,7 +763,7 @@ fn looked(directory, path, r) {
   if r != -L_ENAMETOOLONG && r != -L_EINVAL { return r; }
   let last = place(directory, path);
   if last < 0 { return last; }
-  if (last & 7) == OUR_LONG { return -L_ENAMETOOLONG; }
+  if (last & 7) == OUR_TOO_LONG { return -L_ENAMETOOLONG; }
   return r;
 }
 
@@ -772,7 +772,7 @@ fn open_error(directory, path, flags, r) {
   let last = place(directory, path);
   if last < 0 { return last; }
   if (last & 7) >= OUR_NAME && last & OUR_SLASH { return -L_EISDIR; }
-  if last == OUR_LONG { return -L_ENAMETOOLONG; }
+  if last == OUR_TOO_LONG { return -L_ENAMETOOLONG; }
   if last != OUR_NAME {
     if flags & L_O_EXCL { return -L_EEXIST; }
     return -L_EISDIR;
@@ -785,7 +785,7 @@ fn mkdir_error(directory, path, r) {
   let last = place(directory, path);
   if last < 0 { return last; }
   last = last & 7;
-  if last == OUR_LONG { return -L_ENAMETOOLONG; }
+  if last == OUR_TOO_LONG { return -L_ENAMETOOLONG; }
   if last != OUR_NAME || r == -L_ENOTDIR || r == -L_EISDIR { return -L_EEXIST; }
   return r;
 }
@@ -795,7 +795,7 @@ fn rmdir_error(directory, path, r) {
   let last = place(directory, path);
   if last < 0 { return last; }
   last = last & 7;
-  if last == OUR_LONG { return -L_ENAMETOOLONG; }
+  if last == OUR_TOO_LONG { return -L_ENAMETOOLONG; }
   if last == OUR_DOT { return -L_EINVAL; }
   if last == OUR_DOT_DOT { return -L_ENOTEMPTY; }
   if last == OUR_ROOT { return -L_EBUSY; }
@@ -807,7 +807,7 @@ fn unlink_error(directory, path, r) {
   let last = place(directory, path);
   if last < 0 { return last; }
   last = last & 7;
-  if last == OUR_LONG { return -L_ENAMETOOLONG; }
+  if last == OUR_TOO_LONG { return -L_ENAMETOOLONG; }
   if last != OUR_NAME { return -L_EISDIR; }
   if r == -L_EPERM && kind_at(directory, path, AT_SYMLINK_NOFOLLOW) == S_IFDIR { return -L_EISDIR; }
   return r;
@@ -824,13 +824,13 @@ fn rename_error(from, name, to, other, new, r) {
     if new { return -L_EEXIST; }
     return -L_EBUSY;
   }
-  if (a & 7) == OUR_LONG { return -L_ENAMETOOLONG; }
+  if (a & 7) == OUR_TOO_LONG { return -L_ENAMETOOLONG; }
   let what[sizeof__stat];
   let there[sizeof__stat];
   // Slashes behind a file say here that it is none; the check of them comes later.
   let missing = plain_stat(from, name, what);
   if missing { return missing; }
-  if (b & 7) == OUR_LONG { return -L_ENAMETOOLONG; }
+  if (b & 7) == OUR_TOO_LONG { return -L_ENAMETOOLONG; }
   let is_there = plain_stat(to, other, there) == 0;
   if is_there && new { return -L_EEXIST; }
   let is_directory = (u16[what + stat__st_mode] & S_IFMT) == S_IFDIR;
@@ -2151,9 +2151,16 @@ fn become(d, input, output, errors_to, how, old) {
   if how & OUR_GROUP { r = setpgid(0, 0); if r < 0 { return r; } }
   // What this program ignores, the other one is not to. But what was ignored when this one started stays so.
   on_signal(SIGPIPE, SIG_DFL, 0);
+  // A signal that came meanwhile is heard before the other program is there, and a handler of this one would work on the memory of the parent: `on_end` would
+  // give back its terminal.
   let n = 1;
   while n < 32 {
-    if u32[ignored] & (1 << (n - 1)) { on_signal(n, SIG_IGN, 0); }
+    let now[sizeof__sigaction];
+    if u32[ignored] & (1 << (n - 1)) {
+      on_signal(n, SIG_IGN, 0);
+    } else if sigaction(n, 0, now) == 0 && u64[now] != SIG_DFL && u64[now] != SIG_IGN {
+      on_signal(n, SIG_DFL, 0);
+    }
     n = n + 1;
   }
   if input != 0 { r = dup2(input, 0); if r < 0 { return r; } }

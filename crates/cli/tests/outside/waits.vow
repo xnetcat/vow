@@ -1,5 +1,6 @@
 // Waits, while somebody stops this program and lets it go on all the time (`freebsd.rs`). No wait ends too early or with an error.
 
+import "std/env.vow";
 import "std/net.vow";
 import "std/time.vow";
 import "std/chan.vow";
@@ -51,7 +52,41 @@ proc nobody() {
   }
 }
 
-proc main() -> i64 {
+proc late(port: i64) {
+  time.sleep(4300000000);
+  match net.connect(net.local(port), 0) {
+    ok(h) => {
+      io.close(h);
+    },
+    error(code) => print_line(code),
+  }
+}
+
+// A limit of a minute is one of a minute: somebody comes after more than four seconds.
+proc long() {
+  match net.listen(net.local(0)) {
+    error(code) => print_line(code),
+    ok(l) => {
+      net.set_accept_timeout(l, 60000000000);
+      match net.listener_address(l) {
+        error(code) => print_line(code),
+        ok(a) => {
+          spawn late(net.port(a));
+          match net.accept(l) {
+            ok(h) => {
+              io.close(h);
+              print_line("a late connection")
+            },
+            error(code) => print_line(code),
+          }
+        },
+      }
+      net.close_listener(l);
+    },
+  }
+}
+
+proc all() {
   print_line("begins");
   let from = time.monotonic();
   let good = match time.sleep(PART) {
@@ -69,5 +104,19 @@ proc main() -> i64 {
     },
     error(code) => print_line(code),
   }
+}
+
+proc main() -> i64 {
+  let far = match env.args() {
+    error(code) => false,
+    ok(l) => {
+      let what = text.join(l, " ");
+      text.drop_list(l);
+      let far = Str.eq(what, "long");
+      Str.drop(what);
+      far
+    },
+  };
+  if far { long() } else { all() }
   0
 }

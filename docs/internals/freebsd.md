@@ -62,7 +62,7 @@ and `rax` has the number of the error then. It may change `rcx`, `rdx`, and `r8`
 ends with status 126.
 
 **Memory.** It is at 0x20000000, reserved with `MAP_FIXED | MAP_EXCL`, which takes no address that is in use. The reservation is 1 TiB, or the largest half of it that the limits allow. If
-nothing can be reserved there, the program says so and ends. The file is not position-independent, so address space layout randomisation (`kern.elf64.aslr.enable`) moves the stack
+nothing can be reserved there, the program says `out of memory` and ends with status 134. The file is not position-independent, so address space layout randomisation (`kern.elf64.aslr.enable`) moves the stack
 and later mappings only. The memory can never become executable (`PROT_MAX`).
 
 **Threads.** `thr_new` starts them, with the block of the thread in `fs`. The kernel writes the number of the thread into its block, and at its end, when nothing uses the stack any more, a 1;
@@ -78,7 +78,8 @@ gives the error that comes first there (`place` in `system.rt`). A call that wor
 **Sockets.** An address begins with a byte for its length, and `AF_INET6` and all options have other numbers. `accept` and `connect` know no time limits there, so the runtime waits with `poll` first.
 Sockets for version 6 also take version 4, as on Linux, and who connects to 0.0.0.0 or `::` gets this machine, which FreeBSD refuses since 15.0. What `epoll` does on Linux is `poll` in std on every system.
 
-**Processes.** `vfork` and `execve`, with the errors of the start given back through the memory that both share. Standard files are `dup2`, and `close_range` closes the rest at the `execve`.
+**Processes.** `vfork` and `execve`, with the errors of the start given back through the memory that both share. Standard files are `dup2`, and `close_range` closes the rest at the `execve`. The child has the memory of its parent until
+then, so it puts every signal that has a handler back to what the system does before it lets signals through.
 
 ## Safety
 

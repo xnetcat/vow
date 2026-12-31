@@ -91,6 +91,8 @@ def claims():
         yield f"SYS_{name}", int(number)
     known = {}
     for name, value in re.findall(r"^const (\w+) = ([^;]+);", source, re.M):
+        if name in known:
+            sys.exit(f"{name} is there twice")
         known[name] = eval(value, {"__builtins__": {}}, known)  # numbers, names of others and operators
         if not name.startswith(("L_", "OUR_")):
             yield c_name(name), known[name]

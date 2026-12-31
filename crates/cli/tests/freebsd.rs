@@ -133,3 +133,37 @@ fn a_wait_that_is_disturbed() {
         assert_eq!(lines, ["begins", "a sleep: true", "a thread: true", "a connection: true", "the input"], "{options:?}");
     }
 }
+
+/// A time limit is what the program says. It once was four seconds at most on FreeBSD.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[test]
+fn a_long_limit_is_a_long_one() {
+    let dir = TempDir::new("long");
+    let (main, program) = (root().join("crates/cli/tests/outside/waits.vow"), dir.path("program"));
+    let out = vow(&["build", s(&main), "-o", s(&program)]);
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
+    let out = common::run_cmd(Command::new(&program).arg("long"), common::PATIENCE);
+    assert_eq!((&out.stdout[..], out.status), ("a late connection\n", Some(0)), "{}", out.stderr);
+}
+
+/// The memory has one place. Something is there already when the file is made to say so: its piece in front of the memory goes on into it.
+#[cfg(target_os = "freebsd")]
+#[test]
+fn the_place_of_the_memory_is_taken() {
+    const MEMORY: u64 = 0x2000_0000;
+    for options in [&[][..], &["--no-opt"]] {
+        let (dir, mut bytes) = built("examples/parallel.vow", options);
+        let program = dir.path("program");
+        let before = common::run_cmd(&mut Command::new(&program), common::PATIENCE);
+        assert_eq!(before.status, Some(0), "{options:?}: {}", before.stderr);
+        let segments = (0..usize::from(bytes[56])).map(|k| long(&bytes, 32) as usize + 56 * k);
+        let in_front: Vec<usize> =
+            segments.filter(|at| word(&bytes, *at) == 1 && long(&bytes, at + 16) + long(&bytes, at + 40) == MEMORY).collect();
+        let [at] = in_front[..] else { panic!("{in_front:?}") };
+        let size = long(&bytes, at + 40) + 0x1_0000;
+        bytes[at + 40..at + 48].copy_from_slice(&size.to_le_bytes());
+        std::fs::write(&program, &bytes).expect("the program");
+        let out = common::run_cmd(&mut Command::new(&program), common::PATIENCE);
+        assert_eq!((&out.stdout[..], &out.stderr[..], out.status), ("", "out of memory\n", Some(134)), "{options:?}");
+    }
+}

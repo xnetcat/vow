@@ -49,11 +49,11 @@ pub(crate) const ERRORS: [u8; 107] = [
 ];
 
 /// The numbers that Linux has for the signals of macOS, by their numbers there, and the other way round. `SIGEMT` and `SIGINFO` are
-/// not on Linux, `SIGSTKFLT` and `SIGPWR` not on macOS: they become `SIGSYS`, `SIGUSR1` and `SIGTERM`.
+/// not on Linux, and become `SIGSYS` and `SIGUSR1`. `SIGSTKFLT` and `SIGPWR` are not on macOS and FreeBSD: 255 is a signal that both refuse, with `EINVAL`.
 pub(crate) const LINUX_SIGNALS: [u8; 32] =
     [0, 1, 2, 3, 4, 5, 6, 31, 8, 9, 7, 11, 31, 13, 14, 15, 23, 19, 20, 18, 17, 21, 22, 29, 24, 25, 26, 27, 28, 10, 10, 12];
 pub(crate) const MAC_SIGNALS: [u8; 32] =
-    [0, 1, 2, 3, 4, 5, 6, 10, 8, 9, 30, 11, 31, 13, 14, 15, 15, 20, 19, 17, 18, 21, 22, 16, 24, 25, 26, 27, 28, 23, 15, 12];
+    [0, 1, 2, 3, 4, 5, 6, 10, 8, 9, 30, 11, 31, 13, 14, 15, 255, 20, 19, 17, 18, 21, 22, 16, 24, 25, 26, 27, 28, 23, 255, 12];
 
 // The numbers of Linux that are given here.
 const EPERM: u64 = 1;
