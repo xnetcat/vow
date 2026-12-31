@@ -67,7 +67,7 @@ impl FnTable {
     /// `v` with room for twice as many elements of `stride` bytes, in its block if that can be made longer, or in a new one.
     fn vec_grow(&mut self, v: Expr, stride: i64) -> Expr {
         let shared = stride <= SHARED;
-        let name = if shared { "Vec.grow".into() } else { format!("Vec.grow.{stride}") };
+        let name = if shared { vow_ir::VEC_GROW.into() } else { format!("{}.{stride}", vow_ir::VEC_GROW) };
         let f = self.memo(&name.clone(), |t, _| {
             let (copy, drop) = (t.copy(), t.str_drop());
             let mut fb = Fb::new(if shared { &[Ty::I64; 2] } else { &[Ty::I64] });
@@ -101,7 +101,7 @@ impl FnTable {
         self.memo(&name.clone(), |t, _| {
             let mut fb = Fb::new(&[Ty::I64, elem]);
             let (v, x) = (fb.p(0), fb.p(1));
-            let body = fb.let_(Ty::I64, load(v.clone()), |fb, len| {
+            let body = fb.let_(Ty::I64, len_of(v.clone()), |fb, len| {
                 let room = lt(len.clone(), load(add(v.clone(), int(8))));
                 let v = if_(room, v.clone(), t.vec_grow(v, stride), Ty::I64);
                 fb.let_(Ty::I64, v, |fb, v| {

@@ -91,6 +91,7 @@ use crate::mopt::{self, Traits};
 use crate::near;
 use crate::ra::*;
 use crate::simd::lanewise::{self, Has};
+use crate::single::SingleOp;
 use crate::stack::{self, Frames, Made, Native, Nested, StackUse};
 use crate::state::x86 as state;
 use crate::told::{self, Told};
@@ -1439,15 +1440,43 @@ impl Gen<'_> {
         }
     }
 
-    fn fbin(&mut self, op: FBinOp, d: u8, mut a: Src, mut b: Src) {
+    /// Of two numbers with 64 bits (`SD`) or 32 (`SS`).
+    fn fbin(&mut self, op: FBinOp, d: u8, mut a: Src, mut b: Src, prefix: u8) {
         if matches!(op, FBinOp::Min | FBinOp::Max) {
-            return self.min_max(op, d, a, b, SD);
+            return self.min_max(op, d, a, b, prefix);
         }
         if op.commutes() && b == Src::R(d) && a != b {
             std::mem::swap(&mut a, &mut b);
         }
         let b = self.frm(b);
-        self.fop(op, d, a, b, SD);
+        self.fop(op, d, a, b, prefix);
+    }
+
+    fn single(&mut self, op: SingleOp, d: u8, a: Src, b: Src) {
+        let own = Rm::R(d);
+        match op {
+            SingleOp::Bin(op) => self.fbin(op, d, a, b, SS),
+            SingleOp::Pick(more) => {
+                let b = self.frm(b);
+                self.fop(if more { FBinOp::Max } else { FBinOp::Min }, d, a, b, SS);
+            }
+            SingleOp::Un(FUnOp::Sqrt) => {
+                self.load(d, a, true);
+                sse(&mut self.a, SS, false, 0x51, d, own);
+            }
+            SingleOp::Un(op) => {
+                // The three numbers beside it mean nothing.
+                let sign = SIGN >> 32;
+                let (opcode, bits) = if op == FUnOp::Neg { (XORPS, sign) } else { (ANDPS, sign - 1) };
+                let m = self.a.mask(bits);
+                self.three(0, opcode, d, a, m);
+            }
+            SingleOp::Shorten | SingleOp::Lengthen => {
+                self.load(d, a, true);
+                let from = if op == SingleOp::Shorten { SD } else { SS };
+                sse(&mut self.a, from, false, 0x5A, d, own); // cvtsd2ss, cvtss2sd
+            }
+        }
     }
 
     /// `FMin` and `FMax`: the instruction in both orders, which gives two different results
@@ -1749,6 +1778,24 @@ impl Gen<'_> {
                 enc(&mut self.a, true, false, &[0xF7], 4, rm); // mul rm (rdx:rax)
                 mov_r_rm(&mut self.a, d, Rm::R(RDX));
             }
+            Inst::DivWide { dst, high, low, by } => {
+                let Some(d) = self.dst(*dst) else { return };
+                let (high, low, rm) = (self.src(*high), self.src(*low), self.src(*by).rm());
+                // Both move at once.
+                match (high, low) {
+                    (Src::R(RAX), Src::R(RDX)) => enc(&mut self.a, true, false, &[0x87], RAX, Rm::R(RDX)), // xchg rdx, rax
+                    (_, Src::R(RDX)) => {
+                        self.load(RAX, low, false);
+                        self.load(RDX, high, false);
+                    }
+                    _ => {
+                        self.load(RDX, high, false);
+                        self.load(RAX, low, false);
+                    }
+                }
+                enc(&mut self.a, true, false, &[0xF7], 6, rm); // div rm (rdx:rax)
+                mov_r_rm(&mut self.a, d, Rm::R(RAX));
+            }
             Inst::Ctz { dst, a, zero } => {
                 debug_assert!(!zero, "`mopt::lower` takes the zero apart");
                 let Some(d) = self.dst(*dst) else { return };
@@ -1869,7 +1916,8 @@ impl Gen<'_> {
                         sse(&mut self.a, 0, false, XORPS, d, Rm::R(d));
                         sse(&mut self.a, SS, false, 0x5A, d, m); // cvtss2sd
                     }
-                    Elem::Pair => sse(&mut self.a, 0, false, 0x10, d, m), // movups
+                    Elem::Single => sse(&mut self.a, SS, false, 0x10, d, m), // movss
+                    Elem::Pair => sse(&mut self.a, 0, false, 0x10, d, m),    // movups
                     Elem::Quad => vex(&mut self.a, true, false, Form(0, 1, 0x10), d, 0, m),
                     Elem::U8 | Elem::Word | Elem::Length => unreachable!("an `Inst::Load`"),
                 }
@@ -1892,7 +1940,8 @@ impl Gen<'_> {
                         self.a.put(&(v as i32).to_le_bytes());
                     }
                     (Elem::I32 | Elem::U32, s) => enc(&mut self.a, false, false, &[0x89], in_reg(s), m),
-                    (Elem::Pair, s) => sse(&mut self.a, 0, false, 0x11, in_reg(s), m), // movups
+                    (Elem::Single, s) => sse(&mut self.a, SS, false, 0x11, in_reg(s), m), // movss
+                    (Elem::Pair, s) => sse(&mut self.a, 0, false, 0x11, in_reg(s), m),    // movups
                     (Elem::Quad, s) => vex(&mut self.a, true, false, Form(0, 1, 0x11), in_reg(s), 0, m),
                     (Elem::F32, s) => {
                         if planted!(Step) {
@@ -2032,7 +2081,11 @@ impl Gen<'_> {
             }
             Inst::FBin { op, dst, a, b } => {
                 let Some(d) = self.dst(*dst) else { return };
-                self.fbin(*op, d, self.src(*a), self.src(*b));
+                self.fbin(*op, d, self.src(*a), self.src(*b), SD);
+            }
+            Inst::Single { op, dst, a, b } => {
+                let Some(d) = self.dst(*dst) else { return };
+                self.single(*op, d, self.src(*a), self.src(*b));
             }
             Inst::FBinMem { op, dst, a, addr } => {
                 let Some(d) = self.dst(*dst) else { return };
@@ -2423,7 +2476,7 @@ impl Gen<'_> {
                     Inst::FBin { .. } | Inst::FBinMem { .. } | Inst::FConst { .. } => true,
                     Inst::FUn { op, .. } => matches!(op, FUnOp::Sqrt | FUnOp::Abs | FUnOp::Neg | FUnOp::Narrow),
                     Inst::Conv { op, .. } => *op != ConvOp::ToInt,
-                    Inst::Wide { .. } => true,
+                    Inst::Wide { .. } | Inst::Single { .. } => true,
                     Inst::Lanes { op, .. } => lanes::keeps_flags(*op),
                     _ => false,
                 };
@@ -3027,6 +3080,15 @@ pub(crate) fn layout(f: &Fun, cfg: &Cfg) -> Vec<B> {
     order
 }
 
+/// Puts the blocks that make room in a container behind all others, so that a loop which fills one jumps over nothing.
+pub(crate) fn rooms_last(order: &mut Vec<B>, rooms: &[bool]) {
+    if !rooms.is_empty() {
+        let (mut first, late): (Vec<B>, Vec<B>) = order.iter().partition(|b| !rooms[**b as usize]);
+        first.extend(late);
+        *order = first;
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn function(
     mut f: Fun,
@@ -3043,7 +3105,8 @@ fn function(
 ) -> Result<Compiled, BackendError> {
     let cfg = Cfg::new(&f);
     let mut order = layout(&f, &cfg);
-    let freq = freq::frequencies(&f, &cfg, asks);
+    let (freq, rooms) = freq::with_rooms(&f, &cfg, asks);
+    rooms_last(&mut order, &rooms);
     place::turn_loops(&f, &cfg, &freq, &mut order);
     let its_asks = freq::of_function(&f, &cfg, &freq, asks);
     if rt.reach == Reach::R15 {
@@ -3090,12 +3153,13 @@ fn function(
             Inst::Rt { .. } => writes |= CALLER_SAVED,
             // Also a sum whose result nothing reads (`ra::tested_only`).
             Inst::Fits { .. } | Inst::Exact { .. } | Inst::BinMem { text: Some(_), .. } => writes |= 1 << RAX,
-            Inst::Div { .. } | Inst::MulHi { .. } | Inst::MulHigh { .. } => writes |= 1 << RAX | 1 << RDX,
+            Inst::Div { .. } | Inst::DivWide { .. } | Inst::MulHi { .. } | Inst::MulHigh { .. } => writes |= 1 << RAX | 1 << RDX,
             Inst::Bin { op, .. } if op.is_shift() => writes |= 1 << RCX,
             Inst::FBin { op: FBinOp::Min | FBinOp::Max, .. } | Inst::StoreAs { elem: Elem::F32, .. } | Inst::Wide { .. } => {
                 writes |= 1 << FTEMP
             }
             Inst::Lanes { op, args, .. } => writes |= lanes::clobbers(*op, args),
+            Inst::Single { op, .. } if op.twice() => writes |= 1 << FTEMP,
             Inst::FUn { op, .. } if !matches!(op, FUnOp::Sqrt | FUnOp::Abs | FUnOp::Neg | FUnOp::Narrow) => writes |= 1 << FTEMP | 1 << RAX,
             _ => {}
         }

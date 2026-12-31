@@ -278,7 +278,7 @@ impl Trial {
     fn slots(meaning: Meaning, touches: Option<&Touches>) -> [u8; 4] {
         let memory = MEMORY as u8;
         match (meaning, touches) {
-            (Meaning::LoadSingle, _) => [0, 1, memory, memory],
+            (Meaning::LoadSingle | Meaning::LoadShort, _) => [0, 1, memory, memory],
             (Meaning::StoreSingle, _) | (_, None) => [0, 1, 2, 3],
             // The operand is behind the address.
             (_, Some(Touches { store: true, .. })) => [memory, 2, 2, 2],

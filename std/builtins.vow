@@ -66,6 +66,14 @@ builtin fn Str.from_i64(n: i64) -> Str;
 
 builtin fn Str.drop(s: Str) -> Unit;
 
+// The first `n` bytes of `s`, without a copy. Safe: it only lowers the length, and every
+// byte below it is one that `s` had.
+builtin fn text.cut(s: Str, n: i64) -> Str where 0 <= n, n <= Str.len(s);
+
+// No law says what this gives, as for the other words in `std/text.vow`.
+// Appends the eight bytes of `x`, the lowest first. Safe as `Str.push`: `s` grows when it has no room.
+builtin fn text.push_word(s: Str, x: i64) -> Str;
+
 builtin proc io.print_str(ref s: Str) -> Unit;
 
 // The string with the bytes of `b`, and the buffer with the bytes of `s`. Neither copies:

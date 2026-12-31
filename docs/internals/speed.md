@@ -495,15 +495,6 @@ What is still slower than Rust, and why:
   With 30 MB `vjq` takes 1.2 to 1.3 times its cycles for one large value and 1.8 to 2.6 times for a value on each line, half of them for
   `select(.tags | contains(["story"]))`, and a fifth for `sort_by` and `group_by`.
 
-What is missing in the code generator:
-
-- `min(a, min(b, c) + 1)` in a loop where `c` is the result of the turn before. As `min(min(a, b + 1), c + 1)` the chain is two steps
-  shorter: `editdist` takes 435 million cycles instead of 708, and Rust 442. The two differ when `c + 1` wraps around, so the
-  optimiser needs to know a range for `c`.
-- A product of 64 bits in AVX2 by a factor that all elements share. `matmul` uses one more instruction for each four than clang does
-  with `-march=native` (387 against 346).
-- The length of a vector in a register while a loop pushes and pops. `deque` needs it, and so does every loop that appends.
-
 What was tried and left out:
 
 - Four exchanges in each turn when a queue turns its vector around: no difference, since the time goes to the lengths.
@@ -596,3 +587,43 @@ Left out:
 - The counters of eight chunks of BLAKE3 computed once: 6%. The places of its words from a table of bytes: slower.
 - `crc32x` of ARM64 and `crc32` of SSE4.2: folding serves all three CRCs with one operation. An ARM64 processor with `crc32x` and without PMULL (Raspberry Pi 4) runs the body.
 - VPCLMULQDQ, and SHA512 of x86-64: no machine here has them.
+
+## 12. Numbers of 32 bits, digits and divisions
+
+**An `f32` outside of vector loops** (`crates/backend/src/single.rs`, x86-64 and ARM64). The library computes `x *. y` with 53 bits and rounds the result to 24. One instruction for 32 bits gives the same
+number for `+`, `-`, `*`, `/` and `sqrt` (the proof is at the top of the file). The pass runs late, when the graph is almost done: it looks for values that are an `f32` in any case, and keeps those that an
+operation on 32 bits needs in 32 bits, also around a loop. What needs the longer number gets it from one conversion, behind the loop if it can. A sum in which each step waits for the last one,
+`acc *. x[i] +. 0.5`, takes 175 ms in place of 595 (the same with `f64`: 179; processor time, the least of 12 runs in turns).
+
+**Digits.** `std.eight_digits` makes eight digits of a number at once in one word: two groups of four, four of two, then eight, with three products and no loop. `text.push_word` appends the word, and what is
+too much at the end is cut off. So `$"{n}"` looks at the room in the text once for each eight digits, not for each one. `float.push_digits` and `i128.show` do the same. Reading goes the other way:
+`i64.parse` takes eight bytes at a time and tests all of them with one mask. Processor time in ms, the least of several runs:
+
+| | before | now | Rust |
+|---|---|---|---|
+| 12.6 million numbers of 1 to 19 digits as text | 247 | 112 | 112 (`itoa`) |
+| numbers appended to one text | 112 | 62 | 66 (`write!`) |
+| a text of numbers read | 157 | 89 | 78 |
+| 1.5 million floats as text | 109 | 101 | 132 |
+| 2 million products of 128 bits as text | 265 | 135 | 69 |
+| `i128.mul_div`, 8 million | 137 | 85 | 73 |
+
+**The length of a text or a vector in a loop** (`crates/backend/src/lengths.rs`). A loop that appends reads the length, writes the next one, and reads that in the next turn. The reads are now values that go around
+the loop. Every write stays where it was, so a call, a stop, another thread and whoever has a `ref` find in memory what they found before. A write that might hit the length ends what is known, unless the analysis
+of the addresses says that it is another place. A read in front of the loop needs an access to the same place that comes before every stop: behind one, the address may be good only because the program went on. On an EPYC of 2021 or later this alone is worth little: the processor passes what was stored to the next read without a delay. Older ones need 4 to 5 cycles for that in each turn.
+
+**What makes room stays out of the way.** `str_grow` and `vec_grow` are never inlined (`symbols::apart`), and the blocks that call them stand behind the function (`x86opt::rooms_last`). Before, one that had
+a single caller was put into the loop and its values took the registers there. The programs of `bench/` are 8 % smaller in total.
+
+**The smallest of several numbers, one of them the last result** (`crates/backend/src/chain.rs`): `new = min(a, min(b, old) + 1)`, as in the table of an edit distance. Each step from `old` to `new` is one that the next
+turn waits for. As `min(min(a, b + 1), old + 1)` they are three in place of five. The two differ when one of the new sums wraps around. That is tested, and a block beside the loop then computes it as it was written.
+All of this stands where the test for a sum that ends the program was, so what is in front of that comes before it still. The processor guesses both tests. `editdist` takes 148 ms in place of 191. A loop with `max(a, max(b, old) - 3)` takes 112 in place of 193. C may leave the tests out, as a sum that does not fit has no meaning there.
+
+**128 bits by 64.** x86-64 has `div`, which ends the program when the quotient has more than 64 bits. `u64.quotient(high, low, d)` has `where u64.lt(high, d)`, so a caller has proved that it fits.
+Its body in Vow (Knuth's algorithm D) is what the proofs, the interpreter, ARM64 and WebAssembly have. For x86-64 the backend puts the instruction in its place (`wide.rs`), which is trusted like the
+functions of section 11. The validator knows the instruction and what it has to give. A builtin would have needed a meaning in both checkers. `bigint` and `decimal` gain nothing: their digits have 28 bits.
+
+**The allocator** still parts the life of a value only at calls and around loops. What took registers in the loops of `bench/` was code that seldom runs: what makes room, and the tests above. It now stands outside of the
+loops, and its values with it. Parting a life in the middle of a block was not tried.
+
+**Left out.** `saxpy` and `matmul` had been listed with one instruction more than clang for each four numbers. They have the same ones now; clang only does four turns at a time.

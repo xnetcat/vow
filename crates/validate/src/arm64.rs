@@ -338,7 +338,8 @@ impl Decoder<'_> {
                 general(t)
             }
         };
-        self.s.writes.push(Write { to: at(0), bytes: bytes.min(8), from: if whole || !float { from } else { Item::Unknown } });
+        // Of a part the lowest bytes of the word.
+        self.s.writes.push(Write { to: at(0), bytes: bytes.min(8), from });
         if bytes == 16 {
             self.s.write(at(8), Item::Of(Slot::Reg(V + t as Reg, 1)));
         }

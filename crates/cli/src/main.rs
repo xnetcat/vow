@@ -25,7 +25,8 @@ use vow_core::Diag;
 #[global_allocator]
 static MEMORY: vow_cli::pool::Pools = vow_cli::pool::Pools;
 
-const TARGETS: &str = "wasm, wasi, component, linux-x86_64, linux-arm64, macos-arm64, macos-x86_64, windows-x86_64, freebsd-x86_64 or web";
+const TARGETS: &str =
+    "wasm, wasi, wasi2, component, linux-x86_64, linux-arm64, macos-arm64, macos-x86_64, windows-x86_64, freebsd-x86_64 or web";
 
 /// `vow run` statuses that are not the program's own.
 const RUN_NOT_BUILT: u8 = 125;
@@ -258,7 +259,7 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
         return Err("--threads is an option of --target wasm and web; a native program uses threads without it".into());
     }
     if args.small && !args.target.is_some_and(Target::is_wasm) {
-        return Err("--small is an option of --target wasm, wasi, component and web".into());
+        return Err("--small is an option of --target wasm, wasi, wasi2, component and web".into());
     }
     if args.small && args.no_opt {
         return Err("--small asks for a small module, and --no-opt for one that is not optimised".into());
@@ -467,7 +468,7 @@ fn again(args: &Args, page: Option<&(Part, Part)>) -> Option<Again> {
     let checks = (args.stack, args.most, args.ends, args.waits);
     let more = format!("{} {} {} {checks:?} {:?}", args.window, args.symbols, args.loader, Target::host());
     let mut conditions = vec![args.file.clone().into_bytes(), options.into_bytes(), more.into_bytes()];
-    if let Some(target) = target.filter(|t| args.loader || *t == Target::Component) {
+    if let Some(target) = target.filter(|t| args.loader || matches!(t, Target::Component | Target::Wasi2)) {
         conditions.push(output_stem(args, target).into_bytes());
     }
     if let (Some(kind), Some(target)) = (args.emit, target) {
@@ -810,9 +811,12 @@ fn output_stem(args: &Args, target: Target) -> String {
 fn program(args: &Args, c: &mut Checked, target: Target) -> Result<Files, Vec<Diag>> {
     let options = vow_backend::Options { deletes_itself: args.cmd == Cmd::Run, ..options(args) };
     let mut beside = Vec::new();
-    let bytes = if target == Target::Component {
+    let bytes = if matches!(target, Target::Component | Target::Wasi2) {
         let stem = output_stem(args, target);
-        let made = component::build(c, &stem, &options)?;
+        let made = match target {
+            Target::Component => component::build(c, &stem, &options)?,
+            _ => component::build_program(c, &stem, &options)?,
+        };
         beside.push((format!("{stem}.wit"), made.wit));
         made.bytes
     } else if args.symbols {
@@ -942,7 +946,9 @@ fn write(args: &Args, ran: &Ran, target: Target, there: Option<usize>) -> ExitCo
             complain!("vow: {} is the name of the file that is written beside it; choose another one", out.display());
             return ExitCode::from(2);
         }
-        let second = |text: &[u8]| String::from_utf8_lossy(text).lines().nth(1).map(str::to_string);
+        // The second line says who wrote it. Two targets write a `.wit` file, each with its own name in that line.
+        let second =
+            |text: &[u8]| String::from_utf8_lossy(text).lines().nth(1).map(|l| l.replace(Target::Wasi2.name(), Target::Component.name()));
         let ours = |old: &[u8]| second(old) == second(text);
         if path.symlink_metadata().is_ok_and(|m| !m.is_file() || !std::fs::read(&path).is_ok_and(|old| ours(&old))) {
             complain!("vow: {} is there already and is not from `vow build`; move it, or write the module elsewhere", path.display());

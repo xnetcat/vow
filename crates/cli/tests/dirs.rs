@@ -23,7 +23,7 @@ fn check(target: Target, dir: &Dir, at: &str, cases: &[(&str, &str)]) {
     let lines: Vec<&str> = cases.iter().map(|c| c.0).collect();
     let said = said(target, dir, at, &lines);
     // The WASI of Node lists no directory on Windows.
-    let no_lists = cfg!(windows) && target == Target::Wasi;
+    let no_lists = cfg!(windows) && target.is_wasi();
     let wants = cases.iter().map(|(line, want)| if no_lists && line.starts_with("list|") { NOT_THERE } else { *want });
     let wrong: Vec<String> = said
         .iter()
@@ -48,7 +48,7 @@ const NOT_EMPTY: &str = "39";
 /// Every target runs, also after one that failed: a system that only CI has shows all its differences at once.
 #[test]
 fn files_and_directories_below_one() {
-    let failed: Vec<Target> = WITH_WASI.into_iter().filter(|target| std::panic::catch_unwind(|| below_one(*target)).is_err()).collect();
+    let failed: Vec<Target> = with_wasi().into_iter().filter(|target| std::panic::catch_unwind(|| below_one(*target)).is_err()).collect();
     assert!(failed.is_empty(), "{failed:?}");
 }
 
@@ -115,7 +115,7 @@ fn below_one(target: Target) {
     assert_eq!(std::fs::read(dir.path("out")).expect("a file"), b"out");
     assert_eq!(std::fs::read(dir.path("top/x")).expect("a file"), b"three");
     // WASI does not say that it is on Windows.
-    if cfg!(windows) && target != Target::Wasi {
+    if cfg!(windows) && !target.is_wasi() {
         check(target, &dir, "top", &[("rename_new|top\\x|.\\top\\w", "ok"), ("read|w", "three")]);
     }
 }
@@ -123,7 +123,7 @@ fn below_one(target: Target) {
 /// Names of files in the making are not given, moved or written to, and other files that are called nearly so are files like all others.
 #[test]
 fn names_of_files_in_the_making() {
-    for target in WITH_WASI {
+    for target in with_wasi() {
         let dir = Dir::new("dir-names");
         std::fs::create_dir_all(dir.path("top/d")).expect("a directory");
         let mut cases: Vec<(String, &str)> = Vec::new();
@@ -238,7 +238,7 @@ fn a_file_that_is_replaced_keeps_its_permissions() {
     std::fs::create_dir(dir.path("top")).expect("a directory");
     std::fs::write(dir.path("usual"), "").expect("a file");
     let usual = mode("usual");
-    for target in WITH_WASI {
+    for target in with_wasi() {
         for old in [0o600, 0o640, 0o644, 0o666, 0o755, 0o444, 0o6755] {
             for line in ["write|x|new", "late|x|top/none|top/none|top/none"] {
                 let _ = std::fs::remove_file(dir.path("top/x"));
@@ -246,7 +246,7 @@ fn a_file_that_is_replaced_keeps_its_permissions() {
                 set("top/x", old);
                 check(target, &dir, "top", &[(line, "ok")]);
                 // WASI has no permissions.
-                if target != Target::Wasi {
+                if !target.is_wasi() {
                     assert_eq!(mode("top/x"), old & 0o777, "{target:?}: {line} {old:o}");
                 }
             }
@@ -395,7 +395,7 @@ fn a_file_whose_list_cannot_be_read_stays() {
 #[test]
 fn links_below_a_directory() {
     use std::os::unix::fs::symlink;
-    for target in WITH_WASI {
+    for target in with_wasi() {
         let dir = Dir::new("dir-links");
         std::fs::create_dir_all(dir.path("top/real")).expect("a directory");
         std::fs::create_dir(dir.path("else")).expect("a directory");
@@ -593,10 +593,10 @@ fn what_is_no_file_and_what_cannot_be_read() {
     std::fs::write(dir.path("top/dark/x"), "seen").expect("a file");
     assert!(std::process::Command::new("mkfifo").arg(dir.path("top/pipe")).status().expect("mkfifo").success());
     std::fs::set_permissions(dir.path("top/dark"), std::fs::Permissions::from_mode(0o300)).expect("mode");
-    for target in WITH_WASI {
+    for target in with_wasi() {
         check(target, &dir, "top", &[("read|pipe", INVALID)]);
         // Linux, and macOS for a native program, open it as a directory to pass through, for which WASI and the host of a page on macOS have no word.
-        let passes = cfg!(target_os = "linux") && target != Target::Wasi;
+        let passes = cfg!(target_os = "linux") && !target.is_wasi();
         if passes || cfg!(target_os = "macos") && matches!(target, Target::Native | Target::Plain) {
             check(target, &dir, "top", &[("write|dark/y|new", "ok"), ("read|dark/x", "seen")]);
             // Root may read every directory.
@@ -616,7 +616,7 @@ fn where_a_link_leads() {
     std::fs::create_dir_all(dir.path("top/in")).expect("a directory");
     std::fs::write(dir.path("top/in/f"), "seen").expect("a file");
     std::os::unix::fs::symlink("../there/\u{e9}", dir.path("top/in/l")).expect("a link");
-    for target in WITH_WASI {
+    for target in with_wasi() {
         check(target, &dir, "top", &[("leads|in/l", "../there/\u{e9}"), ("leads|in/f", INVALID), ("leads|in/none", NOT_FOUND)]);
     }
 }

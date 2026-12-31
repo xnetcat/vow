@@ -267,6 +267,11 @@ pub(crate) fn load(a: Expr) -> Expr {
     prim(PrimOp::Load64, vec![a])
 }
 
+/// The length of the text or vector `a`.
+pub(crate) fn len_of(a: Expr) -> Expr {
+    prim(PrimOp::LoadLen, vec![a])
+}
+
 pub(crate) fn store(a: Expr, v: Expr) -> Expr {
     prim(PrimOp::Store64, vec![a, v])
 }
@@ -475,8 +480,14 @@ pub(crate) struct FnTable {
     constants: Vec<u8>,
     pub apart: bool,
     static_strs: HashMap<Vec<u8>, i64>,
+    /// The texts of the program that are paths with a meaning of their own for WASI 0.2 (`wasi/two.rs`).
+    pub said: std::collections::HashSet<Vec<u8>>,
     /// The program has threads: allocate as [`shared`] says.
     pub threaded: bool,
+    /// A host of WASI 0.2 runs the program, which knows the names of machines.
+    pub host_of_two: bool,
+    /// [`FnTable::resolver`], once something calls it.
+    pub resolver: Option<FuncId>,
     /// It gives memory back to the system in pieces of this size, a power of two, or 0: it does not ([`back`]).
     pub gives_back: i64,
     /// Nobody is there who could read what a failure says: a component has no standard error.
@@ -503,6 +514,11 @@ impl FnTable {
     /// The functions that [`FnTable::memo`] made.
     pub(crate) fn runtime(&self) -> HashSet<FuncId> {
         self.memo.values().copied().collect()
+    }
+
+    /// The function that [`FnTable::memo`] made for `key`, if something needs it.
+    pub(crate) fn made(&self, key: &str) -> Option<FuncId> {
+        self.memo.get(key).copied()
     }
 
     /// The runtime function named `key`, built by `build` (given its own id, for self
@@ -1133,6 +1149,7 @@ impl FnTable {
 
     /// A new string holding `bytes` (at least one), in the local `s`; `seq(e, then)` evaluates `e` first.
     pub(crate) fn str_literal(&mut self, bytes: &[u8], s: LocalId, mut seq: impl FnMut(Expr, Expr) -> Expr) -> Expr {
+        self.note(bytes);
         let len = bytes.len() as i64;
         let size = str_block(len);
         let at = |off: usize| add(loc(s), int(off as i64));
@@ -1147,6 +1164,29 @@ impl FnTable {
         Expr::Let { local: s, val: Box::new(self.alloc_known(size)), body: Box::new(body) }
     }
 
+    /// `rt.resolver(name, len)`: a handle for the addresses of a machine, or minus an error. What it does is put in later (`wasi/two.rs`).
+    pub(crate) fn resolver(&mut self) -> FuncId {
+        if let Some(id) = self.resolver {
+            return id;
+        }
+        let id = self.reserve();
+        self.define(id, Fb::new(&[Ty::I64; 2]).finish("rt.resolver", Ty::I64, int(-1)));
+        self.resolver = Some(id);
+        id
+    }
+
+    /// Whether there is a static string at `at` that is this path with the zero behind it.
+    pub(crate) fn is_path(&self, at: i64, path: &str) -> bool {
+        self.static_strs.get(&[path.as_bytes(), b"\0"].concat()) == Some(&at)
+    }
+
+    fn note(&mut self, text: &[u8]) {
+        let text = text.strip_suffix(b"\0").unwrap_or(text);
+        if crate::wasi::two::is_known_path(text) {
+            self.said.insert(text.to_vec());
+        }
+    }
+
     /// The address of a static string holding `bytes`: a block that is there when the
     /// program starts (see [`FnTable::data`]). It is only ever borrowed.
     pub(crate) fn static_str(&mut self, bytes: &[u8]) -> Expr {
@@ -1158,6 +1198,7 @@ impl FnTable {
         if bytes.is_empty() {
             return int(EMPTY_STR);
         }
+        self.note(bytes);
         if let Some(at) = self.static_strs.get(bytes) {
             return int(*at);
         }
@@ -1208,7 +1249,7 @@ impl FnTable {
     /// `rt.str_grow(s, need) -> Str`: `s` with room for `need` bytes and at least twice as many
     /// as before, in its block if that can be made longer, or in a new one.
     fn str_grow(&mut self) -> FuncId {
-        self.memo("rt.str_grow", |t, _| {
+        self.memo(vow_ir::STR_GROW, |t, _| {
             let (with_cap, drop) = (t.str_with_cap(), t.str_drop());
             let mut fb = Fb::new(&[Ty::I64, Ty::I64]);
             let (s, need) = (fb.p(0), fb.p(1));
@@ -1224,7 +1265,7 @@ impl FnTable {
                     t.extended(fb, s, size.clone(), sub(size, int(STR_BYTES + 8)), moved)
                 })
             });
-            fb.finish("rt.str_grow", Ty::I64, body)
+            fb.finish(vow_ir::STR_GROW, Ty::I64, body)
         })
     }
 
@@ -1268,7 +1309,7 @@ impl FnTable {
         self.memo("rt.str_push", |t, _| {
             let mut fb = Fb::new(&[Ty::I64, Ty::I64]);
             let (s, b) = (fb.p(0), fb.p(1));
-            let body = fb.let_(Ty::I64, load(s.clone()), |fb, len| {
+            let body = fb.let_(Ty::I64, len_of(s.clone()), |fb, len| {
                 fb.let_(Ty::I64, add(len.clone(), int(1)), |fb, new_len| {
                     fb.let_(Ty::I64, t.str_reserve(s, new_len.clone()), |fb, s| {
                         let put = store8(add(add(s.clone(), int(STR_BYTES)), len), b);
@@ -1285,8 +1326,8 @@ impl FnTable {
         self.memo("rt.str_concat", |t, _| {
             let mut fb = Fb::new(&[Ty::I64, Ty::I64]);
             let (a, b) = (fb.p(0), fb.p(1));
-            let body = fb.let_(Ty::I64, load(a.clone()), |fb, la| {
-                fb.let_(Ty::I64, load(b.clone()), |fb, lb| {
+            let body = fb.let_(Ty::I64, len_of(a.clone()), |fb, la| {
+                fb.let_(Ty::I64, len_of(b.clone()), |fb, lb| {
                     // Room for the whole words of `b`.
                     fb.let_(Ty::I64, add(la.clone(), round_up8(lb.clone())), |fb, need| {
                         fb.let_(Ty::I64, t.str_reserve(a, need), |fb, s| {

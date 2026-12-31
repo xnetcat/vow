@@ -107,7 +107,9 @@ jobs:
         run: |
           npm install --prefix "$RUNNER_TEMP/jco" --ignore-scripts --no-audit --no-fund @bytecodealliance/jco@1.44.0
           echo "VOW_JCO=$RUNNER_TEMP/jco/node_modules/.bin/jco" >> "$GITHUB_ENV"
-      - run: cargo test -p vow-cli --test wasi --test component
+      # What programs do as components of WASI 0.2, too, beside the other targets.
+      - run: cargo test -p vow-cli --test wasi --test component --test io --test dirs --test net --test http --test quick
+      - run: cargo test -p vow-cli --test tls -- https_from_a_component
 
   examples:
     runs-on: ubuntu-24.04

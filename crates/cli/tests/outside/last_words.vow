@@ -1,0 +1,77 @@
+// last_words PORT HOW: writes to a server that reads slowly until there is no more room, and ends. `open`: with the connection open, by `process.end`.
+// `closed`: with the connection closed. `print`: the same, and writes to the standard output before. What it sent is in the file `sent`.
+import "std/env.vow";
+import "std/fs.vow";
+import "std/net.vow";
+import "std/process.vow";
+import "std/text.vow";
+
+proc w.big(n: i64) -> Str {
+  loop (i: i64 = 0, s: Str = "x") -> Str {
+    if i < n {
+      let t = $"{s}{s}";
+      Str.drop(s);
+      continue(i + 1, t)
+    } else {
+      break(s)
+    }
+  }
+}
+proc w.fill(ref h: io.Handle, ref t: Str) -> i64 {
+  loop (sum: i64 = 0) -> i64 {
+    match io.write_text_once(h, t, 0, Str.len(t)) {
+      ok(k) => continue(sum + k),
+      error(code) => break(sum),
+    }
+  }
+}
+proc main() -> i64 {
+  let ok(args) = env.args() else { error(code) => code };
+  let port = text.nth(args, 0, "0");
+  let how = text.nth(args, 1, "open");
+  text.drop_list(args);
+  let to = match text.parse_i64(port) {
+    some(n) => n,
+    none => 0,
+  };
+  Str.drop(port);
+  let ok(s) = net.connect(net.local(to), 1000000000) else {
+    error(code) => {
+      Str.drop(how);
+      code
+    },
+  };
+  net.set_timeouts(s, 0, 20000000);
+  let t = w.big(17);
+  let sent = w.fill(s, t);
+  Str.drop(t);
+  let count = $"{sent}";
+  fs.write("sent", count);
+  Str.drop(count);
+  let open = how == "open";
+  let print = how == "print";
+  Str.drop(how);
+  if open {
+    process.end(3);
+    io.close(s)
+  } else {
+    io.close(s)
+  }
+  if print {
+    let code = match io.stdout() {
+      ok(h) => {
+        let code = match io.write_all(h, "the last line\n") {
+          ok => 0,
+          error(code) => code,
+        };
+        io.close(h);
+        code
+      },
+      error(code) => code,
+    };
+    let last = $"{code}";
+    fs.write("said", last);
+    Str.drop(last)
+  }
+  3
+}

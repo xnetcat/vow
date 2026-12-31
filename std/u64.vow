@@ -78,6 +78,67 @@ fn u64.rem(a: u64, b: u64) -> u64 where b.bits != 0 {
   u64.of_bits(a.bits -% u64.div(a, b).bits *% b.bits)
 }
 
+// `q` and `r` for a digit of 32 bits: `q` was guessed from the upper half of the divisor alone and is at most two too large, which shows
+// where `q` times the lower half `few` is more than what is left. One less of `q` leaves `many` more.
+fn u64.fewer(q: i64, r: i64, next: i64, many: i64, few: i64, times: i64) -> i64 decreases times {
+  if 0 < times && r < 4294967296
+    && (
+      4294967296 <= q || u64.lt(u64.of_bits(i64.or(i64.shl(r, 32), next)), u64.of_bits(q *% few))
+    ) {
+    u64.fewer(q -% 1, r +% many, next, many, few, times - 1)
+  } else {
+    q
+  }
+}
+
+// `x` with every bit set below its highest one.
+fn u64.below(x: i64) -> i64 {
+  let x = i64.or(x, i64.shr_u(x, 1));
+  let x = i64.or(x, i64.shr_u(x, 2));
+  let x = i64.or(x, i64.shr_u(x, 4));
+  let x = i64.or(x, i64.shr_u(x, 8));
+  let x = i64.or(x, i64.shr_u(x, 16));
+  i64.or(x, i64.shr_u(x, 32))
+}
+
+// The next 32 bits of a quotient: of `rest` and the 32 bits of `next` behind it, by `d`, which has its highest bit and is more than `rest`.
+fn u64.digit(rest: i64, next: i64, d: i64) -> i64 {
+  let many = i64.shr_u(d, 32);
+  if 0 < many {
+    let q = u64.div(u64.of_bits(rest), u64.of_bits(many)).bits;
+    u64.fewer(q, rest -% q *% many, next, many, i64.and(d, 4294967295), 2)
+  } else {
+    0
+  }
+}
+
+// `u64.div_wide` of the bits. x86-64 has an instruction for it, which runs there and not this body (`crates/backend/src/wide.rs`): two digits
+// of 32 bits (Knuth's algorithm D).
+fn u64.quotient(high: i64, low: i64, d: i64) -> i64
+  where u64.lt(u64.of_bits(high), u64.of_bits(d)) {
+  if 0 < d && d < 2147483648 {
+    let x = i64.or(i64.shl(high, 32), i64.shr_u(low, 32));
+    let q = i64.div(x, d);
+    let y = i64.or(i64.shl(x -% q *% d, 32), i64.and(low, 4294967295));
+    i64.or(i64.shl(q, 32), i64.div(y, d))
+  } else {
+    let s = 64 -% i64.ctz(u64.below(d) +% 1);
+    let d = i64.shl(d, s);
+    let top = i64.or(i64.shl(high, s), i64.shr_u(i64.shr_u(low, 63 -% s), 1));
+    let low = i64.shl(low, s);
+    let next = i64.shr_u(low, 32);
+    let q = u64.digit(top, next, d);
+    let top = i64.or(i64.shl(top, 32), next) -% q *% d;
+    i64.or(i64.shl(q, 32), u64.digit(top, i64.and(low, 4294967295), d))
+  }
+}
+
+// The quotient of `high * 2^64 + low` by `d`, rounded down. It is an `u64`, as `high` is below `d`. What it leaves is `low - q * d`,
+// computed with `u64.mul_wraps` and `u64.sub_wraps`.
+fn u64.div_wide(high: u64, low: u64, d: u64) -> u64 where u64.lt(high, d) {
+  u64.of_bits(u64.quotient(high.bits, low.bits, d.bits))
+}
+
 // The eight bytes of `x` in the other order: from the order of the network to that of the machine, and back.
 fn u64.swap(x: u64) -> u64 {
   let x = x.bits;

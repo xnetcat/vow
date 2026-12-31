@@ -58,6 +58,10 @@ vow-cli:test:websocket	25	14
 vow-cli:test:properties	24	24
 vow-backend:test:limits	23	23
 vow-backend:test:vectors	22	17
+vow-backend:test:shorts	22	22
+vow-backend:test:lengths	16	16
+vow-backend:test:wide	30	30
+vow-backend:test:chains	15	15
 vow-cli:test:order	22	16
 vow-cli:test:robust	22	13
 vow-cli:test:short	22	23
@@ -170,7 +174,7 @@ vow-recheck:test:forms	5	5
 vow-arith:test:asked	4	5
 vow-backend:test:ends	4	5
 vow-backend:test:halves	4	5
-vow-cli:test:component	4	5
+vow-cli:test:component	20	20
 vow-cli:test:interfaces	4	5
 vow-cli:test:owners	4	4
 vow-linear:test:random	4	4
