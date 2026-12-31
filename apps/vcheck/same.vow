@@ -6,7 +6,7 @@ fn tt.Tree.widen_is(ref arms: tt.Tree) -> Eq(
 ) {
   ghost let _ = tt.Tree.clone_is(arms);
   match arms {
-    arm(_, _, b, rest) => {
+    arm(_, _, _, b, rest) => {
       ghost let _ = tt.Tree.shift_is(b, 1, 0);
       ghost let _ = tt.Tree.widen_is(rest);
       auto
@@ -38,6 +38,88 @@ fn tt.Tree.extended(ref a: tt.Tree) -> tt.Extended(tt.of(a)) {
 fn tt.Tree.has_equation(ref a: tt.Tree) -> Bool {
   match a {
     case(h, _, _, _, _, _) => h,
+    _ => false,
+  }
+}
+
+// `fn(params) => b`, as `ty` says the parameters.
+fn tt.Tree.closed(ref ty: tt.Tree, ref b: tt.Tree, n: i64) -> tt.Tree {
+  match ty {
+    pi(k, a, c) => if n <= 0 {
+      tt.Tree.clone(b)
+    } else {
+      tt.Tree.lam(k, tt.Tree.clone(a), tt.Tree.closed(c, b, n - 1))
+    },
+    _ => tt.Tree.clone(b),
+  }
+}
+fn tt.Tree.closed_is(ref ty: tt.Tree, ref b: tt.Tree, n: i64) -> Eq(
+  tt.Term, tt.of(tt.Tree.closed(ty, b, n)), tt.closed(tt.of(ty), tt.of(b), n)
+) {
+  ghost let _ = tt.Tree.clone_is(b);
+  match ty {
+    pi(k, a, c) => {
+      ghost let _ = tt.Tree.clone_is(a);
+      ghost let _ = tt.Tree.closed_is(c, b, n - 1);
+      auto
+    },
+    _ => auto,
+  }
+}
+
+// A call with too few arguments, whose function is written as a lambda. `w`: how many nodes that made.
+type tt.Spelled(l: tt.Defs, g: tt.Scope, a: tt.Term) : Own {
+  none,
+  large,
+  some(b: tt.Tree, w: i64, ghost q: tt.Path, ghost ok: tt.runs(l, q, g, a, tt.of(b))),
+}
+fn tt.Env.spell(
+  ref e: tt.Env, ref g: tt.Vars, up: i64, ref a: tt.Tree
+) -> tt.Spelled(e.l, tt.below(tt.scope_of(g), up), tt.of(a))
+  where 0 <= up {
+  match a {
+    glob(n) => if 0 <= n && n < vec.len(e.v) {
+      ghost let _ = e.same(n, auto, auto);
+      match ref e.v[n] {
+        fun(ty, b, k, on) => {
+          let w = tt.Tree.nodes(ty) +% tt.Tree.nodes(b);
+          if 0 <= on {
+            tt.Spelled.none()
+          } else if w < 0 || 2097152 < w {
+            tt.Spelled.large()
+          } else {
+            ghost let _ = tt.Tree.closed_is(ty, b, k);
+            let r = tt.Tree.closed(ty, b, k);
+            if tt.Vars.fine(g, up, r) {
+              ghost let _ = tt.Vars.fine_is(g, up, r);
+              ghost let _ = tt.Term.eq_refl(tt.of(r));
+              tt.Spelled.some(r, w, tt.Path.step, auto)
+            } else {
+              tt.Tree.free(r);
+              tt.Spelled.large()
+            }
+          }
+        },
+        _ => tt.Spelled.none(),
+      }
+    } else {
+      tt.Spelled.none()
+    },
+    app(f, x) => match tt.Env.spell(e, g, up, f) {
+      none => tt.Spelled.none(),
+      large => tt.Spelled.large(),
+      some(h, w, q, ok) => {
+        ghost let _ = tt.Tree.clone_is(x);
+        ghost let _ = tt.Term.eq_refl(tt.of(x));
+        tt.Spelled.some(tt.Tree.app(h, tt.Tree.clone(x)), w, tt.Path.app(q, tt.Path.none), auto)
+      },
+    },
+    _ => tt.Spelled.none(),
+  }
+}
+fn tt.Tree.is_lam(ref a: tt.Tree) -> Bool {
+  match a {
+    lam(_, _, _) => true,
     _ => false,
   }
 }
@@ -94,6 +176,45 @@ rec {
     }
   }
 
+  // The same for a lambda `a` and another term: if `b` is a function with too few arguments, it is written as a lambda, too. There is
+  // no rule that any function is the lambda that calls it.
+  fn tt.Env.same_spelled(
+    depth: i64, fuel: i64, ref e: tt.Env, ref g: tt.Vars, up: i64, ref a: tt.Tree, ref b: tt.Tree
+  ) -> tt.Verdict(e.l, tt.below(tt.scope_of(g), up), tt.of(a), tt.of(b))
+    where 0 <= up decreases depth {
+    if depth <= 0 || fuel <= 0 {
+      tt.Verdict.no(0)
+    } else {
+      match tt.Env.spell(e, g, up, b) {
+        none => tt.Verdict.no(fuel),
+        large => tt.Verdict.no(0),
+        some(c, w, q, ok) => {
+          ghost let m = tt.of(c);
+          match tt.Env.head(depth - 1, tt.spend(fuel, w), e, g, up, c) {
+            red(b1, fuel, q2, ok2) => {
+              ghost let n = tt.of(b1);
+              let r: tt.Verdict(
+                e.l, tt.below(tt.scope_of(g), up), tt.of(a), tt.of(b1)
+              ) = if tt.Tree.is_lam(b1) {
+                tt.Env.same_parts(depth - 1, fuel, e, g, up, a, b1)
+              } else {
+                tt.Verdict.no(fuel)
+              };
+              tt.Tree.free(b1);
+              ghost let _ = tt.Term.eq_refl(tt.of(a));
+              match r {
+                yes(fuel, q3, ok3) => tt.Verdict.yes(
+                  fuel, tt.Same.run(tt.of(a), n, tt.Path.none, tt.Path.then(m, q, q2), q3)
+                ),
+                no(fuel) => tt.Verdict.no(fuel),
+              }
+            },
+          }
+        },
+      }
+    }
+  }
+
   // The same for two terms that are looked at part by part.
   fn tt.Env.same_parts(
     depth: i64, fuel: i64, ref e: tt.Env, ref g: tt.Vars, up: i64, ref a: tt.Tree, ref b: tt.Tree
@@ -132,6 +253,13 @@ rec {
             no(fuel) => tt.Verdict.no(fuel),
           }
         },
+      }
+    } else if tt.Tree.is_lam(a) && !tt.Tree.is_lam(b) {
+      tt.Env.same_spelled(depth - 1, fuel - 1, e, g, up, a, b)
+    } else if tt.Tree.is_lam(b) && !tt.Tree.is_lam(a) {
+      match tt.Env.same_spelled(depth - 1, fuel - 1, e, g, up, b, a) {
+        yes(fuel, q, ok) => tt.Verdict.yes(fuel, tt.Same.turn(q)),
+        no(fuel) => tt.Verdict.no(fuel),
       }
     } else {
       ghost let _ = tt.below_below(g, up, 1);
@@ -245,8 +373,8 @@ rec {
           },
           _ => tt.Verdict.no(fuel),
         },
-        arm(c1, n1, b1, rest1) => match b {
-          arm(c2, n2, b2, rest2) => if c1 == c2 && n1 == n2 && 0 <= n1 && n1 <= 1000000 {
+        arm(c1, n1, _, b1, rest1) => match b {
+          arm(c2, n2, _, b2, rest2) => if c1 == c2 && n1 == n2 && 0 <= n1 && n1 <= 1000000 {
             ghost let _ = tt.below_below(g, up, n1);
             match tt.Env.same(depth - 1, fuel - 1, e, g, up + n1, b1, b2) {
               yes(fuel, qb, okb) => match tt.Env.same_parts(

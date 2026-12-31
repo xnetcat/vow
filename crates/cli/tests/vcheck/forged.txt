@@ -114,7 +114,7 @@ fn bad_field_count() -> tt.fine(
 fn x.fine() -> tt.fine(x.case(false, tt.Term.arm(2, 1, tt.Term.var(5), tt.Term.done)), 5) { auto }
 // A term with such a variable has no type, and no declaration brings it.
 fn bad_declared() -> tt.next(
-  x.first(), tt.Def.given(x.eq(tt.Term.var(y.max()))),
+  x.first(), tt.Def.given(x.eq(tt.Term.var(y.max())), tt.Body.none),
   tt.Proof.proof(tt.Term.sort(0), x.kind(), tt.Why.done)
 ) { auto }
 
@@ -267,5 +267,76 @@ fn x.unfold(d: tt.Def, b: tt.Term, of: i64) -> Bool {
 fn x.one() -> tt.Def { tt.Def.falls(tt.bool(), tt.Term.glob(2), 0, tt.Term.int(0)) }
 fn x.unfold_is() -> x.unfold(x.one(), tt.Term.glob(2), 30) { auto }
 fn bad_unfold() -> x.unfold(x.one(), tt.Term.glob(3), 30) { auto }
-fn bad_unfold_believed() -> x.unfold(tt.Def.given(tt.bool()), tt.Term.glob(2), 30) { auto }
+fn bad_unfold_believed() -> x.unfold(tt.Def.given(tt.bool(), tt.Body.none), tt.Term.glob(2), 30) { auto }
 fn bad_unfold_nothing() -> x.unfold(x.one(), tt.Term.glob(2), 31) { auto }
+
+// ----- Ownership -----
+
+// `H : Own`, and `g : (ref x: H) -> Bool`.
+fn x.owner() -> tt.Defs {
+  tt.Defs.more(
+    tt.Def.given(tt.Term.pi(tt.Mark.lent, tt.Term.glob(30), tt.bool()), tt.Body.none),
+    tt.Defs.more(tt.Def.given(tt.Term.own, tt.Body.type_), x.first())
+  )
+}
+// `fn f(k x: a) -> c { b }`, where `s` is the sort of `a`, `p` says that `c` is of the sort `r`, and `q` that `b` is of the type `c`.
+fn x.takes(
+  k: tt.Mark, s: tt.Term, a: tt.Term, r: tt.Term, c: tt.Term, p: tt.Why, b: tt.Term, q: tt.Why
+) -> Bool {
+  tt.stands(
+    x.owner(), tt.Def.fun(tt.Term.pi(k, a, c), b, 1, -1),
+    tt.Proof.proof(tt.Term.sort(0), tt.Why.pi(s, r, tt.Why.glob, p), tt.Why.lam(s, c, tt.Why.glob, q))
+  )
+}
+fn x.moves(k: tt.Mark, b: tt.Term, q: tt.Why) -> Bool {
+  x.takes(k, tt.Term.own, tt.Term.glob(30), tt.Term.own, tt.Term.glob(30), tt.Why.glob, b, q)
+}
+fn x.asks(k: tt.Mark, b: tt.Term, q: tt.Why) -> Bool {
+  x.takes(k, tt.Term.own, tt.Term.glob(30), tt.Term.sort(0), tt.bool(), tt.Why.glob, b, q)
+}
+fn x.moves_is() -> x.moves(tt.Mark.owned, tt.Term.var(0), tt.Why.var) { auto }
+fn x.asks_is() -> x.asks(
+  tt.Mark.lent, tt.Term.app(tt.Term.glob(31), tt.Term.var(0)),
+  tt.Why.app(tt.Mark.lent, tt.Term.glob(30), tt.bool(), tt.Why.glob, tt.Why.var)
+) { auto }
+// Lost, lent and lost, lent and returned, moved and returned, with the mark of a value that is copied, and `ref` where nothing is owned.
+fn bad_owner_lost() -> x.asks(tt.Mark.owned, tt.Term.glob(2), tt.Why.glob) { auto }
+fn bad_owner_lent() -> x.asks(
+  tt.Mark.owned, tt.Term.app(tt.Term.glob(31), tt.Term.var(0)),
+  tt.Why.app(tt.Mark.lent, tt.Term.glob(30), tt.bool(), tt.Why.glob, tt.Why.var)
+) { auto }
+fn bad_owner_returns() -> x.moves(tt.Mark.lent, tt.Term.var(0), tt.Why.var) { auto }
+fn bad_owner_twice() -> x.moves(
+  tt.Mark.owned, tt.Term.def(tt.Mark.owned, tt.Term.glob(30), tt.Term.var(0), tt.Term.var(1)),
+  tt.Why.def(tt.Term.own, tt.Term.glob(30), tt.Why.glob, tt.Why.var, tt.Why.var)
+) { auto }
+fn bad_owner_copies() -> x.moves(tt.Mark.many, tt.Term.var(0), tt.Why.var) { auto }
+fn bad_owner_of_bool() -> x.takes(
+  tt.Mark.lent, tt.Term.sort(0), tt.bool(), tt.Term.sort(0), tt.bool(), tt.Why.glob,
+  tt.Term.glob(2), tt.Why.glob
+) { auto }
+// `fn f(ref x: H) -> (y: Bool) -> Bool { fn(y) => g(x) }`: nobody knows how long the result needs `x`.
+fn bad_owner_hidden() -> x.takes(
+  tt.Mark.lent, tt.Term.own, tt.Term.glob(30), tt.Term.sort(0),
+  tt.Term.pi(tt.Mark.many, tt.bool(), tt.bool()),
+  tt.Why.pi(tt.Term.sort(0), tt.Term.sort(0), tt.Why.glob, tt.Why.glob),
+  tt.Term.lam(tt.Mark.many, tt.bool(), tt.Term.app(tt.Term.glob(31), tt.Term.var(1))),
+  tt.Why.lam(
+    tt.Term.sort(0), tt.bool(), tt.Why.glob,
+    tt.Why.app(tt.Mark.lent, tt.Term.glob(30), tt.bool(), tt.Why.glob, tt.Why.var)
+  )
+) { auto }
+// `g` as a function that consumes, in what runs. In a proof nobody owns anything, so there it is one.
+fn x.as_owner(proof: Bool) -> Bool {
+  tt.holds(
+    x.owner(),
+    tt.Why.marks(
+      tt.Term.pi(tt.Mark.lent, tt.Term.glob(30), tt.bool()), tt.Term.sort(0), tt.Why.glob,
+      tt.Why.pi(tt.Term.own, tt.Term.sort(0), tt.Why.glob, tt.Why.glob)
+    ),
+    proof, tt.Scope.empty,
+    tt.Claim.has(tt.Term.glob(31), tt.Term.pi(tt.Mark.owned, tt.Term.glob(30), tt.bool()))
+  )
+}
+fn x.as_owner_is() -> x.as_owner(true) { auto }
+fn bad_mark() -> x.as_owner(false) { auto }

@@ -54,6 +54,9 @@ fn tt.mark(b: i64) -> tt.Mark {
   }
 }
 
+// That of a parameter. 4: a `ref` one of which the result is a part.
+fn tt.param_mark(b: i64) -> tt.Mark { if b == 4 { tt.Mark.kept } else { tt.mark(b) } }
+
 // A term, and the place behind it.
 type tt.Got : Own { got(t: tt.Tree, at: i64) }
 fn tt.Got.bad() -> tt.Got { tt.Got.got(tt.Tree.done, -1) }
@@ -162,7 +165,7 @@ rec {
       } else if tag == 14 {
         tt.Got.alien(14, tt.move(a, 8))
       } else if tag == 15 {
-        tt.Got.got(tt.Tree.unsaid(tt.Place.place(a)), tt.behind_reason(s, a))
+        tt.Got.got(tt.Tree.unsaid(tt.Place.place(a, 0, 0)), tt.behind_reason(s, a))
       } else if tag == 16 {
         let b = tt.Names.pass(depth - 1, s, n, tt.move(a, 4), tt.u32(s, a), 5, 2);
         let b = tt.Names.pass(depth - 1, s, n, b, 1, 0, 1);
@@ -197,7 +200,7 @@ rec {
       } else {
         let got(b, a) = tt.Names.term(depth - 1, s, n, tt.move(tt.move(at, 8), m * 5));
         let got(rest, a) = tt.Names.arms(depth - 1, s, n, a, left - 1);
-        tt.Got.got(tt.Tree.arm(c, m, b, rest), a)
+        tt.Got.got(tt.Tree.arm(c, m, tt.Spot.spot(tt.move(at, 8)), b, rest), a)
       }
     }
   }
@@ -240,7 +243,7 @@ fn tt.Names.params(
   } else if left <= 0 || at < 0 {
     tt.Params.params(ps, -1)
   } else {
-    let k = tt.mark(tt.u8(s, at));
+    let k = tt.param_mark(tt.u8(s, at));
     let member = tt.Names.member(n, tt.u32(s, tt.move(at, 1)));
     let got(t, a) = tt.Names.term(tt.deep(), s, n, tt.move(at, 5));
     let t = if member {
@@ -262,6 +265,14 @@ fn tt.wrap(ref ps: vec.Vec(tt.Param), i: i64, erased: Bool, t: tt.Tree) -> tt.Tr
       param(k, a) => tt.Tree.pi(if erased { tt.Mark.erased } else { k }, tt.Tree.clone(a), t),
     };
     tt.wrap(ps, i - 1, erased, t)
+  }
+}
+// Whether the result is a part of one of the first `i` parameters.
+fn tt.any_kept(ref ps: vec.Vec(tt.Param), i: i64) -> Bool where i <= vec.len(ps) decreases i {
+  if i <= 0 {
+    false
+  } else {
+    match ref ps[i - 1] { param(k, _) => k == tt.Mark.kept } || tt.any_kept(ps, i - 1)
   }
 }
 // `f` with the `n` variables behind the innermost `after`.
@@ -343,7 +354,8 @@ fn tt.Names.function(
   let np = vec.len(ps);
   let how = if i64.and(bits, 1) == 1 {
     40
-  } else if i64.and(bits, 2) == 2 {
+  } else if i64.and(bits, 2) == 2 && (i64.and(bits, 16) == 16 || !tt.any_kept(ps, np)) {
+    // It lends from nothing, or to C.
     41
   } else if measured == 1 {
     42
@@ -353,6 +365,8 @@ fn tt.Names.function(
     44
   } else if group {
     45
+  } else if i64.and(bits, 32) == 32 {
+    48
   } else {
     0
   };
@@ -391,7 +405,9 @@ fn tt.Names.function(
       let ty = tt.wrap(ps, np, true, tt.Tree.eqn(ret, tt.call(tt.Tree.glob(next), np, 0), b));
       tt.Tree.free(m);
       tt.Params.free(ps);
-      tt.Items.items(n, vec.push(v, tt.Item.item(u, tt.Entry.given(ty), how, false)), a)
+      tt.Items.items(
+        n, vec.push(v, tt.Item.item(u, tt.Entry.given(ty, tt.Body.none), how, false)), a
+      )
     }
   } else {
     tt.Tree.free(ret);
@@ -453,7 +469,7 @@ fn tt.Names.declaration(ref s: Str, n: tt.Names, at: i64, next: i64) -> tt.Items
   } else if tag == 3 {
     let named(n, k) = tt.Names.give(n, tt.u32(s, a), next);
     let got(ty, a) = tt.Names.term(tt.deep(), s, n, tt.move(a, 4));
-    tt.Items.items(n, vec.push(v, tt.Item.item(k, tt.Entry.given(ty), 50, false)), a)
+    tt.Items.items(n, vec.push(v, tt.Item.item(k, tt.Entry.given(ty, tt.Body.none), 50, false)), a)
   } else if tag == 4 {
     let named(n, k) = tt.Names.give(n, tt.u32(s, a), next);
     let effects = tt.u8(s, tt.move(a, 4)) != 0;
@@ -461,7 +477,7 @@ fn tt.Names.declaration(ref s: Str, n: tt.Names, at: i64, next: i64) -> tt.Items
       s, n, vec.new(tt.Param), tt.move(a, 10), tt.u32(s, tt.move(a, 6))
     );
     let got(ret, a) = tt.Names.term(tt.deep(), s, n, a);
-    let lends = tt.u8(s, a) != 0;
+    let lends = tt.u8(s, a) != 0 && !tt.any_kept(ps, vec.len(ps));
     let ty = tt.wrap(ps, vec.len(ps), false, ret);
     tt.Params.free(ps);
     tt.Items.items(
@@ -469,7 +485,7 @@ fn tt.Names.declaration(ref s: Str, n: tt.Names, at: i64, next: i64) -> tt.Items
       vec.push(
         v,
         tt.Item.item(
-          k, tt.Entry.given(ty), if effects { 40 } else if lends { 41 } else { 51 },
+          k, tt.Entry.given(ty, tt.Body.none), if effects { 40 } else if lends { 41 } else { 51 },
           effects || lends
         ),
       ),
@@ -483,7 +499,7 @@ fn tt.Names.declaration(ref s: Str, n: tt.Names, at: i64, next: i64) -> tt.Items
     let got(sort, a) = tt.read_sort(s, a);
     let ty = tt.wrap(ps, vec.len(ps), false, sort);
     tt.Params.free(ps);
-    tt.Items.items(n, vec.push(v, tt.Item.item(k, tt.Entry.given(ty), 52, false)), a)
+    tt.Items.items(n, vec.push(v, tt.Item.item(k, tt.Entry.given(ty, tt.Body.type_), 52, false)), a)
   } else if tag == 9 {
     let named(n, k) = tt.Names.give(n, tt.u32(s, a), next);
     tt.Items.items(n, vec.push(v, tt.Item.item(k, tt.Entry.missing, 46, true)), tt.move(a, 4))
@@ -624,7 +640,7 @@ fn tt.starts(ref s: Str, ref with_: Str, i: i64) -> Bool where 0 <= i decreases 
 }
 fn tt.header(ref s: Str) -> tt.Header {
   let n = tt.Names.names(vec.new(Str), vec.new(i64));
-  if tt.starts(s, "vow-core 3\n", 0) {
+  if tt.starts(s, "vow-core 4\n", 0) {
     tt.read_names(s, n, map.new(), 15, tt.u32(s, 11))
   } else {
     tt.Header.header(n, -1)

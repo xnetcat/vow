@@ -44,7 +44,7 @@ fn tt.Tree.rests(ref t: tt.Tree, ref levels: vec.Vec(i64)) -> i64 {
       std.max(tt.Tree.rests(p, levels), tt.Tree.rests(arms, levels))
     ),
     // A `match` rests on the constructors of its type.
-    arm(c, _, b, rest) => std.max(
+    arm(c, _, _, b, rest) => std.max(
       tt.level_at(levels, c), std.max(tt.Tree.rests(b, levels), tt.Tree.rests(rest, levels))
     ),
     _ => 0,
@@ -53,7 +53,7 @@ fn tt.Tree.rests(ref t: tt.Tree, ref levels: vec.Vec(i64)) -> i64 {
 fn tt.Entry.rests(ref d: tt.Entry, ref levels: vec.Vec(i64)) -> i64 {
   match d {
     missing => 2,
-    given(ty) => tt.Tree.rests(ty, levels),
+    given(ty, _) => tt.Tree.rests(ty, levels),
     prim(_, ty) => tt.Tree.rests(ty, levels),
     fun(ty, b, _, _) => std.max(tt.Tree.rests(ty, levels), tt.Tree.rests(b, levels)),
     falls(ty, b, _, m) => std.max(
@@ -67,20 +67,20 @@ fn tt.Entry.rests(ref d: tt.Entry, ref levels: vec.Vec(i64)) -> i64 {
 fn tt.Entry.only_type(d: tt.Entry) -> tt.Entry {
   match d {
     missing => tt.Entry.missing,
-    given(ty) => tt.Entry.given(ty),
-    prim(_, ty) => tt.Entry.given(ty),
-    fun(ty, b, _, _) => {
+    given(ty, b) => tt.Entry.given(ty, b),
+    prim(_, ty) => tt.Entry.given(ty, tt.Body.none),
+    fun(ty, b, n, _) => {
       tt.Tree.free(b);
-      tt.Entry.given(ty)
+      tt.Entry.given(ty, tt.Body.some(n))
     },
-    falls(ty, b, _, m) => {
+    falls(ty, b, n, m) => {
       tt.Tree.free(b);
       tt.Tree.free(m);
-      tt.Entry.given(ty)
+      tt.Entry.given(ty, tt.Body.some(n))
     },
-    unfold(ty, _) => tt.Entry.given(ty),
-    data(ty, _, _) => tt.Entry.given(ty),
-    ctor(ty, _, _, _) => tt.Entry.given(ty),
+    unfold(ty, _) => tt.Entry.given(ty, tt.Body.none),
+    data(ty, _, _) => tt.Entry.given(ty, tt.Body.type_),
+    ctor(ty, _, _, _) => tt.Entry.given(ty, tt.Body.none),
   }
 }
 
@@ -119,6 +119,8 @@ fn tt.how(k: i64) -> Str {
     "too large"
   } else if k == 47 {
     "a type with bounds"
+  } else if k == 48 {
+    "a constant that is owned"
   } else if k == 50 {
     "an axiom"
   } else if k == 51 {
@@ -215,11 +217,25 @@ fn tt.Run.note(r: tt.Run, name: i64, kind: i64, level: i64, why: Str) -> tt.Run 
   }
 }
 
+// The reason of the declaration `d` for not being judged. A constant (48) is a value that is there once and only lent, so one that may not
+// be copied is no function for the rules here, and nothing may use it.
+fn tt.Env.how(ref e: tt.Env, ref d: tt.Entry, how: i64) -> i64 {
+  if how == 48 {
+    let g = tt.Near.empty;
+    let k = tt.Env.copied(e, g, tt.Entry.says(d));
+    tt.Near.free(g);
+    if k == tt.Sure.yes { 0 } else { 48 }
+  } else {
+    how
+  }
+}
 fn tt.Run.judge(r: tt.Run, i: tt.Item) -> tt.Run {
   match r {
     run(e, n, who, levels, counts, out) => {
       let item(name, d, how, off) = i;
       let rests = tt.Entry.rests(d, levels);
+      let how = tt.Env.how(e, d, how);
+      let off = off || how == 48;
       let named = name < 0;
       if vec.len(e.v) < 30 || 1000000000 <= vec.len(e.v) {
         tt.Entry.free(d);

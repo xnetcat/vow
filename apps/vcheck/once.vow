@@ -1,0 +1,756 @@
+// What the rules of uses.vow promise: on every way through a body an owned variable is consumed exactly once and not looked at after that,
+// and a borrowed one is never consumed. Nothing here runs.
+import "uses.vow";
+
+// ----- What happens to a variable on one way through a term -----
+
+// `lent`: it is looked at. `held`: it is lent, and stays so until the call that is being put together has run. `taken`: it is consumed.
+type tt.Event { lent, held, taken }
+// The first one first. `stop`: here the way ends, in a `match` without arms.
+type tt.Events { none, stop, more(e: tt.Event, rest: tt.Events) }
+
+fn tt.join(a: tt.Events, b: tt.Events) -> tt.Events {
+  match a {
+    none => b,
+    stop => tt.Events.stop,
+    more(e, rest) => tt.Events.more(e, tt.join(rest, b)),
+  }
+}
+fn tt.one(e: tt.Event) -> tt.Events { tt.Events.more(e, tt.Events.none) }
+fn tt.stops(a: tt.Events) -> Bool {
+  match a {
+    none => false,
+    stop => true,
+    more(_, rest) => tt.stops(rest),
+  }
+}
+fn tt.is_empty(a: tt.Events) -> Bool {
+  match a {
+    none => true,
+    _ => false,
+  }
+}
+// Whether it is only looked at. `calling`: also for a call that has not run.
+fn tt.only_lent(a: tt.Events, calling: Bool) -> Bool {
+  match a {
+    none => true,
+    stop => false,
+    more(e, rest) => match e {
+      lent => tt.only_lent(rest, calling),
+      held => calling && tt.only_lent(rest, calling),
+      taken => false,
+    },
+  }
+}
+// Whether it is consumed exactly once, and nothing comes after that.
+fn tt.once(a: tt.Events) -> Bool {
+  match a {
+    more(e, rest) => match e {
+      lent => tt.once(rest),
+      held => false,
+      taken => tt.is_empty(rest),
+    },
+    _ => false,
+  }
+}
+
+// The call runs: what it holds is looked at then, and is free afterwards.
+fn tt.holds_any(a: tt.Events) -> Bool {
+  match a {
+    more(e, rest) => match e {
+      held => true,
+      _ => tt.holds_any(rest),
+    },
+    _ => false,
+  }
+}
+fn tt.freed(a: tt.Events) -> tt.Events {
+  match a {
+    more(e, rest) => tt.Events.more(
+      match e {
+        held => tt.Event.lent,
+        _ => e,
+      },
+      tt.freed(rest)
+    ),
+    _ => a,
+  }
+}
+fn tt.runs(a: tt.Events) -> tt.Events {
+  if tt.holds_any(a) { tt.join(tt.freed(a), tt.one(tt.Event.lent)) } else { a }
+}
+
+// One way through a term: `here` says of the arms of a `match` whether it is the first one. The two parts of a term have their own ways.
+type tt.Way { end, way(here: Bool, a: tt.Way, b: tt.Way) }
+fn tt.Way.here(w: tt.Way) -> Bool {
+  match w {
+    end => true,
+    way(h, _, _) => h,
+  }
+}
+fn tt.Way.first(w: tt.Way) -> tt.Way {
+  match w {
+    end => tt.Way.end,
+    way(_, a, _) => a,
+  }
+}
+fn tt.Way.second(w: tt.Way) -> tt.Way {
+  match w {
+    end => tt.Way.end,
+    way(_, _, b) => b,
+  }
+}
+
+// A variable that stands at `at`.
+fn tt.event(r: tt.Role, at: tt.At) -> tt.Events {
+  match r {
+    other => tt.Events.none,
+    holds => tt.one(
+      match at {
+        called(_) => tt.Event.held,
+        function => tt.Event.lent,
+        _ => tt.Event.taken,
+      },
+    ),
+    _ => tt.one(
+      match at {
+        view => tt.Event.lent,
+        params(_, lent) => if lent { tt.Event.lent } else { tt.Event.taken },
+        _ => tt.Event.taken,
+      },
+    ),
+  }
+}
+// The argument `x` of `f(x)` at `at`, in which `a` happens: a view of the variable, and a function that borrows it, are held by the call.
+fn tt.given_to(l: tt.Defs, g: tt.Around, x: tt.Term, at: tt.At, a: tt.Events) -> tt.Events {
+  match at {
+    view => if tt.is_part_of(l, g, x) { tt.join(a, tt.one(tt.Event.held)) } else { a },
+    function => if tt.is_fun(g, x) && tt.only_lent(a, false) && !tt.is_empty(a) {
+      tt.join(a, tt.one(tt.Event.held))
+    } else {
+      a
+    },
+    _ => a,
+  }
+}
+fn tt.when_called(at: tt.At, a: tt.Events) -> tt.Events {
+  match at {
+    called(_) => a,
+    _ => tt.runs(a),
+  }
+}
+// A `match` or a `let ref` that looks at a part of the variable.
+fn tt.when_looked(part: Bool, a: tt.Events) -> tt.Events {
+  if part { tt.runs(tt.join(a, tt.one(tt.Event.held))) } else { a }
+}
+
+// What happens to the variable on the way `w` through `t`, from left to right. The scopes are those of `tt.use`. What a function does stands
+// where the function does.
+fn tt.trace(l: tt.Defs, g: tt.Around, t: tt.Term, at: tt.At, ty: tt.Term, w: tt.Way) -> tt.Events {
+  match t {
+    var(i) => tt.event(tt.role(g, i), at),
+    lam(_, a, b) => tt.trace(
+      l, tt.Around.more(tt.Role.other, tt.of_param(a), g), b, tt.At.body(at), tt.Term.done, w
+    ),
+    app(f, x) => {
+      let to = tt.place_of(l, g, f, x, tt.At.is_lent(at));
+      tt.when_called(
+        at,
+        tt.join(
+          tt.trace(l, g, f, tt.At.called(tt.At.is_lent(at)), tt.Term.done, tt.Way.first(w)),
+          tt.given_to(
+            l, g, x, to,
+            if tt.At.is_nowhere(to) {
+              tt.Events.none
+            } else {
+              tt.trace(l, g, x, to, tt.Term.done, tt.Way.second(w))
+            },
+          ),
+        ),
+      )
+    },
+    def(k, a, v, b) => {
+      let end = tt.At.end(tt.At.is_lent(at));
+      match k {
+        erased => tt.trace(
+          l, tt.Around.more(tt.Role.other, tt.of_let(k, a), g), b, end, tt.Term.done,
+          tt.Way.second(w)
+        ),
+        lent => {
+          let part = tt.is_part_of(l, g, v);
+          tt.join(
+            tt.when_looked(part, tt.trace(l, g, v, tt.At.view, tt.Term.done, tt.Way.first(w))),
+            tt.trace(
+              l, tt.Around.more(tt.part_if(l, g, part, a), tt.of_let(k, a), g), b, end,
+              tt.Term.done, tt.Way.second(w)
+            ),
+          )
+        },
+        _ => tt.join(
+          tt.trace(l, g, v, tt.At.function, tt.Term.done, tt.Way.first(w)),
+          tt.trace(
+            l,
+            tt.Around.more(
+              tt.role_if(
+                tt.use(l, g, v, tt.At.function, tt.Term.done) == tt.Use.lent && tt.is_fun(g, v),
+                tt.Role.holds
+              ),
+              tt.of_let(tt.Mark.many, a), g
+            ),
+            b, end, tt.Term.done, tt.Way.second(w)
+          ),
+        ),
+      }
+    },
+    elim(_, _, _, _, _, d) => tt.trace(l, g, d, tt.At.value, tt.Term.done, w),
+    case(h, look, s, a, _, arms) => if look {
+      if tt.At.is_lent(at) && tt.reads(h, arms) {
+        tt.trace(l, g, s, tt.At.view, tt.Term.done, tt.Way.first(w))
+      } else {
+        let part = tt.is_part_of(l, g, s);
+        tt.join(
+          tt.when_looked(part, tt.trace(l, g, s, tt.At.view, tt.Term.done, tt.Way.first(w))),
+          tt.trace(l, g, arms, tt.At.arms(part, h, tt.At.is_lent(at)), a, tt.Way.second(w))
+        )
+      }
+    } else {
+      tt.join(
+        tt.trace(l, g, s, tt.At.value, tt.Term.done, tt.Way.first(w)),
+        tt.trace(l, g, arms, tt.At.arms(false, h, tt.At.is_lent(at)), a, tt.Way.second(w))
+      )
+    },
+    arm(c, _, b, rest) => match at {
+      arms(part, h, lent) => if tt.Way.here(w) {
+        tt.trace(
+          l, tt.equated(h, tt.among(l, g, g, tt.fields_of(l, c), ty, 0, part)), b, tt.At.end(lent),
+          tt.Term.done, tt.Way.first(w)
+        )
+      } else {
+        tt.trace(l, g, rest, at, ty, tt.Way.second(w))
+      },
+      _ => tt.Events.none,
+    },
+    done => tt.Events.stop,
+    _ => tt.Events.none,
+  }
+}
+
+// ----- Each use says what happens -----
+
+fn tt.fits_use(u: tt.Use, a: tt.Events) -> Bool {
+  tt.stops(a) || match u {
+    none => tt.is_empty(a),
+    lent => tt.only_lent(a, false),
+    held => tt.only_lent(a, true),
+    taken => tt.once(a),
+    never => false,
+    wrong => true,
+    open => true,
+  }
+}
+
+fn tt.join_stops(a: tt.Events, b: tt.Events) -> tt.stops(tt.join(a, b))
+  where tt.stops(a) || tt.stops(b) {
+  match a {
+    more(_, rest) => tt.join_stops(rest, b),
+    _ => auto,
+  }
+}
+fn tt.join_none(a: tt.Events) -> Eq(tt.Events, tt.join(a, tt.Events.none), a) {
+  match a {
+    more(_, rest) => {
+      ghost let _ = tt.join_none(rest);
+      auto
+    },
+    _ => auto,
+  }
+}
+fn tt.wider(a: tt.Events, c: Bool, d: Bool) -> tt.only_lent(a, c || d) where tt.only_lent(a, d) {
+  match a {
+    more(e, rest) => match e {
+      taken => auto,
+      _ => {
+        ghost let _ = tt.wider(rest, c, d);
+        auto
+      },
+    },
+    _ => auto,
+  }
+}
+fn tt.join_lent(a: tt.Events, b: tt.Events, c: Bool, d: Bool) -> tt.only_lent(tt.join(a, b), c || d)
+  where tt.only_lent(a, c), tt.only_lent(b, d) {
+  match a {
+    none => tt.wider(b, c, d),
+    stop => auto,
+    more(e, rest) => match e {
+      lent => {
+        ghost let _ = tt.join_lent(rest, b, c, d);
+        auto
+      },
+      held => {
+        ghost let _ = tt.join_lent(rest, b, c, d);
+        auto
+      },
+      taken => auto,
+    },
+  }
+}
+fn tt.join_once(a: tt.Events, b: tt.Events) -> tt.once(tt.join(a, b))
+  where tt.only_lent(a, false), tt.once(b) {
+  match a {
+    none => auto,
+    stop => auto,
+    more(e, rest) => match e {
+      lent => {
+        ghost let _ = tt.join_once(rest, b);
+        auto
+      },
+      _ => auto,
+    },
+  }
+}
+
+// `a` without the calls that have not run looks as if only looked at.
+fn tt.freed_lent(a: tt.Events) -> tt.only_lent(tt.freed(a), false) where tt.only_lent(a, true) {
+  match a {
+    more(e, rest) => match e {
+      taken => auto,
+      _ => {
+        ghost let _ = tt.freed_lent(rest);
+        auto
+      },
+    },
+    _ => auto,
+  }
+}
+fn tt.holds_not(a: tt.Events) -> Eq(Bool, tt.holds_any(a), false)
+  where tt.only_lent(a, false) || tt.once(a) || tt.is_empty(a) {
+  match a {
+    more(e, rest) => match e {
+      lent => {
+        ghost let _ = tt.holds_not(rest);
+        auto
+      },
+      held => auto,
+      taken => match rest { _ => auto },
+    },
+    _ => auto,
+  }
+}
+fn tt.lent_free(a: tt.Events) -> tt.only_lent(a, false)
+  where tt.only_lent(a, true), !tt.holds_any(a) {
+  match a {
+    more(e, rest) => match e {
+      lent => {
+        ghost let _ = tt.lent_free(rest);
+        auto
+      },
+      _ => auto,
+    },
+    _ => auto,
+  }
+}
+fn tt.freed_stops(a: tt.Events) -> tt.stops(tt.freed(a)) where tt.stops(a) {
+  match a {
+    more(_, rest) => tt.freed_stops(rest),
+    _ => auto,
+  }
+}
+fn tt.more_lent(a: tt.Events) -> tt.only_lent(a, true) where tt.only_lent(a, false) {
+  match a {
+    more(e, rest) => match e {
+      lent => tt.more_lent(rest),
+      _ => auto,
+    },
+    _ => auto,
+  }
+}
+
+fn tt.then_fits(
+  u: tt.Use, v: tt.Use, a: tt.Events, b: tt.Events
+) -> tt.fits_use(tt.then(u, v), tt.join(a, b))
+  where tt.fits_use(u, a), tt.fits_use(v, b) {
+  if tt.stops(a) || tt.stops(b) {
+    ghost let _ = tt.join_stops(a, b);
+    auto
+  } else {
+    match u {
+      none => match a {
+        none => auto,
+        _ => auto,
+      },
+      lent => match v {
+        none => match b {
+          none => {
+            ghost let _ = tt.join_none(a);
+            auto
+          },
+          _ => auto,
+        },
+        lent => {
+          ghost let _ = tt.join_lent(a, b, false, false);
+          auto
+        },
+        held => {
+          ghost let _ = tt.join_lent(a, b, false, true);
+          auto
+        },
+        taken => {
+          ghost let _ = tt.join_once(a, b);
+          auto
+        },
+        _ => auto,
+      },
+      held => match v {
+        none => match b {
+          none => {
+            ghost let _ = tt.join_none(a);
+            auto
+          },
+          _ => auto,
+        },
+        lent => {
+          ghost let _ = tt.join_lent(a, b, true, false);
+          auto
+        },
+        held => {
+          ghost let _ = tt.join_lent(a, b, true, true);
+          auto
+        },
+        _ => auto,
+      },
+      taken => match v {
+        none => match b {
+          none => {
+            ghost let _ = tt.join_none(a);
+            auto
+          },
+          _ => auto,
+        },
+        _ => auto,
+      },
+      _ => auto,
+    }
+  }
+}
+fn tt.runs_fits(u: tt.Use, a: tt.Events) -> tt.fits_use(tt.let_go(u), tt.runs(a))
+  where tt.fits_use(u, a) {
+  if tt.stops(a) {
+    ghost let _ = tt.freed_stops(a);
+    ghost let _ = tt.join_stops(tt.freed(a), tt.one(tt.Event.lent));
+    auto
+  } else {
+    match u {
+      held => if tt.holds_any(a) {
+        ghost let _ = tt.freed_lent(a);
+        ghost let _ = tt.join_lent(tt.freed(a), tt.one(tt.Event.lent), false, false);
+        auto
+      } else {
+        ghost let _ = tt.lent_free(a);
+        auto
+      },
+      wrong => auto,
+      open => auto,
+      never => auto,
+      _ => {
+        ghost let _ = tt.holds_not(a);
+        auto
+      },
+    }
+  }
+}
+fn tt.event_fits(r: tt.Role, at: tt.At) -> tt.fits_use(tt.stood(r, at), tt.event(r, at)) {
+  match r {
+    other => auto,
+    _ => match at {
+      params(_, lent) => if lent { auto } else { auto },
+      _ => auto,
+    },
+  }
+}
+fn tt.closure_fits(at: tt.At, u: tt.Use, a: tt.Events) -> tt.fits_use(tt.closure(at, u), a)
+  where tt.fits_use(u, a) {
+  match at {
+    params(_, _) => auto,
+    inside => auto,
+    function => match u { _ => auto },
+    _ => match u { _ => auto },
+  }
+}
+fn tt.if_fits(b: Bool, u: tt.Use, a: tt.Events, ghost ok: tt.fits_use(u, a)) -> tt.fits_use(
+  if b { tt.Use.none } else { u }, if b { tt.Events.none } else { a }
+) {
+  if b { auto } else { auto }
+}
+fn tt.called_fits(
+  at: tt.At, u: tt.Use, a: tt.Events, o: tt.Sure
+) -> tt.fits_use(tt.whole(at, u, o), tt.when_called(at, a))
+  where tt.fits_use(u, a) {
+  ghost let _ = tt.runs_fits(u, a);
+  match at { _ => auto }
+}
+fn tt.looked_fits(
+  part: Bool, u: tt.Use, a: tt.Events
+) -> tt.fits_use(tt.looked(part, u), tt.when_looked(part, a))
+  where tt.fits_use(u, a) {
+  if part {
+    ghost let _ = tt.then_fits(u, tt.Use.held, a, tt.one(tt.Event.held));
+    tt.runs_fits(tt.then(u, tt.Use.held), tt.join(a, tt.one(tt.Event.held)))
+  } else {
+    auto
+  }
+}
+fn tt.either_fits(u: tt.Use, v: tt.Use, a: tt.Events) -> tt.fits_use(tt.either(u, v), a)
+  where tt.fits_use(u, a) || tt.fits_use(v, a) {
+  if tt.stops(a) {
+    auto
+  } else if tt.is_empty(a) {
+    match a {
+      none => match u { _ => match v { _ => auto } },
+      _ => auto,
+    }
+  } else if tt.only_lent(a, false) {
+    ghost let _ = tt.more_lent(a);
+    match u { _ => match v { _ => auto } }
+  } else {
+    match u { _ => match v { _ => auto } }
+  }
+}
+fn tt.arm_fits(
+  u: tt.Use, v: tt.Use, a: tt.Events, b: tt.Events, here: Bool
+) -> tt.fits_use(tt.either(u, v), if here { a } else { b })
+  where tt.fits_use(u, a), tt.fits_use(v, b) {
+  if here { tt.either_fits(u, v, a) } else { tt.either_fits(u, v, b) }
+}
+fn tt.taken_not_lent(a: tt.Events) -> Eq(Bool, tt.only_lent(a, false), false) where tt.once(a) {
+  match a {
+    more(e, rest) => match e {
+      lent => {
+        ghost let _ = tt.taken_not_lent(rest);
+        auto
+      },
+      _ => auto,
+    },
+    _ => auto,
+  }
+}
+fn tt.given_fits(
+  l: tt.Defs, g: tt.Around, f: tt.Term, x: tt.Term, at: tt.At, u: tt.Use, a: tt.Events
+) -> tt.fits_use(tt.passed(l, g, f, x, at, u), tt.given_to(l, g, x, at, a))
+  where tt.fits_use(u, a) {
+  match at {
+    view => if tt.is_part_of(l, g, x) {
+      ghost let _ = tt.then_fits(u, tt.Use.held, a, tt.one(tt.Event.held));
+      auto
+    } else {
+      auto
+    },
+    function => if tt.is_fun(g, x) {
+      if tt.stops(a) {
+        ghost let _ = tt.join_stops(a, tt.one(tt.Event.held));
+        auto
+      } else if tt.only_lent(a, false) && !tt.is_empty(a) {
+        ghost let _ = tt.join_lent(a, tt.one(tt.Event.held), false, true);
+        ghost let _ = tt.more_lent(a);
+        ghost let _ = tt.then_fits(u, tt.Use.held, a, tt.one(tt.Event.held));
+        match u {
+          taken => {
+            ghost let _ = tt.taken_not_lent(a);
+            auto
+          },
+          _ => auto,
+        }
+      } else {
+        match u { _ => auto }
+      }
+    } else {
+      auto
+    },
+    _ => auto,
+  }
+}
+
+// What `tt.use` says of a term is so on every way through it.
+fn tt.use_fits(
+  l: tt.Defs, g: tt.Around, t: tt.Term, at: tt.At, ty: tt.Term, w: tt.Way
+) -> tt.fits_use(tt.use(l, g, t, at, ty), tt.trace(l, g, t, at, ty, w)) {
+  match t {
+    var(i) => tt.event_fits(tt.role(g, i), at),
+    lam(_, a, b) => {
+      let h = tt.Around.more(tt.Role.other, tt.of_param(a), g);
+      ghost let ih = tt.use_fits(l, h, b, tt.At.body(at), tt.Term.done, w);
+      tt.closure_fits(
+        at, tt.use(l, h, b, tt.At.body(at), tt.Term.done),
+        tt.trace(l, h, b, tt.At.body(at), tt.Term.done, w)
+      )
+    },
+    app(f, x) => {
+      let to = tt.place_of(l, g, f, x, tt.At.is_lent(at));
+      let c = tt.At.called(tt.At.is_lent(at));
+      let u = tt.use(l, g, f, c, tt.Term.done);
+      let a = tt.trace(l, g, f, c, tt.Term.done, tt.Way.first(w));
+      let v = if tt.At.is_nowhere(to) { tt.Use.none } else { tt.use(l, g, x, to, tt.Term.done) };
+      let b = if tt.At.is_nowhere(to) {
+        tt.Events.none
+      } else {
+        tt.trace(l, g, x, to, tt.Term.done, tt.Way.second(w))
+      };
+      ghost let i1 = tt.use_fits(l, g, f, c, tt.Term.done, tt.Way.first(w));
+      ghost let i2 = tt.use_fits(l, g, x, to, tt.Term.done, tt.Way.second(w));
+      ghost let i3: tt.fits_use(v, b) = tt.if_fits(
+        tt.At.is_nowhere(to), tt.use(l, g, x, to, tt.Term.done),
+        tt.trace(l, g, x, to, tt.Term.done, tt.Way.second(w)), i2
+      );
+      ghost let i4 = tt.given_fits(l, g, f, x, to, v, b);
+      ghost let i5 = tt.then_fits(u, tt.passed(l, g, f, x, to, v), a, tt.given_to(l, g, x, to, b));
+      tt.called_fits(
+        at, tt.then(u, tt.passed(l, g, f, x, to, v)), tt.join(a, tt.given_to(l, g, x, to, b)),
+        tt.complete(tt.awaits(l, g, tt.Term.app(f, x)))
+      )
+    },
+    def(k, a, v, b) => {
+      let end = tt.At.end(tt.At.is_lent(at));
+      match k {
+        erased => tt.use_fits(
+          l, tt.Around.more(tt.Role.other, tt.of_let(tt.Mark.erased, a), g), b, end, tt.Term.done,
+          tt.Way.second(w)
+        ),
+        lent => {
+          let part = tt.is_part_of(l, g, v);
+          let h = tt.Around.more(tt.part_if(l, g, part, a), tt.of_let(tt.Mark.lent, a), g);
+          let u = tt.use(l, g, v, tt.At.view, tt.Term.done);
+          let e = tt.trace(l, g, v, tt.At.view, tt.Term.done, tt.Way.first(w));
+          ghost let i1 = tt.use_fits(l, g, v, tt.At.view, tt.Term.done, tt.Way.first(w));
+          ghost let i2 = tt.use_fits(l, h, b, end, tt.Term.done, tt.Way.second(w));
+          ghost let i3 = tt.looked_fits(part, u, e);
+          tt.then_fits(
+            tt.looked(part, u), tt.use(l, h, b, end, tt.Term.done), tt.when_looked(part, e),
+            tt.trace(l, h, b, end, tt.Term.done, tt.Way.second(w))
+          )
+        },
+        _ => {
+          let u = tt.use(l, g, v, tt.At.function, tt.Term.done);
+          let h = tt.Around.more(
+            tt.role_if(u == tt.Use.lent && tt.is_fun(g, v), tt.Role.holds),
+            tt.of_let(tt.Mark.many, a), g
+          );
+          ghost let i1 = tt.use_fits(l, g, v, tt.At.function, tt.Term.done, tt.Way.first(w));
+          ghost let i2 = tt.use_fits(l, h, b, end, tt.Term.done, tt.Way.second(w));
+          tt.then_fits(
+            u, tt.use(l, h, b, end, tt.Term.done),
+            tt.trace(l, g, v, tt.At.function, tt.Term.done, tt.Way.first(w)),
+            tt.trace(l, h, b, end, tt.Term.done, tt.Way.second(w))
+          )
+        },
+      }
+    },
+    elim(_, _, _, _, _, d) => tt.use_fits(l, g, d, tt.At.value, tt.Term.done, w),
+    case(h, look, s, a, _, arms) => {
+      let lent = tt.At.is_lent(at);
+      if look {
+        ghost let i1 = tt.use_fits(l, g, s, tt.At.view, tt.Term.done, tt.Way.first(w));
+        if lent && tt.reads(h, arms) {
+          auto
+        } else {
+          let part = tt.is_part_of(l, g, s);
+          let u = tt.use(l, g, s, tt.At.view, tt.Term.done);
+          let e = tt.trace(l, g, s, tt.At.view, tt.Term.done, tt.Way.first(w));
+          ghost let i2 = tt.use_fits(l, g, arms, tt.At.arms(part, h, lent), a, tt.Way.second(w));
+          ghost let i3 = tt.looked_fits(part, u, e);
+          ghost let i4 = tt.then_fits(
+            tt.looked(part, u), tt.use(l, g, arms, tt.At.arms(part, h, lent), a),
+            tt.when_looked(part, e),
+            tt.trace(l, g, arms, tt.At.arms(part, h, lent), a, tt.Way.second(w))
+          );
+          auto
+        }
+      } else {
+        ghost let i1 = tt.use_fits(l, g, s, tt.At.value, tt.Term.done, tt.Way.first(w));
+        ghost let i2 = tt.use_fits(l, g, arms, tt.At.arms(false, h, lent), a, tt.Way.second(w));
+        ghost let i4 = tt.then_fits(
+          tt.use(l, g, s, tt.At.value, tt.Term.done),
+          tt.use(l, g, arms, tt.At.arms(false, h, lent), a),
+          tt.trace(l, g, s, tt.At.value, tt.Term.done, tt.Way.first(w)),
+          tt.trace(l, g, arms, tt.At.arms(false, h, lent), a, tt.Way.second(w))
+        );
+        auto
+      }
+    },
+    arm(c, _, b, rest) => match at {
+      arms(part, h, lent) => {
+        let i = tt.equated(h, tt.among(l, g, g, tt.fields_of(l, c), ty, 0, part));
+        let u = tt.use(l, i, b, tt.At.end(lent), tt.Term.done);
+        let v = tt.use(l, g, rest, tt.At.arms(part, h, lent), ty);
+        ghost let i1 = tt.use_fits(l, i, b, tt.At.end(lent), tt.Term.done, tt.Way.first(w));
+        ghost let i2 = tt.use_fits(l, g, rest, tt.At.arms(part, h, lent), ty, tt.Way.second(w));
+        tt.arm_fits(
+          u, v, tt.trace(l, i, b, tt.At.end(lent), tt.Term.done, tt.Way.first(w)),
+          tt.trace(l, g, rest, tt.At.arms(part, h, lent), ty, tt.Way.second(w)), tt.Way.here(w)
+        )
+      },
+      _ => auto,
+    },
+    done => auto,
+    _ => auto,
+  }
+}
+
+// ----- What is promised -----
+
+// On every way through `b` that does not stop, an owned variable that `tt.owns` lets pass is consumed exactly once, and nothing looks at it
+// after that. `h` is the scope in which it is the variable that is looked at.
+fn tt.settled_once(
+  l: tt.Defs, h: tt.Around, b: tt.Term, at: tt.At, out: Bool, w: tt.Way,
+  ghost ok: Eq(
+    tt.Sure, tt.settled(tt.Mark.owned, tt.use(l, h, b, at, tt.Term.done), out), tt.Sure.yes
+  ),
+) -> tt.stops(tt.trace(l, h, b, at, tt.Term.done, w))
+  || tt.once(tt.trace(l, h, b, at, tt.Term.done, w)) {
+  ghost let i = tt.use_fits(l, h, b, at, tt.Term.done, w);
+  match tt.use(l, h, b, at, tt.Term.done) with e { _ => auto }
+}
+// One that is borrowed is only looked at.
+fn tt.settled_lent(
+  l: tt.Defs, h: tt.Around, b: tt.Term, at: tt.At, out: Bool, w: tt.Way,
+  ghost ok: Eq(
+    tt.Sure, tt.settled(tt.Mark.lent, tt.use(l, h, b, at, tt.Term.done), out), tt.Sure.yes
+  ),
+) -> tt.stops(tt.trace(l, h, b, at, tt.Term.done, w))
+  || tt.only_lent(tt.trace(l, h, b, at, tt.Term.done, w), false) {
+  ghost let i = tt.use_fits(l, h, b, at, tt.Term.done, w);
+  match tt.use(l, h, b, at, tt.Term.done) with e { _ => auto }
+}
+fn tt.both_yes(a: tt.Sure, b: tt.Sure, ghost ok: Eq(tt.Sure, tt.both(a, b), tt.Sure.yes)) -> Eq(
+  Bool, a == tt.Sure.yes && b == tt.Sure.yes, true
+) {
+  match a { _ => match b { _ => auto } }
+}
+// So it is with the owned parameter of a function.
+fn tt.param_once(
+  l: tt.Defs, g: tt.Around, a: tt.Term, b: tt.Term, at: tt.At, look: Bool, ty: tt.Term, w: tt.Way,
+  ghost ok: Eq(tt.Sure, tt.owns(l, g, tt.Term.lam(tt.Mark.owned, a, b), at, look, ty), tt.Sure.yes)
+) -> tt.stops(
+  tt.trace(l, tt.Around.more(tt.Role.itself, tt.of_param(a), g), b, tt.At.body(at), tt.Term.done, w)
+)
+  || tt.once(
+    tt.trace(
+      l, tt.Around.more(tt.Role.itself, tt.of_param(a), g), b, tt.At.body(at), tt.Term.done, w
+    ),
+  ) {
+  let to = tt.At.body(at);
+  let h = tt.Around.more(tt.Role.itself, tt.of_param(a), g);
+  let out = (tt.At.is_lent(to) && !(tt.Mark.owned == tt.Mark.kept)) && tt.is_part_of(l, h, b);
+  let here = tt.sure(!tt.At.is_view(at) && (!(tt.Mark.owned == tt.Mark.kept) || tt.At.is_lent(to)));
+  let kept = tt.settled(tt.Mark.owned, tt.use(l, h, b, to, tt.Term.done), out);
+  let rest = tt.owns(
+    l, tt.Around.more(tt.Role.other, tt.of_param(a), g), b, to, false, tt.Term.done
+  );
+  let lends = tt.lends_well(l, g, tt.Mark.owned, a, at);
+  ghost let one: Eq(tt.Sure, tt.both(here, tt.both(lends, tt.both(kept, rest))), tt.Sure.yes) = ok;
+  ghost let _ = tt.both_yes(here, tt.both(lends, tt.both(kept, rest)), one);
+  ghost let two: Eq(tt.Sure, tt.both(lends, tt.both(kept, rest)), tt.Sure.yes) = auto;
+  ghost let _ = tt.both_yes(lends, tt.both(kept, rest), two);
+  ghost let three: Eq(tt.Sure, tt.both(kept, rest), tt.Sure.yes) = auto;
+  ghost let _ = tt.both_yes(kept, rest, three);
+  tt.settled_once(l, h, b, to, out, w, auto)
+}
