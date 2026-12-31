@@ -28,7 +28,7 @@ A program does the same as on the other targets. What of Windows shows through:
 | Locks of files | `fs.lock` is `LockFileEx`, on the same bytes as SQLite. Others get the error 16 when they read bytes that have a `write` lock or write bytes that have any. A part of a `write` lock cannot be given back or become `read`: that is the error 38, and nothing changes. A `read` lock is given back for a moment while it becomes `write`; if another program takes the bytes just then, that is the error 37 and the lock is gone. `fs.find_lock` takes the lock for a moment to see whether it can. |
 | Arguments of programs | `std/process.vow` writes the one text that Windows gives a program so that `CommandLineToArgvW` and the C library find each argument in it as it was. A program that takes the text apart in another way may find others. |
 | `.bat` and `.cmd` | run in `cmd.exe`, which would take orders out of an argument. One with a `"`, a `%` or the end of a line is the error 22, and so is one that ends with `\` and has a blank or a sign in it. All others arrive as they are. |
-| How a program ended | is `exited(status)`. The status is at most 16777215; a larger one, and -1, is 255. An exception is the signal that it is elsewhere, such as `killed(11)`. `process.signal` with 9 or 15 ends it, and `killed(n)` says so. Of the group of a `process.group`, 1, 2, 3 and 15 are a Ctrl-Break, which the programs in it can wait for; others end them. If no program of the group is at the console of this one, nobody would hear it, and all signals end them. If only some are, the others hear nothing. |
+| How a program ended | is `exited(status)`. The status is at most 16777215; a larger one, and -1, is 255. An exception is the signal that it is elsewhere, such as `killed(11)`. `process.signal` with 9 or 15 ends it, and `killed(n)` says so. Of the group of a `process.group`, 1, 2, 3 and 15 are a Ctrl-Break, which the programs in it can wait for; others end them. If no program of the group is at the console of this one, nobody would hear it, and all signals end them. If only some are, the others hear nothing. A program that Windows is still loading could miss the request, so it is ended: it has run nothing of its own yet. Only one that another program of the group starts in the same moment can miss it and run on. |
 | `process.shell` | needs a `/bin/sh`, which Windows does not have. `process.command("cmd")` with `/c` starts a line for `cmd.exe`. |
 | `std/pty.vow` | is a ConPTY. Windows draws anew what the program wrote, so the bytes differ from those of the program and the picture is the same. When the window is closed, the program that was started in it gets a `SIGTERM`, and is ended if it is still there 6 seconds later. |
 | 0.0.0.0 and `::` | are this machine for whoever connects or sends there, as on Linux |
@@ -96,17 +96,20 @@ A routine of `x86win.rs` leads from the registers of Vow to those of the Microso
   the handler of Ctrl-Break and of the window that closes write them back.
 - *A terminal for a program* is a ConPTY between two pipes. A thread waits for each program in it and closes the ConPTY after the last one, since only then the output ends. When the window goes first,
   the same thread ends the program after 6 seconds: Windows tells the programs of a console that it is closed, but does not reach one that is just starting.
+- *A Ctrl-Break that nobody hears.* A new program is in the list of the console before it can hear one, and `GenerateConsoleCtrlEvent` says that it went well in any case. On busy machines with Windows 11 on ARM64
+  (build 26200) and Windows Server 2025, 746 of 21,298 requests in the first 60 ms of a program were lost, each sent while the flag `ProcessInitializing` was set in the block that the process has about itself (`PEB`). None was lost after that.
+  `end_beginners` in `system.rt` reads the flag before it asks. The block is not documented by Microsoft. If it cannot be read, the program counts as one that has begun.
 
 ### ARM64
 
 `--target windows-arm64` makes a program for Windows 11 on ARM64. The code of the program and most of the runtime are those of Linux and macOS on ARM64 (`a64opt.rs`, `a64rt.rs`, `a64par.rs`).
 `system.rt` is the same text; `x86win/arm64/lang.rs` translates it, and `x86win/arm64.rs` has what is written by hand. Everything above on this page holds for both processors. What differs:
 
-- *Registers.* `x28` holds the start of the memory and `x29` the address of the thread's block, as on the other systems, so there is no slot of `TlsAlloc`. `x18` is the address of the thread's data of Windows. No instruction
+- *Registers.* `x28` holds the start of the memory and `x29` the address of the thread's block, as on the other systems, so there is a slot of `TlsAlloc` only in a program that C calls back: there it has the address of the block. `x18` is the address of the thread's data of Windows. No instruction
   of a program names it: the compiler looks at each one that it writes for ARM64, for every system, and makes no file otherwise. The one exception is in a library, which reads there where the stack ends.
 - *Addresses.* Code and data are reached with `adrp` and `add`, and no field in the code changes when the file is loaded elsewhere.
 - *The stack.* A frame of more than half a page touches the stack in steps of at most a page, as Windows wants it. The code keeps nothing below `sp`.
-- *Instructions.* The base is ARMv8.0. The atomic instructions of ARMv8.1, CRC32, AES, SHA-1 and SHA-2 run only where `IsProcessorFeaturePresent` says that the processor has them. SHA-512 and SHA-3 are asked for by numbers
+- *Instructions.* The base is ARMv8.0. The atomic instructions of ARMv8.1, AES, SHA-1 and SHA-256 run only where `IsProcessorFeaturePresent` says that the processor has them. SHA-512 is asked for by a number
   that Windows knows since version 24H2; before that the plain code runs.
 - *Frames.* The registers of the caller are saved in pairs of neighbours (`x19` and `x20`, `d8` and `d9`), because the tables of Windows know only those. So a function may save a register more than on Linux.
 - *Division by zero* is no exception on ARM64. The code compares and ends the program with `0xC0000094`, the status that x86-64 gives.
@@ -133,7 +136,8 @@ This is what each `state` relies on. A test compares the names with those of `sy
 | `watcher` | a library | is written while the library is loaded and unloaded, when no other thread is in it |
 | `unfinished` | `say` | the lock of the output, or the one thread that ends the program |
 | `typing`, `units`, `typed`, `typed_at`, `typed_end`, `typed_half`, `typed_more` | readers of the console | `typing` is the lock. `task.ready` looks at `typed_at`, `typed_end` and `typed_more` without it and can see an old value; then it looks again after 10 ms, as after a line that came a moment later. |
-| `files`, `numbers`, `descriptions`, `standard`, `given` | everything with a handle | `files` is the lock. A description stays while its count is above zero, and the count changes under the lock. |
+| `files`, `numbers`, `descriptions`, `standard` | everything with a handle | `files` is the lock. A description stays while its count is above zero, and the count changes under the lock. |
+| `given` | `sys_dup` of the files 3 and 4, which only `gen.requests_once` and `gen.replies_once` ask for | has no lock. The program that `vow test` or `vow bench` makes asks before it starts a second thread. Elsewhere there is nothing to read, whichever thread comes first. |
 | `random` | `sys_getrandom` | `shared`. Two threads may look the function up, and find the same. |
 | `blocked` | `sys_sigmask`, the thread of a signal | a word by itself. A signal that comes while it changes is seen before or after the change, as elsewhere. |
 | `came` | the same, `sys_sigwait` | `cas`, and `RtlWaitOnAddress` compares again before it sleeps |
@@ -150,7 +154,7 @@ This is what each `state` relies on. A test compares the names with those of `sy
 1, 2, 4 or 8 bytes as a number and any other one as the address of a copy, and 32 bytes for C above the return address. The tests compare it with what clang does for `x86_64-pc-windows-msvc`, on random signatures in both
 directions (`crates/cli/tests/c_signatures.rs`).
 
-- The DLLs of a program are no imports of the file. `bind` in `system.rt` loads them before `main` and fills a table with the addresses, so that a missing one gives a message and not a window of Windows. A call goes
+- The DLLs of a program are no imports of the file. `bind_libraries` in `system.rt` loads them before `main` and fills a table with the addresses, so that a missing one gives a message and not a window of Windows. A call goes
   through that table.
 - A proc that C calls, and a stub that calls C, keep `rdi`, `rsi`, `rbx`, `rbp`, `r12` to `r15` and `xmm6` to `xmm15`. They have unwind data with a handler: an exception or a `longjmp` that reaches it ends
   the program with a message.

@@ -334,7 +334,7 @@ pub(crate) fn finish(
     // In an object file the linker knows where the code will be.
     let text = if library.is_some_and(|l| l.kind != Kind::Shared) { 0 } else { pe::TEXT };
     let handler = guard.map(|g| text + g as u32);
-    let unwind = w.unwind.iter().flat_map(|u| u.entries(next(), next(), handler)).collect();
+    let unwind = w.unwind.iter().flat_map(|u| u.entries([next(), next(), next()], handler)).collect();
     let refs = made.refs.iter().map(|(at, to)| {
         let to = match *to {
             CHECK => pe::CHECK,

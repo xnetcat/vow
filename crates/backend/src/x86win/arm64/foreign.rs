@@ -54,10 +54,10 @@ pub(crate) fn of_the_thread(rt: &mut Runtime, asm: &mut Asm, name: &str) {
 pub(crate) fn bind(rt: &mut Runtime, asm: &mut Asm) {
     asm.address(0, rt.foreign.list);
     asm.data(1, TABLE);
-    call_outside(rt, asm, "bind");
+    call_outside(rt, asm, "bind_libraries");
 }
 
-/// The functions that the C library does not have, and the list for `bind`.
+/// The functions that the C library does not have, and the list for `bind_libraries`.
 pub(crate) fn functions_of_c(rt: &mut Runtime, asm: &mut Asm) {
     let mut done = 0;
     while let Some((name, l)) = rt.foreign.of_c.made.get(done).cloned() {
@@ -78,10 +78,9 @@ fn steps(frame: i64, entry: bool) -> [Vec<unwind::Code>; 2] {
         saves.push(unwind::saved(27, true, 16, true));
     }
     let below = frame - 16 * saves.len() as i64;
-    let lowered = unwind::lowered(below as u64);
     let touched = vec![unwind::NOTHING.to_vec(); 2 * (below / STEP) as usize];
-    let undone = lowered.iter().chain(saves.iter().rev()).cloned().collect();
-    [[saves, touched, lowered].concat(), undone]
+    let undone = unwind::raised(below as u64).into_iter().chain(saves.iter().rev().cloned()).collect();
+    [[saves, touched, unwind::lowered(below as u64)].concat(), undone]
 }
 
 /// A frame of so many bytes, with `x29` and the return address at its end, and for an `entry` `x27` and `x28` in front of them. An exception

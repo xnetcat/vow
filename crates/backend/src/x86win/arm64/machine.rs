@@ -67,13 +67,13 @@ impl Code {
         let mut labels: Vec<_> = (0..names.len()).map(|k| first.after(k)).collect();
         labels.extend(w.unwind.iter().flat_map(|u| u.labels()));
         let made = asm.finish_with(pe::BASE, 1 << 24, |_| pe::BASE, &labels).unwrap_or_else(|e| panic!("{e:?}"));
-        let ends = made.labels[names.len()..].chunks(2);
+        let ends = made.labels[names.len()..].chunks(3);
         let place = |to: u64| if to < POINTERS { POINTER + to as i64 } else { 16 + (to - POINTERS - state) as i64 };
         Code {
             functions: names.into_iter().zip(made.labels.iter().copied()).collect(),
             refs: made.refs.iter().map(|(at, to)| (*at, place(*to))).collect(),
             imports: rt.imports.functions.iter().map(|f| f.1.clone()).collect(),
-            unwind: w.unwind.iter().zip(ends).flat_map(|(u, l)| u.entries(l[0], l[1], None)).collect(),
+            unwind: w.unwind.iter().zip(ends).flat_map(|(u, l)| u.entries([l[0], l[1], l[2]], None)).collect(),
             code: made.code,
         }
     }
@@ -673,6 +673,7 @@ mod tests {
         super::super::super::eval::on_arm64();
         super::super::super::started::on_arm64();
         super::super::super::locked::on_arm64();
+        super::super::super::ended::on_arm64();
     }
 
     /// The documentation says of each `state` what keeps the order of its accesses.

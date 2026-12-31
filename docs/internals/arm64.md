@@ -3,7 +3,7 @@
 `vow build --target macos-arm64` and `--target linux-arm64` make programs for ARM64, on every machine and
 without an assembler, a linker or `codesign`. `--target windows-arm64` uses the same code; what differs there is in [`windows.md`](windows.md#arm64). A program does the same there as on x86-64 Linux, byte
 for byte: what it prints, its error numbers, its exit status, and how it ends when the stack or the
-memory runs out. Times on this page were measured on 24 and 25 December 2026 unless it says otherwise.
+memory runs out. On Windows it ends as `windows-x86_64` does, for example with the status `0xC00000FD` when the stack runs out. Times on this page were measured on 24 and 25 December 2026 unless it says otherwise.
 
 ## Guide
 

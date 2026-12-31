@@ -33,14 +33,24 @@ fn lower(bytes: u64) -> Code {
     }
 }
 
-/// What `Asm::add_imm` makes of `sp` and `bytes`.
+/// What `Asm::add_imm` makes of `sp` and minus `bytes`.
 pub(crate) fn lowered(bytes: u64) -> Vec<Code> {
+    moved(bytes, (bytes as i64).wrapping_neg())
+}
+
+/// What it makes of `sp` and `bytes`, in an epilogue.
+pub(crate) fn raised(bytes: u64) -> Vec<Code> {
+    moved(bytes, bytes as i64)
+}
+
+/// `by`: the constant that `x16` gets if `bytes` are too many for two immediates.
+fn moved(bytes: u64, by: i64) -> Vec<Code> {
     match bytes {
         0 => Vec::new(),
         _ if crate::a64::add_imm(bytes).is_some() => vec![lower(bytes)],
         _ if bytes < 1 << 24 => vec![lower(bytes & !0xFFF), lower(bytes & 0xFFF)],
         _ => {
-            let words = crate::a64::constant(crate::a64::X16, (bytes as i64).wrapping_neg() as u64).len();
+            let words = crate::a64::constant(crate::a64::X16, by as u64).len();
             [vec![NOTHING.to_vec(); words], vec![lower(bytes)]].concat()
         }
     }
@@ -87,8 +97,10 @@ pub(crate) struct Unwind {
     whole: bool,
     /// What each instruction of the prologue did, in their order.
     prologue: Vec<Code>,
-    /// If it ends with an epilogue: what its instructions undo, in their order, without the last one, which leaves the function.
+    /// If it ends with an epilogue: what its instructions undo, in their order, without what leaves the function.
     epilogue: Option<Vec<Code>>,
+    /// Where that begins. It is one instruction, or three if they go to a function that is far away.
+    leaves: Option<Label>,
     /// Whether an exception that gets here ends the program (`uncaught` in `system.rt`).
     guard: bool,
 }
@@ -97,6 +109,8 @@ pub(crate) struct Unwind {
 pub(crate) struct Pieces {
     open: Option<(Label, bool)>,
     pub(crate) prologue: Vec<Code>,
+    /// Behind the epilogue, if [`Pieces::leave`] was told.
+    leaves: Option<Label>,
     guard: bool,
     done: Vec<Unwind>,
 }
@@ -104,7 +118,7 @@ pub(crate) struct Pieces {
 impl Pieces {
     /// `prologue`: what each of its instructions does.
     pub(crate) fn new(prologue: Vec<Code>, guard: bool) -> Pieces {
-        Pieces { open: None, prologue, guard, done: Vec::new() }
+        Pieces { open: None, prologue, leaves: None, guard, done: Vec::new() }
     }
 
     fn here(asm: &mut Asm) -> Label {
@@ -120,13 +134,18 @@ impl Pieces {
         }
     }
 
+    /// The epilogue has run, and what comes now leaves the function. Without this it is one instruction.
+    pub(crate) fn leave(&mut self, asm: &mut Asm) {
+        self.leaves = self.open.is_some().then(|| Pieces::here(asm));
+    }
+
     /// The code from here on is not within the frame, or `epilogue` ends here.
     pub(crate) fn end(&mut self, asm: &mut Asm, epilogue: Option<Vec<Code>>) {
         let Some((start, whole)) = self.open.take() else { return };
-        let end = Pieces::here(asm);
+        let (end, leaves) = (Pieces::here(asm), self.leaves.take());
         // Without a prologue there is nothing to undo.
         if !self.prologue.is_empty() {
-            self.done.push(Unwind { start, end, whole, prologue: self.prologue.clone(), epilogue, guard: self.guard });
+            self.done.push(Unwind { start, end, whole, prologue: self.prologue.clone(), epilogue, leaves, guard: self.guard });
         }
     }
 
@@ -177,18 +196,23 @@ pub(super) fn parts(record: &[u8]) -> (usize, Vec<(usize, usize)>, Vec<Code>) {
 }
 
 impl Unwind {
-    pub(super) fn labels(&self) -> [Label; 2] {
-        [self.start, self.end]
+    /// The third is where it is left, or once more the end.
+    pub(super) fn labels(&self) -> [Label; 3] {
+        [self.start, self.end, self.leaves.unwrap_or(self.end)]
     }
 
-    /// The entries for the piece from `start` to `end`: each one's place, and what it says. `guard`: what Windows calls for an exception.
-    pub(super) fn entries(&self, start: u64, end: u64, guard: Option<u32>) -> Vec<(u64, u64, Vec<u8>)> {
+    /// The entries for the piece whose [`Unwind::labels`] are at these places: each one's place, and what it says. `guard`: what Windows calls for an
+    /// exception.
+    pub(super) fn entries(&self, [start, end, leaves]: [u64; 3], guard: Option<u32>) -> Vec<(u64, u64, Vec<u8>)> {
+        // The first of the instructions that leave has no code. The others do nothing that counts.
+        let more = ((end - leaves) / 4).saturating_sub(1) as usize;
+        let epilogue = self.epilogue.as_ref().map(|e| [&e[..], &vec![NOTHING.to_vec(); more]].concat());
         let mut out = Vec::new();
         let (mut at, mut whole) = (start, self.whole);
         while end > at {
             let last = end - at <= 2 * LONGEST - 4;
             let to = if last { end } else { at + LONGEST };
-            out.push((at, to, self.record(to - at, whole, self.epilogue.as_ref().filter(|_| last), guard.filter(|_| self.guard))));
+            out.push((at, to, self.record(to - at, whole, epilogue.as_ref().filter(|_| last), guard.filter(|_| self.guard))));
             (at, whole) = (to, false);
         }
         out
@@ -270,7 +294,7 @@ mod tests {
     fn piece(whole: bool, prologue: Vec<Code>, epilogue: Option<Vec<Code>>) -> Unwind {
         let mut asm = Asm::new(crate::a64::Reach::FULL);
         let l = asm.label();
-        Unwind { start: l, end: l, whole, prologue, epilogue, guard: true }
+        Unwind { start: l, end: l, whole, prologue, epilogue, leaves: None, guard: true }
     }
 
     #[test]
@@ -279,22 +303,95 @@ mod tests {
         let epilogue = vec![FRAME.to_vec(), frame_record(16, true)];
         let u = piece(true, prologue.clone(), Some(epilogue.clone()));
         // 10 instructions, one epilogue from code 1 on, one word of codes.
-        assert_eq!(u.entries(0, 40, None), [(0, 40, vec![10, 0, 0x60, 8, 2, 0xE1, 0x81, END])]);
+        assert_eq!(u.entries([0, 40, 40], None), [(0, 40, vec![10, 0, 0x60, 8, 2, 0xE1, 0x81, END])]);
         // Behind the prologue the first code says so. What Windows calls is behind the codes.
         let u = piece(false, prologue.clone(), Some(epilogue));
         assert_eq!(
-            u.entries(0, 40, Some(0x1234)),
+            u.entries([0, 40, 36], Some(0x1234)),
             [(0, 40, vec![10, 0, 0xB0, 0x10, END_HERE, 2, 0xE1, 0x81, END, 0xE3, 0xE3, 0xE3, 0x34, 0x12, 0, 0])]
         );
         let u = piece(false, prologue, None);
-        assert_eq!(u.entries(8, 48, None)[0].2[..4], [10, 0, 0, 0x10]);
+        assert_eq!(u.entries([8, 48, 48], None)[0].2[..4], [10, 0, 0, 0x10]);
+    }
+
+    /// What each instruction does to the stack pointer, by the instruction itself.
+    fn moves(words: &[u32]) -> Vec<i64> {
+        let mut x16 = 0;
+        let one = |w: &u32| {
+            let (part, at) = (i64::from(w >> 5 & 0xFFFF), 16 * (w >> 21 & 3));
+            match (w >> 23, w & 0x3FF) {
+                (0b1_0010_0010, 0x3FF) => i64::from(w >> 10 & 0xFFF) << (12 * (w >> 22 & 1)),
+                (0b1_1010_0010, 0x3FF) => -(i64::from(w >> 10 & 0xFFF) << (12 * (w >> 22 & 1))),
+                (0b1_0001_0110, 0x3FF) => x16,
+                (kind @ (0b1_0010_0101 | 0b1_1010_0101 | 0b1_1110_0101), low) if low & 31 == 16 => {
+                    x16 = match kind {
+                        0b1_0010_0101 => !(part << at),
+                        0b1_1010_0101 => part << at,
+                        _ => x16 & !(0xFFFF << at) | part << at,
+                    };
+                    0
+                }
+                // `orr x16, xzr, #ones`, a row of ones that is turned.
+                (0b1_0110_0100, 0x3F0) if w >> 22 & 1 == 1 => {
+                    x16 = ((2_u64 << (w >> 10 & 63)) - 1).rotate_right(w >> 16 & 63) as i64;
+                    0
+                }
+                _ => panic!("what is {w:08x}?"),
+            }
+        };
+        words.iter().map(one).collect()
+    }
+
+    /// Up and down the constant has another sign, and may need another number of instructions.
+    #[test]
+    fn a_frame_of_any_size_has_a_code_for_each_instruction() {
+        let sizes = [16, 4080, 4096, 4112, 8192, 65552, (1 << 24) - 16, 1 << 24, (1 << 24) + 16, 0x0123_4560, 0x0FFF_0000, (1 << 28) - 16];
+        for bytes in sizes {
+            for (by, codes) in [(-(bytes as i64), lowered(bytes)), (bytes as i64, raised(bytes))] {
+                let mut asm = Asm::new(crate::a64::Reach::FULL);
+                asm.add_imm(crate::a64::SP, crate::a64::SP, by);
+                let made = asm.finish_with(0, 1 << 20, |_| 0, &[]).expect("small").code;
+                let words: Vec<u32> = made.chunks(4).map(|w| u32::from_le_bytes(w.try_into().expect("4 bytes"))).collect();
+                let want: Vec<Code> =
+                    moves(&words).iter().map(|m| if *m == 0 { NOTHING.to_vec() } else { lower(m.unsigned_abs()) }).collect();
+                assert_eq!(codes, want, "{by}");
+            }
+        }
+        assert_ne!(lowered(1 << 24).len(), raised((1 << 24) + 16).len());
+    }
+
+    /// Behind an epilogue is one instruction, or three to a function that is far away: the two more are part of what the record counts.
+    #[test]
+    fn a_far_jump_belongs_to_the_epilogue() {
+        for (between, near) in [(0, true), (100, false)] {
+            let mut asm = Asm::new(crate::a64::Reach::NEAR);
+            let to = asm.label();
+            let mut pieces = Pieces::new(vec![lower(32)], false);
+            pieces.begin(&mut asm, true);
+            asm.add_imm(crate::a64::SP, crate::a64::SP, -32);
+            asm.add_imm(crate::a64::SP, crate::a64::SP, 32);
+            pieces.leave(&mut asm);
+            asm.jump(to);
+            pieces.end(&mut asm, Some(raised(32)));
+            (0..between).for_each(|_| asm.put(crate::a64::RET));
+            asm.bind(to);
+            asm.put(crate::a64::RET);
+            let all = pieces.done(&mut asm);
+            let made = asm.finish_with(0, 1 << 20, |_| 0, &all[0].labels()).expect("small");
+            let record = all[0].entries([made.labels[0], made.labels[1], made.labels[2]], None).remove(0).2;
+            let (bytes, epilogues, codes) = parts(&record);
+            let (start, index) = epilogues[0];
+            let steps: Vec<&[u8]> = codes[index..].iter().take_while(|c| c[0] != END).map(|c| &c[..]).collect();
+            let want: &[&[u8]] = if near { &[&[2]] } else { &[&[2], &NOTHING, &NOTHING] };
+            assert_eq!((bytes, start, &steps[..]), (if near { 3 } else { 5 }, 1, want));
+        }
     }
 
     /// A function of more than 1 MiB has an entry for each part, and only the last one the epilogue.
     #[test]
     fn a_long_function_has_several_entries() {
         let u = piece(true, vec![lower(16)], Some(vec![lower(16)]));
-        let all = u.entries(4, 4 + (3 << 20), None);
+        let all = u.entries([4, 4 + (3 << 20), 4 + (3 << 20)], None);
         assert_eq!(all.first().map(|e| e.0), Some(4));
         assert_eq!(all.last().map(|e| e.1), Some(4 + (3 << 20)));
         assert!(all.windows(2).all(|w| w[0].1 == w[1].0));
@@ -308,7 +405,7 @@ mod tests {
     fn a_large_frame_has_a_longer_header() {
         let steps: Vec<Code> = (0..64).flat_map(|_| [lower(2048), NOTHING.to_vec()]).collect();
         let u = piece(true, steps, Some(vec![lower(2048 * 64)]));
-        let r = &u.entries(0, 4096, None)[0].2;
+        let r = &u.entries([0, 4096, 4096], None)[0].2;
         assert_eq!(r[..4], 1024_u32.to_le_bytes());
         // 64 codes of three bytes and the end, then the epilogue with four and one: 50 words. It starts 2 instructions before the end.
         assert_eq!(r[4..8], [1, 0, 50, 0]);

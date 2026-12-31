@@ -854,6 +854,9 @@ fn on_windows(rt: &mut Runtime, asm: &mut Asm) {
     leave(asm, 0, &regs);
 
     let pieces = arm64::child(rt, asm);
+    if rt.uses.foreign {
+        asm.call(rt.foreign.thread);
+    }
     run_task(rt, asm);
     if rt.uses.spawn {
         arm64::exit_thread(rt, asm);

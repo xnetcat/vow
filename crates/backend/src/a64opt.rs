@@ -449,26 +449,26 @@ impl Gen<'_> {
         let frame = &self.frame;
         let whole = frame.at_once();
         let area = if whole { frame.size() } else { frame.save_area() };
-        let mut save = Vec::new();
-        for (k, (r, other)) in frame.saved.iter().enumerate() {
-            let at = 16 * k as i64;
-            match k {
-                // Such an epilogue loads it and then raises the stack pointer.
-                0 if epilogue && other.is_none() => {
-                    save.extend(unwind::lowered(area as u64));
-                    save.push(unwind::saved(*r, false, 0, false));
-                }
-                0 => save.push(unwind::saved(*r, other.is_some(), area, true)),
-                _ => save.push(unwind::saved(*r, other.is_some(), at, false)),
-            }
-        }
         let slots = if whole { 0 } else { frame.slots };
+        let save = |k: usize| {
+            let (r, other) = frame.saved[k];
+            unwind::saved(r, other.is_some(), if k == 0 { area } else { 16 * k as i64 }, k == 0)
+        };
         if epilogue {
-            // The other way round.
-            save.extend(unwind::lowered(slots as u64));
-            save.reverse();
-            return save;
+            let mut steps = unwind::raised(slots as u64);
+            steps.extend((1..frame.saved.len()).rev().map(save));
+            match frame.saved.first() {
+                // It is loaded, and then the stack pointer is raised.
+                Some((r, None)) => {
+                    steps.push(unwind::saved(*r, false, 0, false));
+                    steps.extend(unwind::raised(area as u64));
+                }
+                Some(_) => steps.push(save(0)),
+                None => {}
+            }
+            return steps;
         }
+        let mut save: Vec<unwind::Code> = (0..frame.saved.len()).map(save).collect();
         let steps = if slots == 0 { 0 } else { (slots - 1) / library::STEP };
         for _ in 0..steps {
             save.extend(unwind::lowered(library::STEP as u64));
@@ -503,9 +503,19 @@ impl Gen<'_> {
         }
     }
 
-    /// The code of an epilogue is there, with what leaves the function.
-    fn left(&mut self) {
-        if self.pieces.is_some() {
+    /// Undoes the prologue, unless there was none (`bare`), and leaves the function: to `to`, or to its caller.
+    fn leave(&mut self, bare: bool, to: Option<Label>) {
+        if !bare {
+            self.epilogue();
+            if let Some(pieces) = &mut self.pieces {
+                pieces.leave(self.a);
+            }
+        }
+        match to {
+            Some(to) => self.a.jump(to),
+            None => self.a.put(a64::RET),
+        }
+        if !bare && self.pieces.is_some() {
             let steps = self.steps(true);
             self.pieces.iter_mut().for_each(|p| p.end(self.a, Some(steps.clone())));
         }
@@ -1297,26 +1307,14 @@ impl Gen<'_> {
                 let places = ARM64.op_places(self.f, vals);
                 let moves: Vec<Move> = vals.iter().zip(places).map(|(v, p)| (self.incoming(p, skip), self.home(*v))).collect();
                 self.moves(moves);
-                if !bare {
-                    self.epilogue();
-                }
-                self.a.put(a64::RET);
-                if !bare {
-                    self.left();
-                }
+                self.leave(bare, None);
             }
             Term::Tail { func, args } => {
                 // All of them are in registers (`mopt::tail_calls`).
                 let places = ARM64.op_places(self.f, args);
                 let moves: Vec<Move> = args.iter().zip(places).map(|(a, p)| (self.incoming(p, 0), self.home(*a))).collect();
                 self.moves(moves);
-                if !bare {
-                    self.epilogue();
-                }
-                self.a.jump(self.func_labels[*func as usize]);
-                if !bare {
-                    self.left();
-                }
+                self.leave(bare, Some(self.func_labels[*func as usize]));
             }
             // The status for a lack of memory: the program says so, whoever asked for it.
             Term::Exit(Op::I(134)) if self.rt.ends_134.is_some() => self.a.jump(self.rt.ends_134.expect("just looked")),

@@ -45,6 +45,8 @@ use vow_ir::Row;
 pub(crate) mod arm64;
 mod coff;
 #[cfg(test)]
+mod ended;
+#[cfg(test)]
 mod eval;
 mod foreign;
 pub(crate) mod lang;

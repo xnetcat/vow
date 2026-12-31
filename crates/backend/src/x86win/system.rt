@@ -102,6 +102,8 @@ dll kernel32 {
   u32 GenerateConsoleCtrlEvent(event, group);
   u32 GetConsoleProcessList(to, room);
   u32 IsProcessInJob(process, job, is);
+  u32 QueryInformationJobObject(job, class, to, room, got);
+  u32 ReadProcessMemory(process, from, to, count, got);
   u64 CreateEventW(security, stays, set, name);
   u32 SetEvent(event);
   u32 WaitForMultipleObjects(count, handles, all, milliseconds);
@@ -115,6 +117,7 @@ dll ntdll {
   u32 RtlWakeAddressSingle(word);
   u32 RtlWakeAddressAll(word);
   u32 NtQuerySecurityObject(handle, what, to, room, needed);
+  u32 NtQueryInformationProcess(process, class, to, room, got);
   u32 NtSetSecurityObject(handle, what, from);
   u32 NtCreateFile(to, access, object, done, size, attributes, share, disposition, options, more, count);
   u32 NtSetInformationFile(handle, done, from, count, class);
@@ -3613,7 +3616,11 @@ fn end_child(c, group, signal) {
       // `GenerateConsoleCtrlEvent` says that it went well, also if nobody of them has a console to hear it from.
       let hears = shares_console(u64[c + JOB]);
       if hears < 0 { return hears; }
-      if hears && GenerateConsoleCtrlEvent(1, u32[c + PID]) { return 0; }
+      if hears {
+        let e = end_beginners(u64[c + JOB], 128 + signal);
+        if e { return e; }
+        if GenerateConsoleCtrlEvent(1, u32[c + PID]) { return 0; }
+      }
     }
     if !TerminateJobObject(u64[c + JOB], 128 + signal) { return failure(); }
     return 0;
@@ -3648,6 +3655,57 @@ fn shares_console(job) {
     if count <= room { return found; }
     room = count + 64;
   }
+}
+
+// Ends the programs in `job` that have not begun yet. One is at the console for some milliseconds before it can hear a Ctrl-Break, and then the
+// request can get lost, though `GenerateConsoleCtrlEvent` says that it went well. None of these has run an instruction of its own.
+fn end_beginners(job, status) {
+  let room = 64;
+  while 1 {
+    let list = allocate(8 + 8 * room);
+    if list == 0 { return -ENOMEM; }
+    // The numbers of all programs in it. 234: there are more.
+    let known = QueryInformationJobObject(job, 3, list, 8 + 8 * room, 0);
+    if !known && GetLastError() != 234 {
+      let e = failure();
+      free(list);
+      return e;
+    }
+    let k = 0;
+    while known && k < u32[list + 4] {
+      let process = OpenProcess(0x1011, 0, u32[list + 8 + 8 * k]);
+      if process {
+        let is[8];
+        u64[is] = 0;
+        // Its number may have gone to another program.
+        if IsProcessInJob(process, job, is) && u32[is] && !has_begun(process) { TerminateProcess(process, status); }
+        CloseHandle(process);
+      }
+      k = k + 1;
+    }
+    if !known { room = u32[list] + 64; }
+    free(list);
+    if known { return 0; }
+  }
+}
+
+// Whether Windows has loaded a program and all its libraries. The block that each process has about itself says so: it names what is loaded, and
+// has a flag, `ProcessInitializing`, until all of that is ready. A program with 32 bits has two such blocks. One that cannot be read is about to end.
+fn has_begun(process) {
+  let about[48];
+  if NtQueryInformationProcess(process, 0, about, 48, 0) { return 1; }
+  if !is_ready(process, u64[about + 8], 0x18, 0x50) { return 0; }
+  let small[8];
+  u64[small] = 0;
+  if NtQueryInformationProcess(process, 26, small, 8, 0) || u64[small] == 0 { return 1; }
+  return is_ready(process, u64[small], 0xC, 0x28);
+}
+
+fn is_ready(process, block, loaded, flags) {
+  let own[96];
+  let got[8];
+  if !ReadProcessMemory(process, block, own, 96, got) { return 1; }
+  return u32[own + loaded] != 0 && !(u32[own + flags] & 2);
 }
 
 fn signal_here(signal, nothing) {

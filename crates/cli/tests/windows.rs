@@ -129,6 +129,43 @@ fn built(path: &str, target: vow_cli::Target, optimize: bool) -> Vec<u8> {
 mod arm64 {
     use super::Image;
 
+    fn lower(bytes: u32) -> Vec<u8> {
+        match bytes / 16 {
+            n @ 0..=31 => vec![n as u8],
+            n @ 32..=2047 => vec![0xC0 | (n >> 8) as u8, n as u8],
+            n => vec![0xE0, (n >> 16) as u8, (n >> 8) as u8, n as u8],
+        }
+    }
+
+    /// The constant in `x16` behind the instructions that load it: `movz` or `movn`, and any number of `movk`. `before(1)` is the last of them.
+    fn constant(before: &dyn Fn(u32) -> u32) -> i64 {
+        let mut later = Vec::new();
+        for k in 1.. {
+            let word = before(k);
+            let (part, at) = (i64::from(word >> 5 & 0xFFFF), word >> 21 & 3);
+            let first = match word & 0xFF80_001F {
+                0xF280_0010 => {
+                    later.push((part, at));
+                    continue;
+                }
+                0xD280_0010 => part << (16 * at),
+                0x9280_0010 => !(part << (16 * at)),
+                _ => panic!("{word:08x} loads no constant into x16"),
+            };
+            return later.iter().rev().fold(first, |all, (part, at)| all & !(0xFFFF << (16 * at)) | part << (16 * at));
+        }
+        unreachable!("a constant has an end")
+    }
+
+    /// The same for the instruction `before(0)`, with those in front of it: a frame that is no immediate comes from `x16`.
+    fn code_at(before: &dyn Fn(u32) -> u32) -> Vec<u8> {
+        match before(0) {
+            // `add sp, sp, x16` and `sub sp, sp, x16`
+            0x8B30_63FF | 0xCB30_63FF => lower(u32::try_from(constant(before).unsigned_abs()).expect("a frame")),
+            word => code(word),
+        }
+    }
+
     /// The code for what this instruction does to the stack pointer or to a register that the caller wants back. Two registers
     /// together have the number of the first. An epilogue has the same code for what undoes it.
     fn code(word: u32) -> Vec<u8> {
@@ -137,11 +174,6 @@ mod arm64 {
         let pair = if pair > 63 { pair - 128 } else { pair };
         let one = (word >> 12 & 0x1FF) as i32;
         let one = if one > 255 { one - 512 } else { one };
-        let lower = |bytes: u32| match bytes / 16 {
-            n @ 0..=31 => vec![n as u8],
-            n @ 32..=2047 => vec![0xC0 | (n >> 8) as u8, n as u8],
-            n => vec![0xE0, (n >> 16) as u8, (n >> 8) as u8, n as u8],
-        };
         let two = |start: u32, x: u32, z: u32| (start | x << 6 | z).to_be_bytes()[2..].to_vec();
         let one_of = |start: u32, x: u32, z: u32| (start | x << 5 | z).to_be_bytes()[2..].to_vec();
         // `mov sp, x29`
@@ -199,12 +231,30 @@ mod arm64 {
         }
     }
 
-    /// Each entry: in order, no place twice, and one code for each instruction of a prologue and of an epilogue, which are what that instruction does.
-    pub fn unwinds(i: &Image, what: &str) {
+    #[test]
+    fn a_frame_from_a_register_is_compared() {
+        // 16 MiB and 16 bytes: movz x16, #0x10; movk x16, #0x100, lsl #16; add sp, sp, x16
+        let up = [0xD280_0210, 0xF2A0_2010, 0x8B30_63FF];
+        // The same down: movn x16, #0xf; movk x16, #0xfeff, lsl #16; add sp, sp, x16
+        let down = [0x9280_01F0, 0xF2BF_DFF0, 0x8B30_63FF];
+        for words in [up, down] {
+            let says = code_at(&|k| words[2 - k as usize]);
+            assert_eq!(says, [0xE0, 0x10, 0, 1]);
+            for wrong in [vec![0xE0, 0x10, 0, 2], vec![0xE0, 0x10, 0, 0], vec![0xC0, 0x20], vec![1], vec![0xE3]] {
+                assert_ne!(says, wrong);
+            }
+        }
+        let other = [0xD280_0210, 0xF2A0_4010, 0x8B30_63FF];
+        assert_eq!(code_at(&|k| other[2 - k as usize]), [0xE0, 0x20, 0, 1]);
+    }
+
+    /// Each entry: in order, no place twice, and one code for each instruction of a prologue and of an epilogue, which are what that instruction does. Gives how
+    /// many epilogues end with a jump to a function that is far away.
+    pub fn unwinds(i: &Image, what: &str) -> usize {
         let [text, text_size, ..] = i.section(".text");
         let [start, bytes] = i.directories[3];
         assert_eq!(bytes % 8, 0, "{what}");
-        let (mut last, mut prologues, mut epilogues) = (text, 0, 0);
+        let (mut last, mut prologues, mut epilogues, mut far) = (text, 0, 0, 0);
         for k in 0..bytes / 8 {
             let at = i.at(start + 8 * k);
             let (from, record) = (i.u32(at), i.at(i.u32(at + 4)));
@@ -243,17 +293,9 @@ mod arm64 {
                     k += n;
                 }
             };
-            let does = |rva: u32| {
-                let word = i.u32(i.at(rva));
-                // A frame that is no immediate comes from `x16`.
-                (word, if word & !0x4000_0000 == 0x8B30_63FF { None } else { Some(code(word)) })
-            };
             let same = |rva: u32, c: &[u8]| {
-                let (word, is) = does(rva);
-                assert!(
-                    is.as_deref().map_or(c.len() == 4 || c.len() == 2, |is| is == c),
-                    "{what}: {word:08x} at {rva:#x} is said to be {c:x?}"
-                );
+                let word = |k: u32| i.u32(i.at(rva - 4 * k));
+                assert!(code_at(&word) == c, "{what}: {:08x} at {rva:#x} is said to be {c:x?}", word(0));
             };
             let (codes, _) = row(0);
             for (k, c) in codes.iter().rev().enumerate() {
@@ -267,9 +309,12 @@ mod arm64 {
                     same(start + 4 * k as u32, c);
                     epilogues += 1;
                 }
+                // `br x16`
+                far += usize::from(i.u32(i.at(start + 4 * codes.len() as u32)) == 0xD61F_0200);
             }
         }
         assert!(prologues > 20 && epilogues > 20, "{what}: {prologues} and {epilogues}");
+        far
     }
 }
 
@@ -392,6 +437,36 @@ fn every_program_for_arm64_can_be_unwound() {
             });
         }
     });
+}
+
+/// Frames of more than 4 KiB that are no multiple of it, which takes two instructions: in the prologue, and in each epilogue. Both with branches that are near, and
+/// as if every function were too far away for one instruction, so that a call in the last place is three behind the epilogue.
+#[test]
+fn a_large_frame_for_arm64_can_be_unwound() {
+    let mut text = String::from("proc g(x: i64) -> i64 { if x <= 0 { 1 } else { i64.rem(g(x - 1), 1000) } }\nproc many(x: i64) -> i64 {\n");
+    let all = |line: &dyn Fn(usize) -> String| (0..600).map(line).collect::<String>();
+    text += &all(&|k| format!("  let a{k} = g(i64.xor(x, {k}));\n"));
+    text += "  let s0 = g(3);\n";
+    text += &all(&|k| format!("  let s{} = i64.xor(s{k}, a{k});\n", k + 1));
+    text += "  g(s600)\n}\nproc main() { print_line(many(2)); print_line(many(3)); }\n";
+    let loaded = vow_cli::load::load("large.vow", Some(text), vow_cli::FIRST_USER_FILE).expect("read");
+    let checked = vow_cli::check_loaded(vow_cli::new_checker(true, false), &loaded);
+    assert!(checked.ok(), "{:?}", checked.diags);
+    let program = vow_lower::lower(checked.checker.env()).expect("lower");
+    let target = vow_backend::Target::Arm64Windows;
+    for optimize in [true, false] {
+        let options = Options { optimize, ..Default::default() };
+        let near = vow_backend::emit_native(&program, &options, target).expect("emit");
+        let far = vow_backend::emit_arm64_with_long_branches(&program, &options, target).expect("emit");
+        for (file, what) in [(near, "near"), (far, "far")] {
+            // `add sp, sp, #4096`, which such an epilogue begins with.
+            let up = file.as_chunks::<4>().0.iter().filter(|w| **w == 0x9140_07FF_u32.to_le_bytes()).count();
+            assert!(up > 0, "{what}, optimised: {optimize}");
+            let jumps = arm64::unwinds(&Image::new(&file), &format!("{what}, optimised: {optimize}"));
+            // The plain code has only calls.
+            assert_eq!(jumps > 0, what == "far" && optimize);
+        }
+    }
 }
 
 /// Every machine builds a program for Windows that calls C. The file of a library is its name with `.dll`, or the one in the manifest.
