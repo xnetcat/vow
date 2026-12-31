@@ -53,15 +53,35 @@ proc pty.loses_unread() -> Bool {
   so
 }
 
-// The child with an inner end of its terminal as its input, which is closed with it. While that is open, macOS lets the program end only when all that
-// it wrote was read, and takes the terminal away then, which is the end for who reads.
-proc pty.keep(c: process.Child, held: option.Owned(io.Handle)) -> process.Child {
-  let child(pid, input, output, errors) = c;
-  process.close_some(input);
-  process.Child.child(pid, held, output, errors)
-}
-
 type pty.Started : Own { ok(p: pty.Pty), error(code: i64) }
+
+// The rest of `pty.start`. `held` is one more inner end, where the system loses what nobody has read. It becomes the input of the child, which is closed
+// with it. While it is open, macOS lets the program end only when all that it wrote was read, and takes the terminal away then, which is the end for
+// who reads.
+proc pty.begin(
+  c: process.Command, outside: io.Handle, inside: io.Handle, second: io.Handle,
+  held: option.Owned(io.Handle), columns: i64, rows: i64
+) -> pty.Started {
+  let own = !process.is_set(c.settings, 0, "TERM=");
+  let c = if own { process.env(c, "TERM", "xterm-256color") } else { c };
+  let c = process.input(c, process.Stream.file(inside));
+  let c = process.output_to(c, process.Stream.file(second));
+  // A session, whose terminal is the input.
+  let c = process.with_how(process.errors_to(c, process.Stream.with_output), 5);
+  match process.start(c) {
+    error(code) => {
+      process.close_some(held);
+      io.close(outside);
+      pty.Started.error(code)
+    },
+    ok(child) => {
+      let child(pid, input, output, errors) = child;
+      process.close_some(input);
+      let child = process.Child.child(pid, held, output, errors);
+      pty.Started.ok(pty.Pty.pty(outside, child, vt.new(columns, rows), false))
+    },
+  }
+}
 
 // Starts the program with a terminal of this size, in a session of its own. Its three streams are that terminal, and `TERM` is `xterm-256color`
 // unless the command says another one after this.
@@ -74,41 +94,27 @@ proc pty.start(c: process.Command, columns: i64, rows: i64) -> pty.Started {
       process.free(c);
       pty.Started.error(code)
     },
-    ok(outside, inside) => {
-      let own = !process.is_set(c.settings, 0, "TERM=");
-      let c = if own { process.env(c, "TERM", "xterm-256color") } else { c };
-      match process.share(inside) {
-        error(code) => {
-          io.close(outside);
-          io.close(inside);
-          process.free(c);
-          pty.Started.error(code)
-        },
-        ok(second) => {
-          let held = if pty.loses_unread() {
-            match process.share(second) {
-              ok(h) => option.Owned.some(h),
-              error(code) => option.Owned.none(),
-            }
-          } else {
-            option.Owned.none()
-          };
-          let c = process.input(c, process.Stream.file(inside));
-          let c = process.output_to(c, process.Stream.file(second));
-          // A session, whose terminal is the input.
-          let c = process.with_how(process.errors_to(c, process.Stream.with_output), 5);
-          match process.start(c) {
-            error(code) => {
-              process.close_some(held);
-              io.close(outside);
-              pty.Started.error(code)
-            },
-            ok(child) => pty.Started.ok(
-              pty.Pty.pty(outside, pty.keep(child, held), vt.new(columns, rows), false)
-            ),
-          }
-        },
-      }
+    ok(outside, inside) => match process.share(inside) {
+      error(code) => {
+        io.close(outside);
+        io.close(inside);
+        process.free(c);
+        pty.Started.error(code)
+      },
+      ok(second) => if pty.loses_unread() {
+        match process.share(inside) {
+          error(code) => {
+            io.close(outside);
+            io.close(inside);
+            io.close(second);
+            process.free(c);
+            pty.Started.error(code)
+          },
+          ok(held) => pty.begin(c, outside, inside, second, option.Owned.some(held), columns, rows),
+        }
+      } else {
+        pty.begin(c, outside, inside, second, option.Owned.none(), columns, rows)
+      },
     },
   }
 }
