@@ -38,6 +38,9 @@ TESTS = {
 # What the tests use beside the system, from the packages of FreeBSD.
 PACKAGES = "bash curl git-lite lsof node22 openssl python3"
 MINUTES = int(os.environ.get("VOW_FREEBSD_MINUTES", "27"))
+# In seconds: how long a group of tests may take, and after how many a look is taken at it. The machine calculates with them, so `10m` ends here and not there.
+LIMIT = int(os.environ.get("VOW_FREEBSD_LIMIT", "600"))
+STUCK = int(os.environ.get("VOW_FREEBSD_STUCK", "540"))
 
 
 def run(*command, **more):
@@ -260,8 +263,8 @@ def machine(release):
         vow = f.read()
     script = GUEST
     for name, value in {"ROOT": ROOT, "TOP": os.sep.join(ROOT.split(os.sep)[:3]),
-                        "TARGET": TARGET, "PACKAGES": PACKAGES, "VOW": vow, "LIMIT": os.environ.get("VOW_FREEBSD_LIMIT", "600"),
-                        "STUCK": os.environ.get("VOW_FREEBSD_STUCK", "540"), "TESTS": os.environ.get("VOW_FREEBSD_TESTS", ".*")}.items():
+                        "TARGET": TARGET, "PACKAGES": PACKAGES, "VOW": vow, "LIMIT": str(LIMIT),
+                        "STUCK": str(STUCK), "TESTS": os.environ.get("VOW_FREEBSD_TESTS", ".*")}.items():
         script = script.replace(f"@{name}@", value)
     with open(os.path.join(here, "seed", "user-data"), "w", encoding="utf-8") as f:
         f.write(script)
