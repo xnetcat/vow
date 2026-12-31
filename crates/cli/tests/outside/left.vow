@@ -42,27 +42,37 @@ proc s.count(h: io.Handle) -> i64 {
     }
   }
 }
-proc s.one(ref l: net.Listener, a: net.Address, ref t: Str, n: i64) -> i64 {
+// How many of `n` connections were whole, and for how long all the closing took: only that, since a busy machine makes the rest slow.
+type s.Seen { mk(whole: i64, closing: i64) }
+proc s.one(ref l: net.Listener, a: net.Address, ref t: Str, n: i64) -> s.Seen {
   if n == 0 {
-    0
+    s.Seen.mk(0, 0)
   } else {
-    let ok(c) = net.connect(a, 1000000000) else { error(code) => code };
+    let ok(c) = net.connect(a, 1000000000) else {
+      error(code) => {
+        print_line($"connect: {code}");
+        s.Seen.mk(0, 0)
+      },
+    };
     let ok(s) = net.accept(l) else {
       error(code) => {
         io.close(c);
-        code
+        print_line($"accept: {code}");
+        s.Seen.mk(0, 0)
       },
     };
     net.set_timeouts(s, 0, 20000000);
     let sent = s.fill(s, t);
+    let from = time.monotonic();
     io.close(s);
-    let r = s.one(l, a, t, n - 1);
+    let took = time.monotonic() - from;
+    let mk(whole, closing) = s.one(l, a, t, n - 1);
     let got = s.count(c);
     if 0 < sent && got == sent {
-      r + 1
+      s.Seen.mk(whole + 1, closing + took)
     } else {
       print_line($"{n}: {sent} sent, {got} came");
-      r
+      s.Seen.mk(whole, closing + took)
     }
   }
 }
@@ -75,10 +85,10 @@ proc main() -> i64 {
     },
   };
   let t = s.big(17, "x");
-  let from = time.monotonic();
-  let n = s.one(l, a, t, 20);
-  let took = i64.div(time.monotonic() - from, 1000000000);
-  print_line(if took < 5 { $"{n} whole" } else { $"{n} whole, {took} s" });
+  let mk(n, closing) = s.one(l, a, t, 20);
+  print_line(
+    if closing < 5000000000 { $"{n} whole" } else { $"{n} whole, {i64.div(closing, 1000000)} ms" }
+  );
   Str.drop(t);
   net.close_listener(l);
   0
