@@ -308,6 +308,36 @@ fn tt.Env.step_divide(
     tt.Added.no(e.l, tt.terms_of(ts), tt.lits_of(ls), F)
   }
 }
+fn tt.fits_same(
+  l: tt.Defs, ts: tt.Terms, f: tt.Lit, g: tt.Lit, high: Bool, is: Eq(tt.Lit, f, g)
+) -> Eq(
+  tt.num.Fact, tt.Fits.fact(tt.Lit.fits(f, l), ts, high), tt.Fits.fact(tt.Lit.fits(g, l), ts, high)
+) {
+  eq.cong(tt.Lit, tt.num.Fact, fn(z: tt.Lit) => tt.Fits.fact(tt.Lit.fits(z, l), ts, high), f, g, is)
+}
+fn tt.fits_may(
+  l: tt.Defs, ts: tt.Terms, f: tt.Lit, g: tt.Lit, high: Bool, is: Eq(tt.Lit, f, g)
+) -> Eq(Bool, tt.Fits.ok(tt.Lit.fits(f, l), ts, high), tt.Fits.ok(tt.Lit.fits(g, l), ts, high)) {
+  eq.cong(tt.Lit, Bool, fn(z: tt.Lit) => tt.Fits.ok(tt.Lit.fits(z, l), ts, high), f, g, is)
+}
+fn tt.Env.step_fits(
+  ref e: tt.Env, ref ts: tt.TreeList, ref ls: tt.LitList, ref fs: tt.FactList, i: i64, high: Bool,
+  at: i64
+) -> tt.Added(e.l, tt.terms_of(ts), tt.lits_of(ls), tt.facts_of(fs)) {
+  ghost let T = tt.terms_of(ts);
+  ghost let L = tt.lits_of(ls);
+  let f = tt.LitList.at(ls, i);
+  ghost let is = tt.LitList.at_is(ls, i);
+  ghost let u = tt.lit_of(f);
+  let x = tt.Env.bound(e, ts, f, high);
+  tt.LitTree.free(f);
+  tt.Fit.added(
+    e.l, T, L, tt.facts_of(fs), tt.Fits.fact(tt.Lit.fits(u, e.l), T, high),
+    tt.Fits.ok(tt.Lit.fits(u, e.l), T, high), x, at, tt.Step.fits(i, high),
+    tt.fits_same(e.l, T, u, tt.Lits.at(L, i), high, is),
+    tt.fits_may(e.l, T, u, tt.Lits.at(L, i), high, is)
+  )
+}
 fn tt.Env.step(
   ref e: tt.Env, ref s: Str, at: i64, ref ts: tt.TreeList, ref ls: tt.LitList, ref fs: tt.FactList
 ) -> tt.Added(e.l, tt.terms_of(ts), tt.lits_of(ls), tt.facts_of(fs)) {
@@ -349,6 +379,8 @@ fn tt.Env.step(
       e, ts, ls, fs, tt.u32(s, a), tt.u32(s, tt.move(a, 4)), tt.u32(s, tt.move(a, 8)),
       tt.move(a, 12)
     )
+  } else if tag == 16 {
+    tt.Env.step_fits(e, ts, ls, fs, tt.u32(s, a), tt.u8(s, tt.move(a, 4)) == 1, tt.move(a, 5))
   } else {
     tt.Env.step_divide(e, ts, ls, fs, tt.u32(s, a), tt.word(s, tt.move(a, 4)), tt.move(a, 12))
   }
@@ -390,6 +422,11 @@ fn tt.LitTree.part(f: tt.LitTree, ref s: Str, at: i64, n: i64) -> tt.Tree {
     same(x, y, _) => {
       tt.Tree.free(y);
       tt.Tree.free(x);
+      tt.Tree.done
+    },
+    both(c, d, _) => {
+      tt.Tree.free(d);
+      tt.Tree.free(c);
       tt.Tree.done
     },
     other => tt.Tree.done,
@@ -446,42 +483,78 @@ fn tt.went_clash(
     ),
   )
 }
-// `s`, `yes` and `no` are the parts of the literal `f`; `m` and `n` are what is known in the two cases.
-fn tt.went_fork(
-  l: tt.Defs, ts: tt.Terms, ls: tt.Lits, fs: tt.Facts, i: i64, f: tt.Lit, s: tt.Term, yes: tt.Term,
-  no: tt.Term, m: tt.Lits, n: tt.Lits, p: tt.Plan, q: tt.Plan, is: Eq(tt.Lit, f, tt.Lits.at(ls, i)),
-  k: Eq(tt.Fork, tt.Fork.some(s, yes, no), tt.Lit.fork(f)),
-  em: Eq(
-    tt.Lits, m,
-    tt.Lits.more(tt.Lit.test(yes, tt.Lit.truth(f)), tt.Lits.more(tt.Lit.test(s, true), ls))
+// The plans `p` and `q` for the two ways of `f`.
+fn tt.Split.ok(
+  f: tt.Split, p: tt.Plan, q: tt.Plan, l: tt.Defs, ts: tt.Terms, ls: tt.Lits, fs: tt.Facts
+) -> Bool {
+  tt.Split.is(f) && tt.Plan.ok(p, l, ts, tt.Split.taken(f, true, ls), fs)
+    && tt.Plan.ok(q, l, ts, tt.Split.taken(f, false, ls), fs)
+}
+type tt.Halves(l: tt.Defs, ts: tt.Terms, ls: tt.Lits, fs: tt.Facts, f: tt.Split) {
+  no,
+  yes(
+    at: i64, ghost p: tt.Plan, ghost q: tt.Plan,
+    ghost ok: Eq(Bool, tt.Split.ok(f, p, q, l, ts, ls, fs), true)
   ),
-  en: Eq(
-    tt.Lits, n,
-    tt.Lits.more(tt.Lit.test(no, tt.Lit.truth(f)), tt.Lits.more(tt.Lit.test(s, false), ls))
-  ),
+}
+// `s`, `yes` and `no` are the parts of `f`; `m` and `n` are what is known in the two cases.
+fn tt.went_split(
+  l: tt.Defs, ts: tt.Terms, ls: tt.Lits, fs: tt.Facts, f: tt.Split, s: tt.Term, yes: tt.Lit,
+  no: tt.Lit, m: tt.Lits, n: tt.Lits, p: tt.Plan, q: tt.Plan,
+  k: Eq(tt.Split, tt.Split.some(s, yes, no), f),
+  em: Eq(tt.Lits, m, tt.Lits.more(yes, tt.Lits.more(tt.Lit.test(s, true), ls))),
+  en: Eq(tt.Lits, n, tt.Lits.more(no, tt.Lits.more(tt.Lit.test(s, false), ls))),
   a: Eq(Bool, tt.Plan.ok(p, l, ts, m, fs), true), b: Eq(Bool, tt.Plan.ok(q, l, ts, n, fs), true)
-) -> Eq(Bool, tt.Plan.ok(tt.Plan.fork(i, p, q), l, ts, ls, fs), true) {
-  let P = fn(g: tt.Lit, r: tt.Fork) => tt.Fork.is(r)
-    && tt.Plan.ok(p, l, ts, tt.Fork.taken(r, true, tt.Lit.truth(g), ls), fs)
-    && tt.Plan.ok(q, l, ts, tt.Fork.taken(r, false, tt.Lit.truth(g), ls), fs);
-  let m2 = tt.Lits.more(tt.Lit.test(yes, tt.Lit.truth(f)), tt.Lits.more(tt.Lit.test(s, true), ls));
-  let n2 = tt.Lits.more(tt.Lit.test(no, tt.Lit.truth(f)), tt.Lits.more(tt.Lit.test(s, false), ls));
+) -> Eq(Bool, tt.Split.ok(f, p, q, l, ts, ls, fs), true) {
+  let m2 = tt.Lits.more(yes, tt.Lits.more(tt.Lit.test(s, true), ls));
+  let n2 = tt.Lits.more(no, tt.Lits.more(tt.Lit.test(s, false), ls));
   let a2: Eq(Bool, tt.Plan.ok(p, l, ts, m2, fs), true) = eq.subst(
     tt.Lits, fn(z: tt.Lits) => Eq(Bool, tt.Plan.ok(p, l, ts, z, fs), true), m, m2, em, a
   );
   let b2: Eq(Bool, tt.Plan.ok(q, l, ts, n2, fs), true) = eq.subst(
     tt.Lits, fn(z: tt.Lits) => Eq(Bool, tt.Plan.ok(q, l, ts, z, fs), true), n, n2, en, b
   );
-  let c1: Eq(Bool, P(f, tt.Fork.some(s, yes, no)), true) = tt.and_true(
-    tt.Plan.ok(p, l, ts, m2, fs), tt.Plan.ok(q, l, ts, n2, fs), a2, b2
-  );
-  let c2: Eq(Bool, P(f, tt.Lit.fork(f)), true) = eq.subst(
-    tt.Fork, fn(z: tt.Fork) => Eq(Bool, P(f, z), true), tt.Fork.some(s, yes, no), tt.Lit.fork(f), k,
-    c1
-  );
   eq.subst(
-    tt.Lit, fn(z: tt.Lit) => Eq(Bool, P(z, tt.Lit.fork(z)), true), f, tt.Lits.at(ls, i), is, c2
+    tt.Split, fn(z: tt.Split) => Eq(Bool, tt.Split.ok(z, p, q, l, ts, ls, fs), true),
+    tt.Split.some(s, yes, no), f, k,
+    tt.and_true(tt.Plan.ok(p, l, ts, m2, fs), tt.Plan.ok(q, l, ts, n2, fs), a2, b2)
   )
+}
+fn tt.went_fork(
+  l: tt.Defs, ts: tt.Terms, ls: tt.Lits, fs: tt.Facts, i: i64, f: tt.Lit, p: tt.Plan, q: tt.Plan,
+  is: Eq(tt.Lit, f, tt.Lits.at(ls, i)),
+  ok: Eq(Bool, tt.Split.ok(tt.Lit.split(f), p, q, l, ts, ls, fs), true)
+) -> Eq(Bool, tt.Plan.ok(tt.Plan.fork(i, p, q), l, ts, ls, fs), true) {
+  eq.subst(
+    tt.Lit, fn(z: tt.Lit) => Eq(Bool, tt.Split.ok(tt.Lit.split(z), p, q, l, ts, ls, fs), true), f,
+    tt.Lits.at(ls, i), is, ok
+  )
+}
+// `x` and `y` are what follows if the arithmetic of `f` is too small, or too large.
+fn tt.went_misfit(
+  l: tt.Defs, ts: tt.Terms, ls: tt.Lits, fs: tt.Facts, i: i64, f: tt.Lit, x: tt.num.Fact,
+  y: tt.num.Fact, p: tt.Plan, q: tt.Plan, is: Eq(tt.Lit, f, tt.Lits.at(ls, i)),
+  ex: Eq(tt.num.Fact, x, tt.Fits.out(tt.Lit.fits(f, l), ts, false)),
+  ey: Eq(tt.num.Fact, y, tt.Fits.out(tt.Lit.fits(f, l), ts, true)),
+  k: Eq(Bool, tt.Fits.out_ok(tt.Lit.fits(f, l), ts), true),
+  a: Eq(Bool, tt.Plan.ok(p, l, ts, ls, tt.Facts.more(x, fs)), true),
+  b: Eq(Bool, tt.Plan.ok(q, l, ts, ls, tt.Facts.more(y, fs)), true)
+) -> Eq(Bool, tt.Plan.ok(tt.Plan.misfit(i, p, q), l, ts, ls, fs), true) {
+  let A = fn(z: tt.num.Fact) => tt.Plan.ok(p, l, ts, ls, tt.Facts.more(z, fs));
+  let B = fn(z: tt.num.Fact) => tt.Plan.ok(q, l, ts, ls, tt.Facts.more(z, fs));
+  let g = tt.Lit.fits(f, l);
+  let u = tt.Fits.out(g, ts, false);
+  let v = tt.Fits.out(g, ts, true);
+  let P = fn(z: tt.Lit) => tt.Fits.out_ok(tt.Lit.fits(z, l), ts)
+    && A(tt.Fits.out(tt.Lit.fits(z, l), ts, false)) && B(tt.Fits.out(tt.Lit.fits(z, l), ts, true));
+  let c: Eq(Bool, P(f), true) = tt.and_true(
+    tt.Fits.out_ok(g, ts), A(u) && B(v), k,
+    tt.and_true(
+      A(u), B(v), eq.subst(tt.num.Fact, fn(z: tt.num.Fact) => Eq(Bool, A(z), true), x, u, ex, a),
+      eq.subst(tt.num.Fact, fn(z: tt.num.Fact) => Eq(Bool, B(z), true), y, v, ey, b)
+    ),
+  );
+  eq.subst(tt.Lit, fn(z: tt.Lit) => Eq(Bool, P(z), true), f, tt.Lits.at(ls, i), is, c)
 }
 fn tt.went_apart(
   l: tt.Defs, ts: tt.Terms, ls: tt.Lits, fs: tt.Facts, i: i64, f: tt.Lit, x: tt.num.Fact,
@@ -580,10 +653,8 @@ fn tt.went_cut(
     ),
   )
 }
-fn tt.LitList.when(ref ls: tt.LitList, arm: tt.Tree, b: Bool, c: tt.Tree, on: Bool) -> tt.LitList {
-  tt.LitList.more(
-    tt.LitTree.test(arm, b), tt.LitList.more(tt.LitTree.test(c, on), tt.LitList.clone(ls))
-  )
+fn tt.LitList.when(ref ls: tt.LitList, arm: tt.LitTree, c: tt.Tree, on: Bool) -> tt.LitList {
+  tt.LitList.more(arm, tt.LitList.more(tt.LitTree.test(c, on), tt.LitList.clone(ls)))
 }
 
 rec {
@@ -598,7 +669,7 @@ rec {
     if depth <= 0 || tag < 0 {
       tt.FactList.free(fs);
       tt.Went.no(e.l, T, L, F)
-    } else if tag <= 8 {
+    } else if tag <= 8 || tag == 16 {
       match tt.Env.step(e, s, at, ts, ls, fs) {
         no => {
           tt.FactList.free(fs);
@@ -701,57 +772,53 @@ rec {
         tt.LitTree.free(g);
         r
       } else if tag == 12 {
-        ghost let k = tt.LitTree.fork_is(f);
-        ghost let truth = tt.LitTree.truth_is(f);
-        let b = tt.LitTree.truth(f);
-        match tt.LitTree.fork(f) with hf {
-          none => tt.Went.no(e.l, T, L, F),
-          some(c, yes, no) => {
-            ghost let tc = tt.of(c);
-            ghost let ty = tt.of(yes);
-            ghost let tn = tt.of(no);
-            ghost let same = tt.LitList.clone_is(ls);
-            ghost let copy = tt.Tree.clone_is(c);
-            let m = tt.LitList.when(ls, yes, b, tt.Tree.clone(c), true);
-            let n = tt.LitList.when(ls, no, b, c, false);
-            ghost let M = tt.lits_of(m);
-            ghost let N = tt.lits_of(n);
-            ghost let em: Eq(
-              tt.Lits, M,
-              tt.Lits.more(tt.Lit.test(ty, tt.Lit.truth(u)), tt.Lits.more(tt.Lit.test(tc, true), L))
-            ) = auto;
-            ghost let en: Eq(
-              tt.Lits, N,
-              tt.Lits.more(
-                tt.Lit.test(tn, tt.Lit.truth(u)), tt.Lits.more(tt.Lit.test(tc, false), L)
-              ),
-            ) = auto;
-            ghost let kk: Eq(tt.Fork, tt.Fork.some(tc, ty, tn), tt.Lit.fork(u)) = auto;
-            let r = match tt.Env.obey(depth - 1, deep, e, s, at, ts, m, tt.FactList.clone(fs)) {
+        match tt.Env.halves(
+          depth - 1, deep, e, s, at, ts, ls, fs, tt.LitTree.split(f), tt.Lit.split(u),
+          tt.LitTree.split_is(f)
+        ) {
+          no => tt.Went.no(e.l, T, L, F),
+          yes(at, p, q, ok) => tt.Went.yes(
+            e.l, T, L, F, at, tt.Plan.fork(i, p, q), tt.went_fork(e.l, T, L, F, i, u, p, q, is, ok)
+          ),
+        }
+      } else if tag == 17 {
+        let t = tt.TreeList.at(ts, i);
+        ghost let v = tt.of(t);
+        ghost let k = tt.Tree.arms_is(t);
+        let x = tt.Tree.arms(t);
+        tt.Tree.free(t);
+        match tt.Env.halves(
+          depth - 1, deep, e, s, at, ts, ls, fs, x, tt.Fork.numbers(tt.fork(v), v), k
+        ) {
+          no => tt.Went.no(e.l, T, L, F),
+          yes(at, p, q, ok) => tt.Went.yes(e.l, T, L, F, at, tt.Plan.choose(v, p, q), ok),
+        }
+      } else if tag == 18 {
+        match tt.Env.out(e, ts, f) {
+          no => tt.Went.no(e.l, T, L, F),
+          yes(x, y, ex, ey, k) => match tt.Env.obey(
+            depth - 1, deep, e, s, at, ts, ls, tt.FactList.more(x, tt.FactList.clone(fs))
+          ) {
+            no => tt.Went.no(e.l, T, L, F),
+            yes(at, p, a) => match tt.Env.obey(
+              depth - 1, deep, e, s, at, ts, ls, tt.FactList.more(y, tt.FactList.clone(fs))
+            ) {
               no => tt.Went.no(e.l, T, L, F),
-              yes(at, p, a) => match tt.Env.obey(
-                depth - 1, deep, e, s, at, ts, n, tt.FactList.clone(fs)
-              ) {
-                no => tt.Went.no(e.l, T, L, F),
-                yes(at, q, b) => tt.Went.yes(
-                  e.l, T, L, F, at, tt.Plan.fork(i, p, q),
-                  tt.went_fork(
-                    e.l, T, L, F, i, u, tc, ty, tn, M, N, p, q, is, kk, em, en,
-                    tt.went_same(
-                      e.l, T, M, F, tt.facts_of(tt.FactList.clone(fs)), p, tt.FactList.clone_is(fs),
-                      a
-                    ),
-                    tt.went_same(
-                      e.l, T, N, F, tt.facts_of(tt.FactList.clone(fs)), q, tt.FactList.clone_is(fs),
-                      b
-                    ),
+              yes(at, q, b) => tt.Went.yes(
+                e.l, T, L, F, at, tt.Plan.misfit(i, p, q),
+                tt.went_misfit(
+                  e.l, T, L, F, i, u, x, y, p, q, is, ex, ey, k,
+                  tt.went_more(
+                    e.l, T, L, x, F, tt.facts_of(tt.FactList.clone(fs)), p,
+                    tt.FactList.clone_is(fs), a
+                  ),
+                  tt.went_more(
+                    e.l, T, L, y, F, tt.facts_of(tt.FactList.clone(fs)), q,
+                    tt.FactList.clone_is(fs), b
                   ),
                 ),
-              },
-            };
-            tt.LitList.free(m);
-            tt.LitList.free(n);
-            r
+              ),
+            },
           },
         }
       } else if tag == 13 {
@@ -834,6 +901,64 @@ rec {
       };
       tt.LitTree.free(f);
       r
+    }
+  }
+  // Two plans, for the two ways of `f`.
+  fn tt.Env.halves(
+    depth: i64, deep: i64, ref e: tt.Env, ref s: Str, at: i64, ref ts: tt.TreeList,
+    ref ls: tt.LitList, ref fs: tt.FactList, x: tt.Splits, ghost f: tt.Split,
+    ghost is: Eq(tt.Split, tt.split_of(x), f)
+  ) -> tt.Halves(e.l, tt.terms_of(ts), tt.lits_of(ls), tt.facts_of(fs), f) decreases depth {
+    ghost let T = tt.terms_of(ts);
+    ghost let L = tt.lits_of(ls);
+    ghost let F = tt.facts_of(fs);
+    match x {
+      none => tt.Halves.no(e.l, T, L, F, f),
+      some(c, yes, no) => if depth <= 0 {
+        tt.Tree.free(c);
+        tt.LitTree.free(yes);
+        tt.LitTree.free(no);
+        tt.Halves.no(e.l, T, L, F, f)
+      } else {
+        ghost let tc = tt.of(c);
+        ghost let ty = tt.lit_of(yes);
+        ghost let tn = tt.lit_of(no);
+        ghost let same = tt.LitList.clone_is(ls);
+        ghost let copy = tt.Tree.clone_is(c);
+        let m = tt.LitList.when(ls, yes, tt.Tree.clone(c), true);
+        let n = tt.LitList.when(ls, no, c, false);
+        ghost let M = tt.lits_of(m);
+        ghost let N = tt.lits_of(n);
+        ghost let em: Eq(
+          tt.Lits, M, tt.Lits.more(ty, tt.Lits.more(tt.Lit.test(tc, true), L))
+        ) = auto;
+        ghost let en: Eq(
+          tt.Lits, N, tt.Lits.more(tn, tt.Lits.more(tt.Lit.test(tc, false), L))
+        ) = auto;
+        let r = match tt.Env.obey(depth - 1, deep, e, s, at, ts, m, tt.FactList.clone(fs)) {
+          no => tt.Halves.no(e.l, T, L, F, f),
+          yes(at, p, a) => match tt.Env.obey(
+            depth - 1, deep, e, s, at, ts, n, tt.FactList.clone(fs)
+          ) {
+            no => tt.Halves.no(e.l, T, L, F, f),
+            yes(at, q, b) => tt.Halves.yes(
+              e.l, T, L, F, f, at, p, q,
+              tt.went_split(
+                e.l, T, L, F, f, tc, ty, tn, M, N, p, q, auto, em, en,
+                tt.went_same(
+                  e.l, T, M, F, tt.facts_of(tt.FactList.clone(fs)), p, tt.FactList.clone_is(fs), a
+                ),
+                tt.went_same(
+                  e.l, T, N, F, tt.facts_of(tt.FactList.clone(fs)), q, tt.FactList.clone_is(fs), b
+                ),
+              ),
+            ),
+          },
+        };
+        tt.LitList.free(m);
+        tt.LitList.free(n);
+        r
+      },
     }
   }
 }
@@ -933,11 +1058,54 @@ fn tt.Tree.above_is(ref t: tt.Tree, k: i64, from: i64) -> Eq(
     _ => auto,
   }
 }
-fn tt.Tree.flat(ref t: tt.Tree, k: i64) -> tt.Tree {
+fn tt.Tree.flats(ref t: tt.Tree, k: i64) -> Bool {
   match t {
+    app(f, x) => tt.Tree.flats(f, k) && tt.Tree.flats(x, k),
     case(h, _, s, ty, _, arms) => match arms {
       arm(c, _, yes, more) => match more {
-        arm(d, _, no, _) => if tt.Tree.is_bool(ty) && c == 2 && d == 3 {
+        arm(d, _, no, _) => tt.Tree.is_bool(ty) && c == 2 && d == 3 && tt.Tree.flats(s, k)
+          && tt.Tree.flats(yes, k + tt.extra(h)) && tt.Tree.flats(no, k + tt.extra(h))
+          || tt.Tree.above(t, k, 0),
+        _ => tt.Tree.above(t, k, 0),
+      },
+      _ => tt.Tree.above(t, k, 0),
+    },
+    _ => tt.Tree.above(t, k, 0),
+  }
+}
+fn tt.Tree.flats_is(ref t: tt.Tree, k: i64) -> Eq(
+  Bool, tt.Tree.flats(t, k), tt.flats(tt.of(t), k)
+) {
+  ghost let z = tt.Tree.above_is(t, k, 0);
+  match t {
+    app(f, x) => {
+      ghost let a = tt.Tree.flats_is(f, k);
+      ghost let b = tt.Tree.flats_is(x, k);
+      auto
+    },
+    case(h, _, s, ty, _, arms) => match arms {
+      arm(c, _, yes, more) => match more {
+        arm(d, _, no, _) => {
+          ghost let e = tt.Tree.is_bool_is(ty);
+          ghost let f = tt.Tree.flats_is(s, k);
+          ghost let g = tt.Tree.flats_is(yes, k + tt.extra(h));
+          ghost let i = tt.Tree.flats_is(no, k + tt.extra(h));
+          auto
+        },
+        _ => auto,
+      },
+      _ => auto,
+    },
+    _ => auto,
+  }
+}
+fn tt.Tree.flat(ref t: tt.Tree, k: i64) -> tt.Tree {
+  match t {
+    app(f, x) => tt.Tree.app(tt.Tree.flat(f, k), tt.Tree.flat(x, k)),
+    case(h, _, s, ty, _, arms) => match arms {
+      arm(c, _, yes, more) => match more {
+        arm(d, _, no, _) => if tt.Tree.is_bool(ty) && c == 2 && d == 3 && tt.Tree.flats(s, k)
+          && tt.Tree.flats(yes, k + tt.extra(h)) && tt.Tree.flats(no, k + tt.extra(h)) {
           tt.Tree.case(
             false, false, tt.Tree.flat(s, k), tt.Tree.glob(1), tt.Tree.done,
             tt.Tree.arm(
@@ -960,6 +1128,11 @@ fn tt.Tree.flat_is(ref t: tt.Tree, k: i64) -> Eq(
 ) {
   ghost let z = tt.Tree.shift_is(t, 0 - k, 0);
   match t {
+    app(f, x) => {
+      ghost let a = tt.Tree.flat_is(f, k);
+      ghost let b = tt.Tree.flat_is(x, k);
+      auto
+    },
     case(h, _, s, ty, _, arms) => match arms {
       arm(c, _, yes, more) => match more {
         arm(d, _, no, _) => {
@@ -967,6 +1140,9 @@ fn tt.Tree.flat_is(ref t: tt.Tree, k: i64) -> Eq(
           ghost let f = tt.Tree.flat_is(s, k);
           ghost let g = tt.Tree.flat_is(yes, k + tt.extra(h));
           ghost let i = tt.Tree.flat_is(no, k + tt.extra(h));
+          ghost let m = tt.Tree.flats_is(s, k);
+          ghost let n = tt.Tree.flats_is(yes, k + tt.extra(h));
+          ghost let o = tt.Tree.flats_is(no, k + tt.extra(h));
           auto
         },
         _ => auto,
@@ -976,49 +1152,11 @@ fn tt.Tree.flat_is(ref t: tt.Tree, k: i64) -> Eq(
     _ => auto,
   }
 }
-fn tt.Tree.flats(ref t: tt.Tree, k: i64) -> Bool {
-  match t {
-    case(h, _, s, ty, _, arms) => match arms {
-      arm(c, _, yes, more) => match more {
-        arm(d, _, no, _) => if tt.Tree.is_bool(ty) && c == 2 && d == 3 {
-          tt.Tree.flats(s, k) && tt.Tree.flats(yes, k + tt.extra(h))
-            && tt.Tree.flats(no, k + tt.extra(h))
-        } else {
-          tt.Tree.above(t, k, 0)
-        },
-        _ => tt.Tree.above(t, k, 0),
-      },
-      _ => tt.Tree.above(t, k, 0),
-    },
-    _ => tt.Tree.above(t, k, 0),
-  }
-}
-fn tt.Tree.flats_is(ref t: tt.Tree, k: i64) -> Eq(
-  Bool, tt.Tree.flats(t, k), tt.flats(tt.of(t), k)
-) {
-  ghost let z = tt.Tree.above_is(t, k, 0);
-  match t {
-    case(h, _, s, ty, _, arms) => match arms {
-      arm(c, _, yes, more) => match more {
-        arm(d, _, no, _) => {
-          ghost let e = tt.Tree.is_bool_is(ty);
-          ghost let f = tt.Tree.flats_is(s, k);
-          ghost let g = tt.Tree.flats_is(yes, k + tt.extra(h));
-          ghost let i = tt.Tree.flats_is(no, k + tt.extra(h));
-          auto
-        },
-        _ => auto,
-      },
-      _ => auto,
-    },
-    _ => auto,
-  }
-}
-fn tt.Tree.condition(ref t: tt.Tree) -> tt.Tree {
+fn tt.Tree.flatten(ref t: tt.Tree) -> tt.Tree {
   if tt.Tree.flats(t, 0) { tt.Tree.flat(t, 0) } else { tt.Tree.clone(t) }
 }
-fn tt.Tree.condition_is(ref t: tt.Tree) -> Eq(
-  tt.Term, tt.of(tt.Tree.condition(t)), tt.condition(tt.of(t))
+fn tt.Tree.flatten_is(ref t: tt.Tree) -> Eq(
+  tt.Term, tt.of(tt.Tree.flatten(t)), tt.flatten(tt.of(t))
 ) {
   ghost let a = tt.Tree.flats_is(t, 0);
   ghost let b = tt.Tree.flat_is(t, 0);
@@ -1032,14 +1170,14 @@ fn tt.Tree.says(ref t: tt.Tree, yes: Bool) -> tt.LitTree {
       let n = tt.Tree.glob_of(ty);
       let m = tt.Tree.glob_of(y);
       if n == 0 {
-        tt.LitTree.same(tt.Tree.clone(x), tt.Tree.clone(y), yes)
+        tt.LitTree.same(tt.Tree.flatten(x), tt.Tree.flatten(y), yes)
       } else if n == 1 {
         if m == 2 {
-          tt.LitTree.test(tt.Tree.condition(x), yes)
+          tt.LitTree.test(tt.Tree.flatten(x), yes)
         } else if m == 3 {
-          tt.LitTree.test(tt.Tree.condition(x), !yes)
+          tt.LitTree.test(tt.Tree.flatten(x), !yes)
         } else {
-          tt.LitTree.other
+          tt.LitTree.both(tt.Tree.flatten(x), tt.Tree.flatten(y), yes)
         }
       } else {
         tt.LitTree.other
@@ -1057,9 +1195,8 @@ fn tt.Tree.says_is(ref t: tt.Tree, yes: Bool) -> Eq(
       ghost let b = tt.Tree.glob_is(ty, 1);
       ghost let c = tt.Tree.glob_is(y, 2);
       ghost let d = tt.Tree.glob_is(y, 3);
-      ghost let f = tt.Tree.clone_is(x);
-      ghost let g = tt.Tree.clone_is(y);
-      ghost let k = tt.Tree.condition_is(x);
+      ghost let k = tt.Tree.flatten_is(x);
+      ghost let m = tt.Tree.flatten_is(y);
       if tt.Tree.glob_of(ty) == 0 {
         auto
       } else if tt.Tree.glob_of(ty) == 1 {
@@ -1101,7 +1238,7 @@ fn tt.valued_says(
   d: tt.Local, i: i64, k: tt.Mark, a: tt.Term, w: tt.Term, v: tt.Term,
   is: Eq(tt.Local, d, tt.Local.set(k, a, w)), ok: Eq(tt.Term, v, tt.up(w, i + 1)),
   n: Eq(Bool, tt.Term.eq(a, tt.i64()), true)
-) -> Eq(tt.Lit, tt.Lit.same(tt.Term.var(i), v, true), tt.Local.value(d, i)) {
+) -> Eq(tt.Lit, tt.Lit.same(tt.Term.var(i), tt.flatten(v), true), tt.Local.value(d, i)) {
   match d {
     set(_, _, _) => auto,
     _ => auto,
@@ -1167,12 +1304,26 @@ fn tt.Vars.number(ref g: tt.Vars, i: i64) -> tt.Remark(
       if is with h {
         match tt.Vars.value(g, i, i +% 1) {
           none => tt.Remark.no(tt.Local.value(d, i)),
-          some(v, k, a, w, at, ok) => tt.Remark.yes(
-            tt.Local.value(d, i), tt.LitTree.same(tt.Tree.var(i), v, true),
-            tt.valued_says(
-              d, i, k, a, w, tt.of(v), at, ok, tt.typed_i64(d, i, k, a, w, j, u, at, typed, auto)
-            ),
-          ),
+          some(v, k, a, w, at, ok) => {
+            ghost let x = tt.of(v);
+            ghost let e = tt.Tree.flatten_is(v);
+            let y = tt.Tree.flatten(v);
+            tt.Tree.free(v);
+            tt.Remark.yes(
+              tt.Local.value(d, i), tt.LitTree.same(tt.Tree.var(i), y, true),
+              eq.trans(
+                tt.Lit, tt.Lit.same(tt.Term.var(i), tt.of(y), true),
+                tt.Lit.same(tt.Term.var(i), tt.flatten(x), true), tt.Local.value(d, i),
+                eq.cong(
+                  tt.Term, tt.Lit, fn(z: tt.Term) => tt.Lit.same(tt.Term.var(i), z, true), tt.of(y),
+                  tt.flatten(x), e
+                ),
+                tt.valued_says(
+                  d, i, k, a, w, x, at, ok, tt.typed_i64(d, i, k, a, w, j, u, at, typed, auto)
+                ),
+              ),
+            )
+          },
         }
       } else {
         tt.Remark.no(tt.Local.value(d, i))
@@ -1267,57 +1418,19 @@ fn tt.Env.op_of(ref e: tt.Env, ref t: tt.Tree) -> i64 {
     _ => 0,
   }
 }
-fn tt.Env.number(depth: i64, ref e: tt.Env, ref t: tt.Tree, n: i64) -> tt.Search decreases depth {
-  if depth <= 0 || tt.Tree.is_int(t) {
-    tt.Search.left(n)
-  } else if n == 0 {
-    tt.Search.found(tt.Tree.clone(t))
-  } else if tt.Env.op_of(e, t) == 0 {
-    tt.Search.left(n -% 1)
-  } else {
-    match t {
-      app(f, y) => match f {
-        app(g, x) => match g {
-          app(h, z) => match tt.Env.number(depth - 1, e, z, n -% 1) {
-            left(n) => tt.Env.number(depth - 1, e, x, n),
-            found(u) => tt.Search.found(u),
-          },
-          _ => match tt.Env.number(depth - 1, e, x, n -% 1) {
-            left(n) => tt.Env.number(depth - 1, e, y, n),
-            found(u) => tt.Search.found(u),
-          },
-        },
-        _ => tt.Search.left(n -% 1),
-      },
-      _ => tt.Search.left(n -% 1),
-    }
-  }
-}
-fn tt.Env.numbers(depth: i64, ref e: tt.Env, ref x: tt.Tree, ref y: tt.Tree, n: i64) -> tt.Search {
-  match tt.Env.number(depth, e, x, n) {
-    left(n) => tt.Env.number(depth, e, y, n),
-    found(u) => tt.Search.found(u),
-  }
-}
-fn tt.Env.condition(depth: i64, ref e: tt.Env, ref c: tt.Tree, n: i64) -> tt.Search
-  decreases depth {
-  if depth <= 0 {
-    tt.Search.left(n)
-  } else {
-    match c {
-      app(f, y) => match f {
-        app(g, x) => {
-          let op = tt.Env.prim_of(e, g);
-          if 10 <= op && op <= 12 { tt.Env.numbers(depth, e, x, y, n) } else { tt.Search.left(n) }
-        },
-        _ => tt.Search.left(n),
-      },
-      _ => match tt.Tree.fork(c) {
-        none => tt.Search.left(n),
+rec {
+  fn tt.Env.number(depth: i64, ref e: tt.Env, ref t: tt.Tree, n: i64) -> tt.Search decreases depth {
+    if depth <= 0 || tt.Tree.is_int(t) {
+      tt.Search.left(n)
+    } else if n == 0 {
+      tt.Search.found(tt.Tree.clone(t))
+    } else if tt.Env.op_of(e, t) == 0 {
+      match tt.Tree.fork(t) {
+        none => tt.Search.left(n -% 1),
         some(s, yes, no) => {
-          let r = match tt.Env.condition(depth - 1, e, s, n) {
-            left(n) => match tt.Env.condition(depth - 1, e, yes, n) {
-              left(n) => tt.Env.condition(depth - 1, e, no, n),
+          let r = match tt.Env.condition(depth - 1, e, s, n -% 1) {
+            left(n) => match tt.Env.number(depth - 1, e, yes, n) {
+              left(n) => tt.Env.number(depth - 1, e, no, n),
               found(u) => tt.Search.found(u),
             },
             found(u) => tt.Search.found(u),
@@ -1327,7 +1440,63 @@ fn tt.Env.condition(depth: i64, ref e: tt.Env, ref c: tt.Tree, n: i64) -> tt.Sea
           tt.Tree.free(no);
           r
         },
-      },
+      }
+    } else {
+      match t {
+        app(f, y) => match f {
+          app(g, x) => match g {
+            app(h, z) => match tt.Env.number(depth - 1, e, z, n -% 1) {
+              left(n) => tt.Env.number(depth - 1, e, x, n),
+              found(u) => tt.Search.found(u),
+            },
+            _ => match tt.Env.number(depth - 1, e, x, n -% 1) {
+              left(n) => tt.Env.number(depth - 1, e, y, n),
+              found(u) => tt.Search.found(u),
+            },
+          },
+          _ => tt.Search.left(n -% 1),
+        },
+        _ => tt.Search.left(n -% 1),
+      }
+    }
+  }
+  fn tt.Env.condition(depth: i64, ref e: tt.Env, ref c: tt.Tree, n: i64) -> tt.Search
+    decreases depth {
+    if depth <= 0 {
+      tt.Search.left(n)
+    } else {
+      match c {
+        app(f, y) => match f {
+          app(g, x) => {
+            let op = tt.Env.prim_of(e, g);
+            if 10 <= op && op <= 15 {
+              match tt.Env.number(depth - 1, e, x, n) {
+                left(n) => tt.Env.number(depth - 1, e, y, n),
+                found(u) => tt.Search.found(u),
+              }
+            } else {
+              tt.Search.left(n)
+            }
+          },
+          _ => tt.Search.left(n),
+        },
+        _ => match tt.Tree.fork(c) {
+          none => tt.Search.left(n),
+          some(s, yes, no) => {
+            let r = match tt.Env.condition(depth - 1, e, s, n) {
+              left(n) => match tt.Env.condition(depth - 1, e, yes, n) {
+                left(n) => tt.Env.condition(depth - 1, e, no, n),
+                found(u) => tt.Search.found(u),
+              },
+              found(u) => tt.Search.found(u),
+            };
+            tt.Tree.free(s);
+            tt.Tree.free(yes);
+            tt.Tree.free(no);
+            r
+          },
+        },
+      }
     }
   }
 }
@@ -1337,7 +1506,14 @@ fn tt.LitList.number(ref ls: tt.LitList, ref e: tt.Env, n: i64) -> tt.Search {
     more(f, rest) => {
       let r = match f {
         test(c, _) => tt.Env.condition(64, e, c, n),
-        same(x, y, _) => tt.Env.numbers(64, e, x, y, n),
+        same(x, y, _) => match tt.Env.number(64, e, x, n) {
+          left(n) => tt.Env.number(64, e, y, n),
+          found(u) => tt.Search.found(u),
+        },
+        both(c, d, _) => match tt.Env.condition(64, e, c, n) {
+          left(n) => tt.Env.condition(64, e, d, n),
+          found(u) => tt.Search.found(u),
+        },
         other => tt.Search.left(n),
       };
       match r {

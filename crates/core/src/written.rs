@@ -9,14 +9,14 @@ use std::collections::HashMap;
 use crate::{Arm, Decl, Ends, FnDecl, FnKind, Link, Mult, Name, Param, Rounds, Run, Sort, Term, TermRef};
 
 /// The first bytes. A change of the format changes the number.
-pub const MAGIC: &[u8] = b"vow-core 2\n";
+pub const MAGIC: &[u8] = b"vow-core 3\n";
 
 /// The most nodes that one declaration is written with, bytes of texts among them. A term can hold the same part many times, and here
 /// each is written out.
 pub const MOST_NODES: usize = 4_000_000;
 
 /// Why the goal of an `auto` holds, for a checker that has no solver.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub enum Reason {
     /// Its two sides are equal by definition.
     Equal,
@@ -24,6 +24,10 @@ pub enum Reason {
     /// 0 as it stands, 1 and 2 computed but for some calls, 3 in normal form. The certificate counts them from 1.
     /// `plan`: the same in smaller steps, for terms as they stand, if there is one (`docs/internals/self.md`, "Plans").
     Facts { form: u8, facts: Vec<u32>, certificate: Vec<u8>, plan: Option<Vec<u8>> },
+    /// This term has the same type. It is written in the place of the `auto`.
+    Term(TermRef),
+    /// Of a call of the function itself, in one with a measure: why the measure is less there, and why it is not below 0.
+    Falls(Box<[Option<Reason>; 2]>),
 }
 
 /// The reasons that somebody found, for each `auto` by its address and the number of variables in its scope. A term that is there twice
@@ -80,6 +84,9 @@ struct Writer<'r> {
     /// The constructors of each data type so far, in the order of its declaration.
     ctors: HashMap<Name, Vec<Name>>,
     nodes: usize,
+    /// In the body of a function that ends because a measure falls: its name and its parameters. The body is written with one more variable
+    /// behind them, which stands for the function.
+    falls: Option<(Name, u32)>,
 }
 
 impl Writer<'_> {
@@ -151,7 +158,7 @@ impl Writer<'_> {
     }
 
     /// What says that a function is more than its type and its body, as bits.
-    fn function(&mut self, f: &FnDecl) {
+    fn function(&mut self, f: &FnDecl, group: bool) {
         let outside = self.scope;
         self.name(&f.name);
         let bits = [f.kind == FnKind::Proc, f.lends.is_some(), f.compile, f.member.is_some(), f.export, f.constant];
@@ -163,11 +170,15 @@ impl Writer<'_> {
         });
         self.params(&f.params);
         self.term(&f.ret);
-        self.u8(u8::from(f.decreases.is_some()));
+        // 1: the calls in the body are as they stand. 2: they are those of a variable, each with its reasons to end.
+        let alone = !group && self.reasons.is_some();
+        self.u8(if f.decreases.is_none() { 0 } else { 1 + u8::from(alone) });
         if let Some(m) = &f.decreases {
             self.term(m);
+            self.falls = alone.then(|| (f.name.clone(), self.scope));
         }
         self.term(&f.body);
+        self.falls = None;
         self.scope = outside;
     }
 
@@ -196,12 +207,12 @@ impl Writer<'_> {
             }
             Decl::Fn(f) => {
                 self.u8(1);
-                self.function(f);
+                self.function(f, false);
             }
             Decl::Rec(r) => {
                 self.u8(2);
                 self.len(1 + r.rest.len());
-                r.members().for_each(|f| self.function(f));
+                r.members().for_each(|f| self.function(f, true));
             }
             Decl::Axiom(a) => {
                 self.u8(3);
@@ -244,10 +255,63 @@ impl Writer<'_> {
         (all, name.clone())
     }
 
-    /// Why the `auto` at this address holds: 0 if that is not known, 1 for [`Reason::Equal`], 2 with the form and the rest for facts, and 3 for the same with a plan behind it.
-    fn reason(&mut self, at: usize) {
-        match self.reasons.and_then(|r| r.get(&(at, self.scope))) {
-            None => self.u8(0),
+    /// The variable `idx`, where it is written.
+    fn place(&self, idx: u32) -> u32 {
+        match &self.falls {
+            Some((_, n)) if idx >= self.scope - n.min(&self.scope) => idx.saturating_add(1),
+            _ => idx,
+        }
+    }
+
+    /// A plan, whose first bytes name the variables that it takes its facts from: how many, and for each its kind and its number.
+    fn plan(&mut self, plan: &[u8]) {
+        let mut plan = plan.to_vec();
+        let picks = plan.first().map_or(0, |n| usize::from(*n) * 5);
+        for pick in plan.get_mut(1..=picks).into_iter().flat_map(|p| p.chunks_exact_mut(5)) {
+            if let Some(idx) = pick.last_chunk_mut::<4>() {
+                *idx = self.place(u32::from_le_bytes(*idx)).to_le_bytes();
+            }
+        }
+        self.len(plan.len());
+        self.out.extend_from_slice(&plan);
+    }
+
+    /// A call of the function whose measure falls, if `t` is one: that of the variable, with the two reasons behind the parameters.
+    fn falling(&mut self, t: &TermRef) -> bool {
+        let Some((name, n)) = &self.falls else { return false };
+        let (n, mut args, mut head) = (*n, Vec::new(), t);
+        while let Term::App { fun, arg, .. } = &**head {
+            args.push(arg);
+            head = fun;
+        }
+        let Some(rest) = args.len().checked_sub(n as usize) else { return false };
+        if !matches!(&**head, Term::Global { name: f, .. } if f == name) {
+            return false;
+        }
+        let at = (address(t), self.scope);
+        let (less, least) = match self.reasons.and_then(|r| r.get(&at)) {
+            Some(Reason::Falls(two)) => (two[0].as_ref(), two[1].as_ref()),
+            _ => (None, None),
+        };
+        self.nodes += args.len() + 2;
+        (0..args.len() + 2).for_each(|_| self.u8(6));
+        self.u8(0);
+        self.u32(self.scope - n.min(self.scope));
+        args.reverse();
+        self.all(&args[..args.len() - rest]);
+        self.reason(less);
+        self.reason(least);
+        self.all(&args[args.len() - rest..]);
+        true
+    }
+
+    /// An `auto`, and why it holds: 0 if that is not known, 1 for [`Reason::Equal`], 2 with the form and the rest for facts, and 3 for the same with a plan behind it.
+    fn reason(&mut self, reason: Option<&Reason>) {
+        if !matches!(reason, Some(Reason::Term(_))) {
+            self.u8(15);
+        }
+        match reason {
+            None | Some(Reason::Falls(_)) => self.u8(0),
             Some(Reason::Equal) => self.u8(1),
             Some(Reason::Facts { form, facts, certificate, plan }) => {
                 self.nodes += facts.len() + certificate.len() + plan.as_ref().map_or(0, Vec::len);
@@ -257,14 +321,14 @@ impl Writer<'_> {
                 self.u8(if plan.is_some() { 3 } else { 2 });
                 self.u8(*form);
                 self.len(facts.len());
-                facts.iter().for_each(|f| self.u32(*f));
+                facts.iter().for_each(|f| self.u32(self.place(*f)));
                 self.len(certificate.len());
                 self.out.extend_from_slice(certificate);
                 if let Some(plan) = plan {
-                    self.len(plan.len());
-                    self.out.extend_from_slice(plan);
+                    self.plan(plan);
                 }
             }
+            Some(Reason::Term(t)) => self.term(t),
         }
     }
 
@@ -280,7 +344,7 @@ impl Writer<'_> {
         match &**t {
             Term::Var { idx, .. } => {
                 self.u8(0);
-                self.u32(*idx);
+                self.u32(self.place(*idx));
             }
             Term::Global { name, .. } => {
                 self.u8(1);
@@ -305,6 +369,7 @@ impl Writer<'_> {
                 self.term(dom);
                 self.under(1, body);
             }
+            Term::App { .. } if self.falling(t) => {}
             Term::App { fun, arg, .. } => {
                 self.u8(6);
                 self.all(&[fun, arg]);
@@ -370,10 +435,7 @@ impl Writer<'_> {
                 self.u8(14);
                 self.out.extend_from_slice(&crate::canonical_f64(*bits).to_le_bytes());
             }
-            Term::Auto { .. } => {
-                self.u8(15);
-                self.reason(address(t));
-            }
+            Term::Auto { .. } => self.reason(self.reasons.and_then(|r| r.get(&(address(t), self.scope)))),
             Term::Loop { vars, ret, ends, body, .. } => {
                 self.u8(16);
                 self.len(vars.len());
@@ -430,7 +492,7 @@ mod tests {
         let sort: TermRef = Rc::new(Term::Type { level: 7, span: Span::NONE });
         let (bytes, left_out) = write(&[axiom("D", sort)], &Reasons::new());
         assert!(left_out.is_empty());
-        let mut want = b"vow-core 2\n".to_vec();
+        let mut want = b"vow-core 3\n".to_vec();
         // Two names: `D` and `p`.
         want.extend([2, 0, 0, 0, 1, 0, 0, 0, b'D', 1, 0, 0, 0, b'p']);
         // One declaration, and its length.
@@ -454,7 +516,7 @@ mod tests {
         let d = decl(lam(lam(auto.clone())));
         let (bytes, _) = write([&d], &reasons);
         // The names `D` and `p`, one declaration, an axiom with the name `D`.
-        let mut want = b"vow-core 2\n".to_vec();
+        let mut want = b"vow-core 3\n".to_vec();
         want.extend([2, 0, 0, 0, 1, 0, 0, 0, b'D', 1, 0, 0, 0, b'p', 1, 0, 0, 0, 38, 0, 0, 0, 3, 0, 0, 0, 0]);
         want.extend([5, 1, 1, 0, 0, 0, 15, 1]);
         want.extend([5, 1, 1, 0, 0, 0, 15, 2, 3, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 1, 1]);

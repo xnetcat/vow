@@ -4,6 +4,7 @@
 //! a step in the smaller ones there is no plan.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 
 use super::form::Said;
 use super::poly::Poly;
@@ -18,28 +19,31 @@ pub(crate) enum Num {
     Unknown(u32),
     /// `+`, `-` or `*`.
     Op(Op, usize, usize),
+    /// An `if`: its condition and its arms. It has a number like an `Unknown`, and is one of its arms where a plan says so.
+    If(u32, Box<Cond>, usize, usize),
 }
 
 /// A term that is a truth value.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Cond {
     Is(bool),
-    /// `==`, `<` or `<=`.
+    /// `==`, `<`, `<=`, or that arithmetic fits.
     Test(Rel, usize, usize),
     /// The condition, and the arms for true and for false.
     If(Box<[Cond; 3]>),
     Flag(u32),
 }
 
-/// That a truth value is this one, or that two numbers are equal or not.
+/// That a truth value is this one, that two numbers are equal or not, or that two truth values are.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Lit {
     Test(Cond, bool),
     Same(usize, usize, bool),
+    Both(Cond, Cond, bool),
 }
 
 /// What is known, the first one that the goal does not hold.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Question {
     pub nums: Vec<Num>,
     pub lits: Vec<Lit>,
@@ -56,7 +60,7 @@ impl Question {
     fn number(&self, n: usize) -> Option<Number> {
         Some(match self.nums.get(n)? {
             Num::Const(k) => Number::Const(*k),
-            Num::Unknown(u) => Number::Unknown(*u),
+            Num::Unknown(u) | Num::If(u, ..) => Number::Unknown(*u),
             Num::Op(op, a, b) => Number::Op(*op, Box::new(self.number(*a)?), Box::new(self.number(*b)?)),
         })
     }
@@ -84,6 +88,8 @@ impl Question {
         match l {
             Lit::Test(c, b) => self.cond(c, *b),
             Lit::Same(a, b, holds) => Some(Fact { rel: Rel::Eq, lhs: self.number(*a)?, rhs: self.number(*b)?, holds: *holds }),
+            // It says something only once it is split.
+            Lit::Both(..) => Some(Fact { rel: Rel::Eq, lhs: Number::Const(0), rhs: Number::Const(0), holds: true }),
         }
     }
 
@@ -92,13 +98,14 @@ impl Question {
         let (rel, a, b, holds) = match l {
             Lit::Test(Cond::Test(rel, a, b), holds) => (*rel, *a, *b, *holds),
             Lit::Same(a, b, holds) => (Rel::Eq, *a, *b, *holds),
-            Lit::Test(..) => return None,
+            Lit::Test(..) | Lit::Both(..) => return None,
         };
         let (Num::Const(x), Num::Const(y)) = (&self.nums[a], &self.nums[b]) else { return None };
         let is = match rel {
             Rel::Eq => x == y,
             Rel::Lt => x < y,
-            _ => x <= y,
+            Rel::Le => x <= y,
+            Rel::Fits(_) => return None,
         };
         // Numbers that are far from each other, and `=` of two, take more than this.
         let near = x.unsigned_abs() < 1 << 60 && y.unsigned_abs() < 1 << 60;
@@ -112,13 +119,19 @@ impl Question {
     /// The numbers in the order in which the follower counts them, without constants.
     fn listed(&self) -> Vec<usize> {
         fn num(q: &Question, n: usize, out: &mut Vec<usize>) {
-            match q.nums[n] {
+            match &q.nums[n] {
                 Num::Const(_) => {}
                 Num::Unknown(_) => out.push(n),
                 Num::Op(_, a, b) => {
                     out.push(n);
-                    num(q, a, out);
-                    num(q, b, out);
+                    num(q, *a, out);
+                    num(q, *b, out);
+                }
+                Num::If(_, c, a, b) => {
+                    out.push(n);
+                    cond(q, c, out);
+                    num(q, *a, out);
+                    num(q, *b, out);
                 }
             }
         }
@@ -134,6 +147,7 @@ impl Question {
             match l {
                 Lit::Test(c, _) => cond(self, c, &mut out),
                 Lit::Same(a, b, _) => [*a, *b].into_iter().for_each(|n| num(self, n, &mut out)),
+                Lit::Both(c, d, _) => [c, d].into_iter().for_each(|c| cond(self, c, &mut out)),
             }
         }
         out
@@ -204,8 +218,16 @@ impl Row {
 enum Known {
     Lit(usize),
     Row(usize),
+    /// The row divided by this, which leaves a number that has no place in a row.
+    Part(usize, i64),
+    /// `0 = 0`: a carry is a number here, and the fact says which.
+    Zero,
+    /// A literal says that arithmetic fits: at least the smallest number, or at most the largest (`true`).
+    Bound(usize, bool),
     /// A literal says `x != y`: `x < y`, or `y < x`.
     Apart(usize),
+    /// A literal says that arithmetic does not fit.
+    Misfit(usize),
     /// The row holds, or its opposite.
     Cut(Row),
     Any(Vec<Said>),
@@ -242,44 +264,184 @@ struct Planner<'q, 'a> {
     tail: Vec<u8>,
 }
 
-/// The bytes behind the facts and the terms: see `docs/internals/self.md`. `certificate` is one for the question.
-pub(crate) fn plan(q: &Question, certificate: &[u8]) -> Option<Vec<u8>> {
-    let facts = q.lits.iter().map(|l| q.fact(l)).collect::<Option<Vec<_>>>()?;
-    let (goal, given) = facts.split_first()?;
-    let goal = Fact { holds: !goal.holds, ..goal.clone() };
-    let (places, steps) = (RefCell::new(Vec::new()), Cell::new(0));
-    let r = Reader {
-        bits: 64,
-        bytes: certificate,
-        given: [&goal].into_iter().chain(given).collect(),
-        decided: Vec::new(),
-        vars: Vec::new(),
-        facts: Vec::new(),
-        used: Vec::new(),
-    };
-    let lits = q.lits.iter().rev().map(|l| (l.clone(), None, false)).collect();
-    let p = Planner {
-        q,
-        places: &places,
-        steps: &steps,
-        r,
-        known: Vec::new(),
-        lits,
-        seen: 0,
-        rows: Vec::new(),
-        carries: Vec::new(),
-        out: Vec::new(),
-        tail: Vec::new(),
-    };
-    let body = p.start()?;
-    let places = places.into_inner();
-    let listed = q.listed();
-    let mut out = vec![u8::try_from(places.len()).ok()?];
-    for n in &places {
-        out.extend(u32::try_from(listed.iter().position(|m| m == n)?).ok()?.to_le_bytes());
+/// The facts of a question that its answer names, each by its place, and the plan if there is one.
+pub(crate) struct Planned {
+    pub used: BTreeSet<usize>,
+    /// The bytes behind the facts and the terms: see `docs/internals/self.md`.
+    pub plan: Option<Vec<u8>>,
+}
+
+/// `None` if nobody knows that the goal holds.
+pub(crate) fn plan(q: &Question) -> Option<Planned> {
+    let c = Cases { q, places: RefCell::default(), steps: Cell::new(0), left: Cell::new(MOST_CASES), used: RefCell::default() };
+    let lits: Vec<Split> = q.lits.iter().enumerate().rev().map(|(i, l)| Split { lit: l.clone(), from: Some(i), done: false }).collect();
+    let body = c.go(&lits, 0, &[])?;
+    let (places, used) = (c.places.into_inner(), c.used.into_inner());
+    let plan = body.and_then(|body| {
+        let listed = q.listed();
+        let mut out = vec![u8::try_from(places.len()).ok()?];
+        for n in &places {
+            out.extend(u32::try_from(listed.iter().position(|m| m == n)?).ok()?.to_le_bytes());
+        }
+        out.extend(body);
+        Some(out)
+    });
+    Some(Planned { used, plan })
+}
+
+/// Questions that one is split into, because of a number that is an `if` or of conditions that are equal.
+const MOST_CASES: u32 = 64;
+
+/// The place of a number in the rows of a plan. A plan has room for eleven.
+fn place(places: &RefCell<Vec<usize>>, n: usize) -> Option<usize> {
+    let mut places = places.borrow_mut();
+    if let Some(i) = places.iter().position(|m| *m == n) {
+        return Some(i + 1);
     }
-    out.extend(body);
-    Some(out)
+    if places.len() + 1 >= PLACES {
+        return None;
+    }
+    places.push(n);
+    Some(places.len())
+}
+
+/// A literal, the fact of the question that says it, and whether it was split.
+#[derive(Clone)]
+struct Split {
+    lit: Lit,
+    from: Option<usize>,
+    done: bool,
+}
+
+struct Cases<'q> {
+    q: &'q Question,
+    places: RefCell<Vec<usize>>,
+    steps: Cell<u32>,
+    left: Cell<u32>,
+    used: RefCell<BTreeSet<usize>>,
+}
+
+impl Cases<'_> {
+    /// `lits`: the newest last, and `new` of them were not looked at. `chosen`: numbers of which it is known which arm they are.
+    /// `Some(None)` if the solver knows that it holds, and there is no plan.
+    fn go(&self, lits: &[Split], new: usize, chosen: &[usize]) -> Option<Option<Vec<u8>>> {
+        let n = lits.len();
+        let uses = |i: usize| self.used.borrow_mut().extend(lits[i].from);
+        let mut plain: Vec<Lit> = lits.iter().map(|l| l.lit.clone()).collect();
+        if let Some(end) = Planner::refuted(self.q, &mut plain, new, 0) {
+            let index = |at: usize| Some(n - 1 - usize::try_from(u32::from_le_bytes(end.get(at..at + 4)?.try_into().ok()?)).ok()?);
+            uses(index(1)?);
+            if end[0] == 11 {
+                uses(index(5)?);
+            }
+            return Some(Some(end));
+        }
+        plain.reverse();
+        let part = Question { nums: self.q.nums.clone(), lits: plain };
+        let mut known = false;
+        let facts = part.lits.iter().map(|l| part.fact(l)).collect::<Option<Vec<_>>>()?;
+        let goal = Fact { holds: !facts[0].holds, ..facts[0].clone() };
+        if let Some((certificate, named)) = crate::decide::certificate(&facts[1..], &goal) {
+            known = true;
+            uses(n - 1);
+            named.into_iter().for_each(|i| uses(n - 2 - i));
+            if let Some(plan) = self.leaf(&part, &certificate) {
+                return Some(Some(plan));
+            }
+        }
+        let no_plan = known.then_some(None);
+        // The first one that is not split.
+        for i in (0..n).rev().filter(|i| !lits[*i].done) {
+            let (what, sides, number) = if let Lit::Both(c, d, b) = &lits[i].lit {
+                uses(i);
+                let side = |on: bool| [Lit::Test(c.clone(), on), Lit::Test(d.clone(), *b == on)];
+                (12, [side(true), side(false)], None)
+            } else {
+                let Some(t) = self.open(&lits[i].lit, chosen) else { continue };
+                let Num::If(_, c, yes, no) = &self.q.nums[t] else { continue };
+                let side = |on: bool| [Lit::Test((**c).clone(), on), Lit::Same(t, if on { *yes } else { *no }, true)];
+                (17, [side(true), side(false)], Some(t))
+            };
+            let Some(left) = self.left.get().checked_sub(1) else { return no_plan };
+            self.left.set(left);
+            let mut out = vec![what];
+            let at = match number {
+                None => n - 1 - i,
+                Some(t) => {
+                    let Some(at) = place(&self.places, t) else { return no_plan };
+                    at
+                }
+            };
+            out.extend(u32::try_from(at).ok()?.to_le_bytes());
+            let chosen: Vec<usize> = chosen.iter().copied().chain(number).collect();
+            let from = lits[i].from.filter(|_| number.is_none());
+            let mut all = true;
+            for side in sides {
+                let mut lits = lits.to_vec();
+                lits[i].done = number.is_none();
+                lits.extend(side.map(|lit| Split { lit, from, done: false }));
+                let Some(plan) = self.go(&lits, 2, &chosen) else { return no_plan };
+                match plan {
+                    Some(plan) => out.extend(plan),
+                    None => all = false,
+                }
+            }
+            return Some(all.then_some(out));
+        }
+        no_plan
+    }
+
+    /// The first number in the literal that is an `if` and not known to be one of its arms.
+    fn open(&self, l: &Lit, chosen: &[usize]) -> Option<usize> {
+        let part = Question { nums: self.q.nums.clone(), lits: vec![l.clone()] };
+        let mut inside = BTreeSet::new();
+        for n in part.listed() {
+            if let Num::If(_, c, a, b) = &self.q.nums[n] {
+                if !inside.contains(&n) && !chosen.contains(&n) {
+                    return Some(n);
+                }
+                // What stands in it is asked where it is that arm.
+                let within = Question { nums: self.q.nums.clone(), lits: vec![Lit::Test((**c).clone(), true), Lit::Same(*a, *b, true)] };
+                inside.extend(within.listed());
+            }
+        }
+        None
+    }
+
+    /// A plan that needs no more of these splits.
+    fn leaf(&self, q: &Question, certificate: &[u8]) -> Option<Vec<u8>> {
+        let facts = q.lits.iter().map(|l| q.fact(l)).collect::<Option<Vec<_>>>()?;
+        let (goal, given) = facts.split_first()?;
+        let goal = Fact { holds: !goal.holds, ..goal.clone() };
+        let r = Reader {
+            bits: 64,
+            bytes: certificate,
+            given: [&goal].into_iter().chain(given).collect(),
+            decided: Vec::new(),
+            vars: Vec::new(),
+            facts: Vec::new(),
+            used: Vec::new(),
+        };
+        let before = self.places.borrow().len();
+        let plan = Planner {
+            q,
+            places: &self.places,
+            steps: &self.steps,
+            r,
+            known: Vec::new(),
+            lits: q.lits.iter().rev().map(|l| (l.clone(), None, false)).collect(),
+            seen: 0,
+            rows: Vec::new(),
+            carries: Vec::new(),
+            out: Vec::new(),
+            tail: Vec::new(),
+        }
+        .start();
+        if plan.is_none() {
+            self.places.borrow_mut().truncate(before);
+        }
+        plan
+    }
 }
 
 impl Planner<'_, '_> {
@@ -323,6 +485,24 @@ impl Planner<'_, '_> {
                     sides.extend(p.out);
                 }
                 self.byte(13);
+                self.index(self.lits.len(), x);
+                self.out.extend(sides);
+                return Some(());
+            }
+        }
+        for (x, y) in [(a, b), (b, a)] {
+            if matches!(self.lits[x].0, Lit::Test(Cond::Test(Rel::Fits(_), ..), false)) {
+                let mut sides = Vec::new();
+                for high in [false, true] {
+                    let mut p = self.branch();
+                    let out = p.fits_row(x, high)?;
+                    let out = p.keep(out);
+                    let fits = p.bound(y, high)?;
+                    let end = p.add(1, out, 1, fits)?;
+                    p.wrong(end)?;
+                    sides.extend(p.out);
+                }
+                self.byte(18);
                 self.index(self.lits.len(), x);
                 self.out.extend(sides);
                 return Some(());
@@ -553,7 +733,7 @@ impl Planner<'_, '_> {
     fn var_of(&self, n: usize) -> Option<usize> {
         let v = match self.q.nums[n] {
             Num::Const(_) => return None,
-            Num::Unknown(u) => Var::Unknown(u),
+            Num::Unknown(u) | Num::If(u, ..) => Var::Unknown(u),
             Num::Op(op, a, b) => {
                 let (a, b) = (self.poly_of(a)?, self.poly_of(b)?);
                 Var::Wrap(match op {
@@ -580,19 +760,19 @@ impl Planner<'_, '_> {
     }
 
     fn place(&self, n: usize) -> Option<usize> {
-        let mut places = self.places.borrow_mut();
-        if let Some(i) = places.iter().position(|m| *m == n) {
-            return Some(i + 1);
-        }
-        places.push(n);
-        Some(places.len()).filter(|i| *i < PLACES)
+        place(self.places, n)
     }
 
     /// `m` times the number.
     fn leaf(&self, r: &mut Row, m: i64, n: usize) -> Option<()> {
         if let Num::Const(k) = self.q.nums[n] {
+            // 2^63 more than they are 0 and 2^64 - 1.
             if k == i64::MIN {
-                return None;
+                return Some(());
+            }
+            if k == i64::MAX {
+                *r = r.clone().more(m.checked_mul(4)?, m.checked_neg()?)?;
+                return Some(());
             }
             *r = r.clone().more(m.checked_mul(2)?, m.checked_mul(k)?)?;
             return Some(());
@@ -669,6 +849,65 @@ impl Planner<'_, '_> {
         Some(r)
     }
 
+    /// What a literal says about arithmetic: that it is at least the smallest number, or at most the largest (`high`). If it says that it does not
+    /// fit: that it is less, or more.
+    fn fits_row(&self, lit: usize, high: bool) -> Option<Row> {
+        let Lit::Test(Cond::Test(Rel::Fits(op), x, y), holds) = self.lits[lit].0 else { return None };
+        let (mut r, first) = self.arith(op, |r, m| if high { r.clone().more(4 * m, -m).map(|n| *r = n) } else { Some(()) }, x, y)?;
+        // The result stands on the left if `first`: it is to be on the right for the smallest number, where the arithmetic is more.
+        if (first == high) == holds {
+            r.c.iter_mut().for_each(|c| *c = -*c);
+            r.k = r.k.checked_neg()?;
+        }
+        r.sort = Sort::AtMost;
+        r.more(0, i64::from(!holds))
+    }
+
+    /// The row of a literal that says that arithmetic fits.
+    fn bound(&mut self, lit: usize, high: bool) -> Option<usize> {
+        let row = self.fits_row(lit, high)?;
+        self.byte(16);
+        self.index(self.lits.len(), lit);
+        self.byte(u8::from(high));
+        let r = self.keep(row);
+        self.names_of(r, lit)
+    }
+
+    fn names_of(&mut self, r: usize, lit: usize) -> Option<usize> {
+        match self.lits[lit].0 {
+            Lit::Same(x, y, _) | Lit::Test(Cond::Test(_, x, y), _) => self.first_names(r, &[x, y]),
+            _ => Some(r),
+        }
+    }
+
+    /// The two sides of `z = x op y`, the second taken from the first: they are near. Whether `z` stands in the first one. `z`: adds it so often.
+    fn arith(&self, op: Op, z: impl Fn(&mut Row, i64) -> Option<()>, x: usize, y: usize) -> Option<(Row, bool)> {
+        let mut r = Row::zero(Sort::Near);
+        Some(match (op, &self.q.nums[x], &self.q.nums[y]) {
+            (Op::Add, ..) => {
+                z(&mut r, 1)?;
+                self.leaf(&mut r, -1, x)?;
+                self.leaf(&mut r, -1, y)?;
+                (r.more(2, 0)?, true)
+            }
+            (Op::Sub, ..) => {
+                self.leaf(&mut r, 1, x)?;
+                z(&mut r, -1)?;
+                self.leaf(&mut r, -1, y)?;
+                (r.more(2, 0)?, false)
+            }
+            (Op::Mul, Num::Const(k), _) | (Op::Mul, _, Num::Const(k)) => {
+                let of = if matches!(self.q.nums[x], Num::Const(_)) { y } else { x };
+                let k = Some(*k).filter(|k| *k != i64::MIN)?;
+                z(&mut r, if k < 0 { -1 } else { 1 })?;
+                self.leaf(&mut r, k.abs().checked_neg()?, of)?;
+                let units = if k < 0 { k.checked_neg()?.checked_add(1)?.checked_mul(2)? } else { k.checked_sub(1)?.checked_mul(2)? };
+                (r.more(units, 0)?, k >= 0)
+            }
+            _ => return None,
+        })
+    }
+
     /// `r` with the first number that has the same value for each of `nums`.
     fn first_names(&mut self, mut r: usize, nums: &[usize]) -> Option<usize> {
         for n in nums {
@@ -687,39 +926,12 @@ impl Planner<'_, '_> {
     /// That the arithmetic `n` is near to what it is made of.
     fn node(&mut self, n: usize) -> Option<usize> {
         let Num::Op(op, x, y) = self.q.nums[n] else { return None };
-        let mut r = Row::zero(Sort::Near);
-        // The follower has the sides the other way round for some.
-        let turned = match (op, &self.q.nums[x], &self.q.nums[y]) {
-            (Op::Add, ..) => {
-                self.leaf(&mut r, 1, n)?;
-                self.leaf(&mut r, -1, x)?;
-                self.leaf(&mut r, -1, y)?;
-                r = r.more(2, 0)?;
-                false
-            }
-            (Op::Sub, ..) => {
-                self.leaf(&mut r, 1, x)?;
-                self.leaf(&mut r, -1, n)?;
-                self.leaf(&mut r, -1, y)?;
-                r = r.more(2, 0)?;
-                true
-            }
-            (Op::Mul, Num::Const(k), _) | (Op::Mul, _, Num::Const(k)) => {
-                let of = if matches!(self.q.nums[x], Num::Const(_)) { y } else { x };
-                let k = Some(*k).filter(|k| *k != i64::MIN)?;
-                let sign = if k < 0 { -1 } else { 1 };
-                self.leaf(&mut r, sign, n)?;
-                self.leaf(&mut r, k.abs().checked_neg()?, of)?;
-                r = r.more(if k < 0 { k.checked_neg()?.checked_add(1)?.checked_mul(2)? } else { k.checked_sub(1)?.checked_mul(2)? }, 0)?;
-                k < 0
-            }
-            _ => return None,
-        };
+        let (r, first) = self.arith(op, |r, m| self.leaf(r, m, n), x, y)?;
         let place = u8::try_from(self.place(n)?).ok()?;
         self.byte(1);
         self.byte(place);
         let mut r = self.keep(r);
-        if turned {
+        if !first {
             r = self.add(-1, r, 0, r)?;
         }
         self.first_names(r, &[x, y])
@@ -788,6 +1000,7 @@ impl Planner<'_, '_> {
             let against = match &lits[i] {
                 Lit::Test(c, b) => Lit::Test(c.clone(), !b),
                 Lit::Same(x, y, b) => Lit::Same(*x, *y, !b),
+                Lit::Both(..) => continue,
             };
             if let Some(j) = lits[..i].iter().position(|l| *l == against) {
                 let mut out = vec![11];
@@ -866,19 +1079,24 @@ impl Planner<'_, '_> {
     }
 
     /// Where what a part of a given fact says is known.
-    fn part(&self, s: &Said) -> Known {
-        match s {
+    fn part(&self, s: &Said) -> Vec<Known> {
+        vec![match s {
             Said::Fact(f) => {
-                let Some(i) = self.lits.iter().position(|l| self.q.fact(&l.0).as_ref() == Some(f)) else { return Known::Nowhere };
+                let Some(i) = self.lits.iter().position(|l| self.q.fact(&l.0).as_ref() == Some(f)) else {
+                    return vec![Known::Nowhere; if matches!(f, Fact { rel: Rel::Fits(_), holds: true, .. }) { 2 } else { 1 }];
+                };
                 match &self.lits[i].0 {
+                    // The reader has the largest number first.
+                    Lit::Test(Cond::Test(Rel::Fits(_), ..), true) => return vec![Known::Bound(i, true), Known::Bound(i, false)],
+                    Lit::Test(Cond::Test(Rel::Fits(_), ..), false) => Known::Misfit(i),
                     Lit::Same(_, _, false) | Lit::Test(Cond::Test(Rel::Eq, ..), false) => Known::Apart(i),
                     Lit::Same(..) | Lit::Test(Cond::Test(..), _) => Known::Lit(i),
-                    Lit::Test(..) => Known::Nowhere,
+                    Lit::Test(..) | Lit::Both(..) => Known::Nowhere,
                 }
             }
             Said::Any(all) => Known::Any(all.clone()),
             Said::All(_) => Known::Nowhere,
-        }
+        }]
     }
 
     /// Whether the literals say it.
@@ -897,7 +1115,7 @@ impl Planner<'_, '_> {
             Said::All(all) => all.as_slice(),
             s => std::slice::from_ref(s),
         };
-        let known: Vec<Known> = parts.iter().take(new).map(|s| self.part(s)).collect();
+        let known: Vec<Known> = parts.iter().flat_map(|s| self.part(s)).take(new).collect();
         self.known.extend(known);
         self.fill();
     }
@@ -914,6 +1132,10 @@ impl Planner<'_, '_> {
             Known::Lit(l) => {
                 let l = *l;
                 self.lit_row(l)
+            }
+            Known::Bound(l, high) => {
+                let (l, high) = (*l, *high);
+                self.bound(l, high)
             }
             Known::Row(r) => Some(*r),
             _ => None,
@@ -967,7 +1189,10 @@ impl Planner<'_, '_> {
 
     /// The last fact is false.
     fn end(&mut self) -> Option<()> {
-        let last = self.known_row(self.known.len().checked_sub(1)?)?;
+        let last = match self.known.last()? {
+            Known::Part(r, _) => *r,
+            _ => self.known_row(self.known.len() - 1)?,
+        };
         self.wrong(last)
     }
 
@@ -989,7 +1214,9 @@ impl Planner<'_, '_> {
             AT_MOST | EQUAL | DIVIDES => {
                 let around = what == DIVIDES;
                 if around && before.small()? != 64 {
-                    return None;
+                    // Not in a row, and what follows from it is not either.
+                    self.fill();
+                    return Some(ends);
                 }
                 let mut all = Vec::new();
                 for _ in 0..before.number()? {
@@ -1004,33 +1231,8 @@ impl Planner<'_, '_> {
                 if what == EQUAL && by != 1 {
                     return None;
                 }
-                let mut sum: Option<usize> = None;
-                let mut numbers = 0i128;
-                for (i, m) in all {
-                    let x = self.known_row(i)?;
-                    let r = &self.rows[x];
-                    if r.c[1..].iter().all(|c| *c == 0) && !around {
-                        // A number alone, times one that can be large.
-                        numbers = numbers.checked_add(r.total().checked_mul(m)?)?;
-                        continue;
-                    }
-                    let m = i64::try_from(m).ok()?;
-                    sum = Some(match sum {
-                        Some(s) => self.add(1, s, m, x)?,
-                        None if m == 1 => x,
-                        None => self.add(m, x, 0, x)?,
-                    });
-                }
-                let sum = match sum {
-                    Some(s) if numbers == 0 => s,
-                    Some(s) => {
-                        let n = self.below(numbers)?;
-                        self.add(1, s, 1, n)?
-                    }
-                    None => self.below(numbers)?,
-                };
-                let r = self.divide(sum, by)?;
-                self.known.push(Known::Row(r));
+                let row = self.combined(&all, by, around).unwrap_or(Known::Nowhere);
+                self.known.push(row);
             }
             TIMES => {
                 let i = named(&mut before)?;
@@ -1047,11 +1249,15 @@ impl Planner<'_, '_> {
             CLOSE => {
                 let (x, y, z) = (named(&mut before)?, named(&mut before)?, named(&mut before)?);
                 let Form::Equal(p) = self.r.facts.last()?.clone() else { return None };
-                let (x, y, z) = (self.known_row(x)?, self.known_row(y)?, self.known_row(z)?);
-                let total = self.row_of(Sort::Equal, &p)?.total();
-                let x = self.near(x, total)?;
-                let r = self.close(x, y, z)?;
-                self.known.push(Known::Row(r));
+                let is = self.row_of(Sort::Equal, &p)?;
+                let close = if is == Row::zero(Sort::Equal) {
+                    Known::Zero
+                } else {
+                    let (x, y, z) = (self.known_row(x)?, self.known_row(y)?, self.known_row(z)?);
+                    let x = self.near(x, is.total())?;
+                    Known::Row(self.close(x, y, z)?)
+                };
+                self.known.push(close);
             }
             RANGE => {
                 let v = before.size()?;
@@ -1082,6 +1288,49 @@ impl Planner<'_, '_> {
         }
         self.fill();
         Some(ends)
+    }
+
+    /// The facts of the reader at these places, so often each, together and divided by `by`.
+    fn combined(&mut self, all: &[(usize, i128)], by: i128, around: bool) -> Option<Known> {
+        let mut rows = Vec::new();
+        for (i, m) in all {
+            rows.push(match self.known.get(*i)? {
+                Known::Zero => continue,
+                Known::Part(r, d) if !around => (*r, *m, i128::from(*d)),
+                _ => (self.known_row(*i)?, *m, 1),
+            });
+        }
+        // Times what all of them are divided by.
+        let whole = rows.iter().try_fold(1i128, |n, (_, _, d)| if n % d == 0 { Some(n) } else { n.checked_mul(*d) })?;
+        let mut sum: Option<usize> = None;
+        let mut numbers = 0i128;
+        for (x, m, d) in rows {
+            let (r, m) = (&self.rows[x], m.checked_mul(whole / d)?);
+            if r.c[1..].iter().all(|c| *c == 0) && !around {
+                // A number alone, times one that can be large.
+                numbers = numbers.checked_add(r.total().checked_mul(m)?)?;
+                continue;
+            }
+            let m = i64::try_from(m).ok()?;
+            sum = Some(match sum {
+                Some(s) => self.add(1, s, m, x)?,
+                None if m == 1 => x,
+                None => self.add(m, x, 0, x)?,
+            });
+        }
+        let sum = match sum {
+            Some(s) if numbers == 0 => s,
+            Some(s) => {
+                let n = self.below(numbers)?;
+                self.add(1, s, 1, n)?
+            }
+            None => self.below(numbers)?,
+        };
+        let by = by.checked_mul(whole)?;
+        Some(match self.divide(sum, by) {
+            Some(r) => Known::Row(r),
+            None => Known::Part(sum, i64::try_from(by).ok()?),
+        })
     }
 
     /// `0 <= p - 2^64 k <= 2^64 - 1`, on a side of its own for each `k` that there can be.
@@ -1205,12 +1454,14 @@ impl Planner<'_, '_> {
                 let (out, tail) = (std::mem::take(&mut self.out), std::mem::take(&mut self.tail));
                 Some(Ok([out, self.go()?, tail].concat()))
             }
-            k @ (Known::Apart(_) | Known::Cut(_)) if any.len() == 1 => {
+            k @ (Known::Apart(_) | Known::Misfit(_) | Known::Cut(_)) if any.len() == 1 => {
                 let mut sides = Vec::new();
-                for side in 0..2 {
+                // The reader has too large first.
+                for side in if matches!(k, Known::Misfit(_)) { [1, 0] } else { [0, 1] } {
                     let mut p = self.branch();
                     let row = match &k {
                         Known::Apart(l) => p.less(*l, side == 0)?,
+                        Known::Misfit(l) => p.fits_row(*l, side == 0)?,
                         Known::Cut(r) if side == 0 => r.clone(),
                         Known::Cut(r) => {
                             let mut over = r.clone();
@@ -1223,10 +1474,8 @@ impl Planner<'_, '_> {
                         _ => return None,
                     };
                     let mut r = p.keep(row);
-                    if let Known::Apart(l) = &k {
-                        if let Lit::Same(x, y, _) | Lit::Test(Cond::Test(_, x, y), _) = p.lits[*l].0 {
-                            r = p.first_names(r, &[x, y])?;
-                        }
+                    if let Known::Apart(l) | Known::Misfit(l) = &k {
+                        r = p.names_of(r, *l)?;
                     }
                     let ends = if side == i { sub_ends } else { after_ends };
                     p.r = if side == i { sub.clone() } else { after.clone() };
@@ -1240,6 +1489,10 @@ impl Planner<'_, '_> {
                     }
                 }
                 match &k {
+                    Known::Misfit(l) => {
+                        self.byte(18);
+                        self.index(self.lits.len(), *l);
+                    }
                     Known::Apart(l) => {
                         self.byte(13);
                         self.index(self.lits.len(), *l);
@@ -1316,11 +1569,7 @@ mod tests {
 
     /// A question by its numbers and what is known, with the goal turned round in front.
     fn planned(nums: Vec<Num>, lits: Vec<Lit>) -> Option<Vec<u8>> {
-        let q = Question { nums, lits };
-        let facts: Vec<Fact> = q.lits.iter().map(|l| q.fact(l).unwrap()).collect();
-        let goal = Fact { holds: !facts[0].holds, ..facts[0].clone() };
-        let (certificate, _) = crate::decide::certificate(&facts[1..], &goal).expect("the solver proves it");
-        plan(&q, &certificate)
+        plan(&Question { nums, lits }).expect("the solver proves it").plan
     }
 
     fn test(rel: Rel, a: usize, b: usize, holds: bool) -> Lit {

@@ -424,20 +424,32 @@ impl Atoms {
     /// The fact that the type `t` states, if it is one, written in this form.
     pub fn fact_in(&mut self, m: &Machine, ctx: &mut Ctx, t: &TermRef, form: Written) -> R<Option<Fact>> {
         self.scope = ctx.len();
+        match form.equation(m, ctx, t)? {
+            Some(t) => self.fact(m, &t),
+            None => Ok(None),
+        }
+    }
+}
+
+impl Written {
+    fn write(self, m: &Machine, ctx: &mut Ctx, t: &TermRef) -> R<TermRef> {
+        match self {
+            Written::Light => light(m, ctx, t, 0),
+            Written::Short => m.nf_short(ctx, t),
+            Written::Open => m.nf_open(ctx, t),
+            Written::Normal => m.nf(ctx, t),
+        }
+    }
+
+    /// The type `t` with its two sides written in this form, if it is an equation of numbers or of truth values.
+    pub fn equation(self, m: &Machine, ctx: &mut Ctx, t: &TermRef) -> R<Option<TermRef>> {
         let w = if matches!(&**t, Term::Eq { .. }) { t.clone() } else { m.whnf(ctx, t)? };
         let Term::Eq { ty, lhs, rhs, span } = &*w else { return Ok(None) };
         let ty = m.whnf(ctx, ty)?;
         if !matches!(global_name(&ty), Some(I64 | BOOL)) {
             return Ok(None);
         }
-        let mut write = |t: &TermRef| match form {
-            Written::Light => light(m, ctx, t, 0),
-            Written::Short => m.nf_short(ctx, t),
-            Written::Open => m.nf_open(ctx, t),
-            Written::Normal => m.nf(ctx, t),
-        };
-        let (lhs, rhs) = (write(lhs)?, write(rhs)?);
-        self.fact(m, &mk(Term::Eq { ty, lhs, rhs, span: *span }))
+        Ok(Some(mk(Term::Eq { ty, lhs: self.write(m, ctx, lhs)?, rhs: self.write(m, ctx, rhs)?, span: *span })))
     }
 }
 

@@ -2,11 +2,10 @@
 //! (`docs/internals/self.md`, "Plans"). Nothing here is trusted: the one that follows the plan reads the terms itself.
 
 use vow_core::builtins::*;
-use vow_core::{Term, TermRef};
+use vow_core::{Arm, Term, TermRef};
 
-use crate::certificate::plan::{plan, Cond, Lit, Num, Question};
-use crate::decide::certificate;
-use crate::env::spine;
+use crate::certificate::plan::{plan, Cond, Lit, Num, Planned, Question};
+use crate::env::{mk, spine};
 use crate::facts::{choice, global_name, truth};
 use crate::machine::{Ctx, Machine, R};
 use crate::numbers::{Op, Rel};
@@ -24,6 +23,7 @@ struct Asked<'m, 'g> {
 pub(crate) fn planned(m: &Machine, ctx: &Ctx, goal_type: &TermRef, from: &[usize]) -> R<Option<Vec<u8>>> {
     let mut picks: Vec<(u8, usize)> = from.iter().map(|l| (0, *l)).collect();
     let mut last = false;
+    let mut found = None;
     loop {
         let mut a = Asked { m, q: Question::default(), nums: Vec::new(), flags: Vec::new() };
         let Some(goal) = a.says(goal_type, false)? else { return Ok(None) };
@@ -47,26 +47,30 @@ pub(crate) fn planned(m: &Machine, ctx: &Ctx, goal_type: &TermRef, from: &[usize
                 i += 1;
             }
         }
-        let Some(facts) = a.q.lits.iter().map(|l| a.q.fact(l)).collect::<Option<Vec<_>>>() else { return Ok(None) };
-        let mut goal = facts[0].clone();
-        goal.holds = !goal.holds;
-        let Some((certificate, used)) = certificate(&facts[1..], &goal) else { return Ok(None) };
-        if !last && used.len() < picks.len() {
-            // Once more with those that it needs.
-            picks = used.into_iter().filter_map(|i| picks.get(i).copied()).collect();
-            last = true;
-            continue;
+        let Some(Planned { used, plan }) = plan(&a.q) else { return Ok(found.flatten()) };
+        let named: Vec<(u8, usize)> = used.into_iter().filter_map(|i| picks.get(i.checked_sub(1)?).copied()).collect();
+        let fewer = named.len() < picks.len();
+        if let Some(plan) = plan {
+            found = Some(written(ctx, &picks, plan));
         }
-        let Some(plan) = plan(&a.q, &certificate) else { return Ok(None) };
-        let Ok(n) = u8::try_from(picks.len()) else { return Ok(None) };
-        let mut out = vec![n];
-        for (kind, l) in picks {
-            out.push(kind);
-            out.extend(u32::try_from(ctx.len() - 1 - l).unwrap_or(u32::MAX).to_le_bytes());
+        if last || !fewer {
+            return Ok(found.flatten());
         }
-        out.extend(plan);
-        return Ok(Some(out));
+        // Once more with those that it needs.
+        picks = named;
+        last = true;
     }
+}
+
+/// The facts that a plan names, and the plan.
+fn written(ctx: &Ctx, picks: &[(u8, usize)], plan: Vec<u8>) -> Option<Vec<u8>> {
+    let mut out = vec![u8::try_from(picks.len()).ok()?];
+    for (kind, l) in picks {
+        out.push(*kind);
+        out.extend(u32::try_from(ctx.len() - 1 - l).unwrap_or(u32::MAX).to_le_bytes());
+    }
+    out.extend(plan);
+    Some(out)
 }
 
 /// The type of the variable at place `l`, or its value, where the goal stands.
@@ -81,8 +85,9 @@ impl Asked<'_, '_> {
     fn says(&mut self, t: &TermRef, yes: bool) -> R<Option<Lit>> {
         let Term::Eq { ty, lhs, rhs, .. } = &**t else { return Ok(None) };
         Ok(match (global_name(ty), truth(rhs)) {
-            (Some(I64), _) => Some(Lit::Same(self.num(lhs)?, self.num(rhs)?, yes)),
+            (Some(I64), _) => Some(Lit::Same(self.num(&self.flat(lhs)?)?, self.num(&self.flat(rhs)?)?, yes)),
             (Some(BOOL), Some(b)) => Some(Lit::Test(self.condition(lhs)?, b == yes)),
+            (Some(BOOL), None) => Some(Lit::Both(self.condition(lhs)?, self.condition(rhs)?, yes)),
             _ => None,
         })
     }
@@ -93,7 +98,7 @@ impl Asked<'_, '_> {
             return Ok(None);
         }
         let v = crate::env::var(u32::try_from(ctx.len() - 1 - l).unwrap_or(u32::MAX));
-        Ok(Some(Lit::Same(self.num(&v)?, self.num(&up(self.m, ctx, l, true)?)?, true)))
+        Ok(Some(Lit::Same(self.num(&v)?, self.num(&self.flat(&up(self.m, ctx, l, true)?)?)?, true)))
     }
 
     fn num(&mut self, t: &TermRef) -> R<usize> {
@@ -115,6 +120,9 @@ impl Asked<'_, '_> {
             _ => {
                 if let Term::Int { value, .. } = &**t {
                     self.q.nums[i] = Num::Const(*value);
+                } else if let Some(c) = choice(t).filter(|c| !c.proof) {
+                    let (s, yes, no) = (self.cond(&c.scrut)?, self.num(&c.yes)?, self.num(&c.no)?);
+                    self.q.nums[i] = Num::If(u32::try_from(i).unwrap_or(u32::MAX), Box::new(s), yes, no);
                 }
                 return Ok(i);
             }
@@ -124,46 +132,74 @@ impl Asked<'_, '_> {
         Ok(i)
     }
 
-    /// How a condition is read.
-    fn condition(&mut self, t: &TermRef) -> R<Cond> {
-        match self.cond(t)? {
-            Some(c) => Ok(c),
-            None => self.flag(t),
-        }
+    /// How a number or a condition is read (`tt.flatten` in `apps/vcheck/facts.vow`).
+    fn flat(&self, t: &TermRef) -> R<TermRef> {
+        Ok(self.outside(t, 0)?.unwrap_or_else(|| t.clone()))
     }
 
-    /// `None` when an arm of an `if` in it names the proof of its condition.
-    fn cond(&mut self, t: &TermRef) -> R<Option<Cond>> {
+    /// `t` outside of the `k` proofs that it is below: each `if` without the proof of its condition if no arm names it, in conditions and in the
+    /// arguments of functions. `None` if it names one of them.
+    fn outside(&self, t: &TermRef, k: u32) -> R<Option<TermRef>> {
+        let _g = self.m.enter()?;
+        self.m.tick(1)?;
+        if let Term::App { fun, arg, span } = &**t {
+            let (Some(fun), Some(arg)) = (self.outside(fun, k)?, self.outside(arg, k)?) else { return Ok(None) };
+            return Ok(Some(mk(Term::App { fun, arg, span: *span })));
+        }
+        if let (Some(c), Term::Match { scrut_ty, arms, span, .. }) = (choice(t), &**t) {
+            let inside = k + u32::from(c.proof);
+            if let (Some(scrut), Some(yes), Some(no)) =
+                (self.outside(&c.scrut, k)?, self.outside(&c.yes, inside)?, self.outside(&c.no, inside)?)
+            {
+                let arms = arms.iter().map(|a| Arm { body: if &*a.ctor == "true" { &yes } else { &no }.clone(), ..a.clone() }).collect();
+                return Ok(Some(mk(Term::Match {
+                    scrut,
+                    scrut_ty: scrut_ty.clone(),
+                    eq_name: None,
+                    motive: None,
+                    arms,
+                    borrow: false,
+                    span: *span,
+                })));
+            }
+        }
+        for i in 0..k {
+            if self.m.has_free(t, i)? {
+                return Ok(None);
+            }
+        }
+        let gone = vec![mk(Term::Hole { span: vow_core::Span::NONE }); k as usize];
+        Ok(Some(if k == 0 { t.clone() } else { self.m.rebind(t, &gone, 0)? }))
+    }
+
+    fn condition(&mut self, t: &TermRef) -> R<Cond> {
+        let t = self.flat(t)?;
+        self.cond(&t)
+    }
+
+    fn cond(&mut self, t: &TermRef) -> R<Cond> {
         let _g = self.m.enter()?;
         self.m.tick(1)?;
         if let Some(b) = truth(t) {
-            return Ok(Some(Cond::Is(b)));
+            return Ok(Cond::Is(b));
         }
         let (h, args) = spine(t);
         let rel = match global_name(&h) {
             Some(I64_EQ) => Some(Rel::Eq),
             Some(I64_LT) => Some(Rel::Lt),
             Some(I64_LE) => Some(Rel::Le),
+            Some(I64_ADD_FITS) => Some(Rel::Fits(Op::Add)),
+            Some(I64_SUB_FITS) => Some(Rel::Fits(Op::Sub)),
+            Some(I64_MUL_FITS) => Some(Rel::Fits(Op::Mul)),
             _ => None,
         };
         if let (Some(rel), [a, b]) = (rel, args.as_slice()) {
-            return Ok(Some(Cond::Test(rel, self.num(a)?, self.num(b)?)));
+            return Ok(Cond::Test(rel, self.num(a)?, self.num(b)?));
         }
-        if let Some(c) = choice(t) {
-            let mut arms = [c.yes, c.no];
-            if c.proof {
-                for a in &mut arms {
-                    if self.m.has_free(a, 0)? {
-                        return Ok(None);
-                    }
-                    *a = self.m.rebind(a, &[crate::env::mk(Term::Hole { span: vow_core::Span::NONE })], 0)?;
-                }
-            }
-            let [yes, no] = arms;
-            let (Some(s), Some(yes), Some(no)) = (self.cond(&c.scrut)?, self.cond(&yes)?, self.cond(&no)?) else { return Ok(None) };
-            return Ok(Some(Cond::If(Box::new([s, yes, no]))));
+        if let Some(c) = choice(t).filter(|c| !c.proof) {
+            return Ok(Cond::If(Box::new([self.cond(&c.scrut)?, self.cond(&c.yes)?, self.cond(&c.no)?])));
         }
-        self.flag(t).map(Some)
+        self.flag(t)
     }
 
     fn flag(&mut self, t: &TermRef) -> R<Cond> {

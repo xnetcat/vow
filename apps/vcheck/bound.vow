@@ -1,0 +1,702 @@
+// What it says that arithmetic fits: `x + y` is at least the smallest number of `i64` and at most the largest. Each is an inequality of the
+// two rows that a term `t = x + y` has (`tt.Terms.rows`), with that number in the place of `t`.
+import "plan.vow";
+import "fits.vow";
+
+fn tt.end_of(high: Bool) -> tt.Term {
+  tt.Term.int(if high { 9223372036854775807 } else { -9223372036854775808 })
+}
+// Whether `t` stands in the first of the rows of `t = x op y`.
+fn tt.leads(op: i64, x: tt.Term, y: tt.Term) -> Bool {
+  if op == 1 {
+    true
+  } else if op == 2 {
+    false
+  } else if tt.is_int(x) {
+    0 <= tt.int_of(x)
+  } else {
+    0 <= tt.int_of(y)
+  }
+}
+// How the two rows are compared for the smallest number, or the largest.
+fn tt.upward(lead: Bool, high: Bool) -> Bool { if high { !lead } else { lead } }
+// That the number of the first row is at most that of the second, or the other way round.
+fn tt.Pair.order(p: tt.Pair, up: Bool) -> tt.num.Fact {
+  if up {
+    tt.num.apart(tt.num.Sort.at_most, p.a, p.b)
+  } else {
+    tt.num.apart(tt.num.Sort.at_most, p.b, p.a)
+  }
+}
+fn tt.Pair.order_rest(p: tt.Pair, up: Bool) -> Bool {
+  if up { tt.num.apart_ok(p.a, p.b) } else { tt.num.apart_ok(p.b, p.a) }
+}
+fn tt.Pair.order_ok(p: tt.Pair, up: Bool) -> Bool { p.ok && tt.Pair.order_rest(p, up) }
+// And that it is not so.
+fn tt.Pair.past(p: tt.Pair, up: Bool) -> tt.num.Fact {
+  if up {
+    tt.num.apart(tt.num.Sort.at_most, tt.num.next(p.b), p.a)
+  } else {
+    tt.num.apart(tt.num.Sort.at_most, tt.num.next(p.a), p.b)
+  }
+}
+fn tt.Pair.past_rest(p: tt.Pair, up: Bool) -> Bool {
+  if up {
+    tt.num.next_ok(p.b) && tt.num.apart_ok(tt.num.next(p.b), p.a)
+  } else {
+    tt.num.next_ok(p.a) && tt.num.apart_ok(tt.num.next(p.a), p.b)
+  }
+}
+fn tt.Pair.past_ok(p: tt.Pair, up: Bool) -> Bool { p.ok && tt.Pair.past_rest(p, up) }
+fn tt.Terms.end_rows(ts: tt.Terms, op: i64, x: tt.Term, y: tt.Term, high: Bool) -> tt.Pair {
+  tt.Terms.rows(ts, tt.end_of(high), op, x, y)
+}
+// `x op y` is at least the smallest number, or at most the largest (`high`).
+fn tt.Terms.bound(ts: tt.Terms, op: i64, x: tt.Term, y: tt.Term, high: Bool) -> tt.num.Fact {
+  tt.Pair.order(tt.Terms.end_rows(ts, op, x, y, high), tt.upward(tt.leads(op, x, y), high))
+}
+fn tt.Terms.bound_ok(ts: tt.Terms, op: i64, x: tt.Term, y: tt.Term, high: Bool) -> Bool {
+  tt.Pair.order_ok(tt.Terms.end_rows(ts, op, x, y, high), tt.upward(tt.leads(op, x, y), high))
+}
+// It is less than the smallest number, or more than the largest.
+fn tt.Terms.out(ts: tt.Terms, op: i64, x: tt.Term, y: tt.Term, high: Bool) -> tt.num.Fact {
+  tt.Pair.past(tt.Terms.end_rows(ts, op, x, y, high), tt.upward(tt.leads(op, x, y), high))
+}
+fn tt.Terms.out_ok(ts: tt.Terms, op: i64, x: tt.Term, y: tt.Term, high: Bool) -> Bool {
+  tt.Pair.past_ok(tt.Terms.end_rows(ts, op, x, y, high), tt.upward(tt.leads(op, x, y), high))
+}
+
+// ----- Why -----
+
+fn tt.num.In(up: Bool, x: natural.N, y: natural.N) -> Type {
+  if up { tt.num.Le(x, y) } else { tt.num.Le(y, x) }
+}
+fn tt.num.Past(up: Bool, x: natural.N, y: natural.N) -> Type {
+  if up { tt.num.Le(natural.N.succ(y), x) } else { tt.num.Le(natural.N.succ(x), y) }
+}
+type tt.num.InOr(up: Bool, x: natural.N, y: natural.N) {
+  yes(p: tt.num.In(up, x, y)),
+  no(p: tt.num.Past(up, x, y)),
+}
+fn tt.num.after(
+  x: natural.N, y: natural.N, d: natural.N, is: Eq(natural.N, natural.add(x, natural.N.succ(d)), y)
+) -> tt.num.Le(natural.N.succ(x), y) {
+  ghost let _ = natural.add_succ(x, d);
+  tt.num.Le.le(d, auto)
+}
+// The numbers of the two rows.
+type tt.PairAt(p: tt.Pair, us: i64 -> natural.N, x: natural.N, y: natural.N) {
+  at(a: tt.num.Is(p.a, us, x), b: tt.num.Is(p.b, us, y)),
+}
+fn tt.Pair.order_holds(
+  p: tt.Pair, up: Bool, us: i64 -> natural.N, x: natural.N, y: natural.N,
+  at: tt.PairAt(p, us, x, y), by: tt.num.In(up, x, y)
+) -> tt.num.holds(tt.Pair.order(p, up), us)
+  where tt.Pair.order_ok(p, up) {
+  match at {
+    at(a, b) => match up as up
+      returns (by: tt.num.In(up, x, y), ok: Eq(Bool, tt.Pair.order_ok(p, up), true))
+      -> tt.num.holds(tt.Pair.order(p, up), us) {
+        true => fn(by, ok) => tt.num.apart_holds(
+          tt.num.Sort.at_most, p.a, p.b, us, x, y, a, b, by,
+          tt.both_right(p.ok, tt.num.apart_ok(p.a, p.b), ok)
+        ),
+        false => fn(by, ok) => tt.num.apart_holds(
+          tt.num.Sort.at_most, p.b, p.a, us, y, x, b, a, by,
+          tt.both_right(p.ok, tt.num.apart_ok(p.b, p.a), ok)
+        ),
+      } (by, auto),
+  }
+}
+fn tt.Pair.past_holds(
+  p: tt.Pair, up: Bool, us: i64 -> natural.N, x: natural.N, y: natural.N,
+  at: tt.PairAt(p, us, x, y), by: tt.num.Past(up, x, y)
+) -> tt.num.holds(tt.Pair.past(p, up), us)
+  where tt.Pair.past_ok(p, up) {
+  match at {
+    at(a, b) => match up as up
+      returns (by: tt.num.Past(up, x, y), ok: Eq(Bool, tt.Pair.past_ok(p, up), true))
+      -> tt.num.holds(tt.Pair.past(p, up), us) {
+        true => fn(by, ok) => {
+          let k = tt.num.next_ok(p.b);
+          let m = tt.num.apart_ok(tt.num.next(p.b), p.a);
+          let ok2: Eq(Bool, k && m, true) = tt.both_right(p.ok, k && m, ok);
+          tt.num.apart_holds(
+            tt.num.Sort.at_most, tt.num.next(p.b), p.a, us, natural.N.succ(y), x,
+            tt.num.next_is(p.b, us, y, b, tt.both_left(k, m, ok2)), a, by, tt.both_right(k, m, ok2)
+          )
+        },
+        false => fn(by, ok) => {
+          let k = tt.num.next_ok(p.a);
+          let m = tt.num.apart_ok(tt.num.next(p.a), p.b);
+          let ok2: Eq(Bool, k && m, true) = tt.both_right(p.ok, k && m, ok);
+          tt.num.apart_holds(
+            tt.num.Sort.at_most, tt.num.next(p.a), p.b, us, natural.N.succ(x), y,
+            tt.num.next_is(p.a, us, x, a, tt.both_left(k, m, ok2)), b, by, tt.both_right(k, m, ok2)
+          )
+        },
+      } (by, auto),
+  }
+}
+fn tt.num.duo_at(
+  f: i64, r: tt.num.Row, g: i64, s: tt.num.Row, h: i64, p: tt.num.Row, i: i64, q: tt.num.Row,
+  ok: Bool, us: i64 -> natural.N, x: natural.N, y: natural.N, z: natural.N, v: natural.N,
+  a: tt.num.Is(r, us, x), b: tt.num.Is(s, us, y), c: tt.num.Is(p, us, z), d: tt.num.Is(q, us, v),
+  one: natural.N, two: natural.N,
+  e1: Eq(natural.N, tt.num.mix(natural.of(f), x, natural.of(g), y), one),
+  e2: Eq(natural.N, tt.num.mix(natural.of(h), z, natural.of(i), v), two)
+) -> tt.PairAt(tt.num.duo(f, r, g, s, h, p, i, q, ok), us, one, two)
+  where tt.num.Row.ok(f, r, g, s), tt.num.Row.ok(h, p, i, q) {
+  let t = tt.num.duo(f, r, g, s, h, p, i, q, ok);
+  tt.PairAt.at(
+    t, us, one, two,
+    eq.subst(
+      natural.N, fn(n: natural.N) => tt.num.Is(t.a, us, n),
+      tt.num.mix(natural.of(f), x, natural.of(g), y), one, e1,
+      tt.num.Is.sum(f, r, g, s, us, x, y, a, b)
+    ),
+    eq.subst(
+      natural.N, fn(n: natural.N) => tt.num.Is(t.b, us, n),
+      tt.num.mix(natural.of(h), z, natural.of(i), v), two, e2,
+      tt.num.Is.sum(h, p, i, q, us, z, v, c, d)
+    ),
+  )
+}
+fn tt.end_at(high: Bool) -> i64 { if high { 9223372036854775807 } else { -9223372036854775808 } }
+fn tt.Terms.end_is(
+  ts: tt.Terms, l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool, high: Bool
+) -> tt.num.Is(
+  tt.Terms.leaf(ts, tt.end_of(high)), tt.Terms.us(ts, l, w, v), tt.num.up(tt.end_at(high))
+) {
+  tt.num.number_is(tt.end_at(high), tt.Terms.us(ts, l, w, v), auto)
+}
+
+// Two pairs of rows, `F(false)` for the smallest number and `F(true)` for the largest, with their numbers; what these say if `b`; and that
+// this is all. `lead`: the term stands in the first row.
+type tt.Exact(F: Bool -> tt.Pair, lead: Bool, us: i64 -> natural.N, b: Bool) {
+  exact(
+    x1: natural.N, y1: natural.N, x2: natural.N, y2: natural.N,
+    low: (ok: Eq(Bool, F(false).ok, true)) -> tt.PairAt(F(false), us, x1, y1),
+    high: (ok: Eq(Bool, F(true).ok, true)) -> tt.PairAt(F(true), us, x2, y2),
+    least: (h: Eq(Bool, b, true)) -> tt.num.In(lead, x1, y1),
+    most: (h: Eq(Bool, b, true)) -> tt.num.In(!lead, x2, y2),
+    back: (p: tt.num.In(lead, x1, y1), q: tt.num.In(!lead, x2, y2)) -> Eq(Bool, b, true)
+  ),
+}
+fn tt.Terms.plus_at(
+  ts: tt.Terms, l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool, x: tt.Term, y: tt.Term,
+  high: Bool, ok: Eq(Bool, tt.Terms.plus_rows(ts, tt.end_of(high), x, y).ok, true)
+) -> tt.PairAt(
+  tt.Terms.plus_rows(ts, tt.end_of(high), x, y), tt.Terms.us(ts, l, w, v),
+  natural.add(tt.num.up(tt.end_at(high)), tt.num.half()),
+  natural.add(tt.num.up(tt.value(l, w, v, x)), tt.num.up(tt.value(l, w, v, y)))
+) {
+  let us: i64 -> natural.N = tt.Terms.us(ts, l, w, v);
+  let t = tt.end_of(high);
+  let e: natural.N = tt.num.up(tt.end_at(high));
+  let h: natural.N = tt.num.half();
+  let ux: natural.N = tt.num.up(tt.value(l, w, v, x));
+  let uy: natural.N = tt.num.up(tt.value(l, w, v, y));
+  tt.num.duo_at(
+    1, tt.Terms.leaf(ts, t), 1, tt.num.zero(), 1, tt.Terms.leaf(ts, x), 1, tt.Terms.leaf(ts, y),
+    tt.Terms.leaf_ok(ts, t) && tt.Terms.leaves(ts, x, y), us, e, h, ux, uy,
+    tt.Terms.end_is(ts, l, w, v, high), tt.num.zero_is(us, auto), tt.Terms.leaf_is(ts, l, w, v, x),
+    tt.Terms.leaf_is(ts, l, w, v, y), natural.add(e, h), natural.add(ux, uy),
+    tt.num.mix_plain(e, h), tt.num.mix_plain(ux, uy)
+  )
+}
+fn tt.Terms.minus_at(
+  ts: tt.Terms, l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool, x: tt.Term, y: tt.Term,
+  high: Bool, ok: Eq(Bool, tt.Terms.minus_rows(ts, tt.end_of(high), x, y).ok, true)
+) -> tt.PairAt(
+  tt.Terms.minus_rows(ts, tt.end_of(high), x, y), tt.Terms.us(ts, l, w, v),
+  natural.add(tt.num.up(tt.value(l, w, v, x)), tt.num.half()),
+  natural.add(tt.num.up(tt.end_at(high)), tt.num.up(tt.value(l, w, v, y)))
+) {
+  let us: i64 -> natural.N = tt.Terms.us(ts, l, w, v);
+  let t = tt.end_of(high);
+  let e: natural.N = tt.num.up(tt.end_at(high));
+  let h: natural.N = tt.num.half();
+  let ux: natural.N = tt.num.up(tt.value(l, w, v, x));
+  let uy: natural.N = tt.num.up(tt.value(l, w, v, y));
+  tt.num.duo_at(
+    1, tt.Terms.leaf(ts, x), 1, tt.num.zero(), 1, tt.Terms.leaf(ts, t), 1, tt.Terms.leaf(ts, y),
+    tt.Terms.leaf_ok(ts, t) && tt.Terms.leaves(ts, x, y), us, ux, h, e, uy,
+    tt.Terms.leaf_is(ts, l, w, v, x), tt.num.zero_is(us, auto), tt.Terms.end_is(ts, l, w, v, high),
+    tt.Terms.leaf_is(ts, l, w, v, y), natural.add(ux, h), natural.add(e, uy),
+    tt.num.mix_plain(ux, h), tt.num.mix_plain(e, uy)
+  )
+}
+fn tt.Terms.times_at(
+  ts: tt.Terms, l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool, k: i64, y: tt.Term, high: Bool,
+  ok: Eq(Bool, tt.Terms.times_up(ts, tt.end_of(high), k, y).ok, true)
+) -> tt.PairAt(
+  tt.Terms.times_up(ts, tt.end_of(high), k, y), tt.Terms.us(ts, l, w, v),
+  natural.add(tt.num.up(tt.end_at(high)), natural.mul(natural.of(k), tt.num.half())),
+  natural.add(natural.mul(natural.of(k), tt.num.up(tt.value(l, w, v, y))), tt.num.half())
+) {
+  let us: i64 -> natural.N = tt.Terms.us(ts, l, w, v);
+  let t = tt.end_of(high);
+  let e: natural.N = tt.num.up(tt.end_at(high));
+  let h: natural.N = tt.num.half();
+  let uy: natural.N = tt.num.up(tt.value(l, w, v, y));
+  let m: natural.N = natural.of(k);
+  tt.num.duo_at(
+    1, tt.Terms.leaf(ts, t), k, tt.num.zero(), k, tt.Terms.leaf(ts, y), 1, tt.num.zero(),
+    tt.Terms.leaves(ts, t, y), us, e, h, uy, h, tt.Terms.end_is(ts, l, w, v, high),
+    tt.num.zero_is(us, auto), tt.Terms.leaf_is(ts, l, w, v, y), tt.num.zero_is(us, auto),
+    natural.add(e, natural.mul(m, h)), natural.add(natural.mul(m, uy), h),
+    tt.num.mix_right(e, m, h), tt.num.mix_left(m, uy, h)
+  )
+}
+fn tt.Terms.below_at(
+  ts: tt.Terms, l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool, k: i64, y: tt.Term, high: Bool,
+  ok: Eq(Bool, tt.Terms.times_down(ts, tt.end_of(high), k, y).ok, true)
+) -> tt.PairAt(
+  tt.Terms.times_down(ts, tt.end_of(high), k, y), tt.Terms.us(ts, l, w, v),
+  natural.add(tt.num.half(), natural.mul(natural.of(0 -% k), tt.num.half())),
+  natural.add(
+    tt.num.up(tt.end_at(high)), natural.mul(natural.of(0 -% k), tt.num.up(tt.value(l, w, v, y)))
+  ),
+) {
+  let us: i64 -> natural.N = tt.Terms.us(ts, l, w, v);
+  let t = tt.end_of(high);
+  let e: natural.N = tt.num.up(tt.end_at(high));
+  let h: natural.N = tt.num.half();
+  let uy: natural.N = tt.num.up(tt.value(l, w, v, y));
+  let n: i64 = 0 -% k;
+  let m: natural.N = natural.of(n);
+  tt.num.duo_at(
+    1, tt.num.zero(), n, tt.num.zero(), 1, tt.Terms.leaf(ts, t), n, tt.Terms.leaf(ts, y),
+    -9223372036854775808 < k && tt.Terms.leaves(ts, t, y), us, h, h, e, uy,
+    tt.num.zero_is(us, auto), tt.num.zero_is(us, auto), tt.Terms.end_is(ts, l, w, v, high),
+    tt.Terms.leaf_is(ts, l, w, v, y), natural.add(h, natural.mul(m, h)),
+    natural.add(e, natural.mul(m, uy)), tt.num.mix_right(h, m, h), tt.num.mix_right(e, m, uy)
+  )
+}
+fn tt.Terms.plus_all(
+  ts: tt.Terms, l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool, x: tt.Term, y: tt.Term
+) -> tt.Exact(
+  fn(high: Bool) => tt.Terms.plus_rows(ts, tt.end_of(high), x, y), true, tt.Terms.us(ts, l, w, v),
+  i64.add_fits(tt.value(l, w, v, x), tt.value(l, w, v, y))
+) {
+  let vx: i64 = tt.value(l, w, v, x);
+  let vy: i64 = tt.value(l, w, v, y);
+  let h: natural.N = tt.num.half();
+  let s: natural.N = natural.add(tt.num.up(vx), tt.num.up(vy));
+  tt.Exact.exact(
+    fn(high: Bool) => tt.Terms.plus_rows(ts, tt.end_of(high), x, y), true, tt.Terms.us(ts, l, w, v),
+    i64.add_fits(vx, vy), natural.add(tt.num.up(-9223372036854775808), h), s,
+    natural.add(tt.num.up(9223372036854775807), h), s,
+    fn(ok) => tt.Terms.plus_at(ts, l, w, v, x, y, false, ok),
+    fn(ok) => tt.Terms.plus_at(ts, l, w, v, x, y, true, ok),
+    fn(b) => tt.num.from_least(vx + vy, h, s, tt.num.plus_exact(vx, vy)),
+    fn(b) => tt.num.to_most(vx + vy, h, s, tt.num.plus_exact(vx, vy)),
+    fn(p, q) => tt.num.plus_fits(vx, vy, p, q)
+  )
+}
+fn tt.Terms.minus_all(
+  ts: tt.Terms, l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool, x: tt.Term, y: tt.Term
+) -> tt.Exact(
+  fn(high: Bool) => tt.Terms.minus_rows(ts, tt.end_of(high), x, y), false, tt.Terms.us(ts, l, w, v),
+  i64.sub_fits(tt.value(l, w, v, x), tt.value(l, w, v, y))
+) {
+  let vx: i64 = tt.value(l, w, v, x);
+  let vy: i64 = tt.value(l, w, v, y);
+  let h: natural.N = tt.num.half();
+  let s: natural.N = natural.add(tt.num.up(vx), h);
+  let uy: natural.N = tt.num.up(vy);
+  tt.Exact.exact(
+    fn(high: Bool) => tt.Terms.minus_rows(ts, tt.end_of(high), x, y), false,
+    tt.Terms.us(ts, l, w, v), i64.sub_fits(vx, vy), s,
+    natural.add(tt.num.up(-9223372036854775808), uy), s,
+    natural.add(tt.num.up(9223372036854775807), uy),
+    fn(ok) => tt.Terms.minus_at(ts, l, w, v, x, y, false, ok),
+    fn(ok) => tt.Terms.minus_at(ts, l, w, v, x, y, true, ok),
+    fn(b) => tt.num.from_least(
+      vx - vy, uy, s,
+      eq.sym(natural.N, s, natural.add(tt.num.up(vx - vy), uy), tt.num.minus_exact(vx, vy))
+    ),
+    fn(b) => tt.num.to_most(
+      vx - vy, uy, s,
+      eq.sym(natural.N, s, natural.add(tt.num.up(vx - vy), uy), tt.num.minus_exact(vx, vy))
+    ),
+    fn(p, q) => tt.num.minus_fits(vx, vy, p, q)
+  )
+}
+
+fn tt.Terms.times_all(
+  ts: tt.Terms, l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool, k: i64, y: tt.Term
+) -> tt.Exact(
+  fn(high: Bool) => tt.Terms.times_up(ts, tt.end_of(high), k, y), true, tt.Terms.us(ts, l, w, v),
+  i64.mul_fits(k, tt.value(l, w, v, y))
+)
+  where 0 <= k {
+  let vy: i64 = tt.value(l, w, v, y);
+  let m: natural.N = natural.of(k);
+  let c: natural.N = natural.mul(m, tt.num.half());
+  let s: natural.N = natural.add(natural.mul(m, tt.num.up(vy)), tt.num.half());
+  tt.Exact.exact(
+    fn(high: Bool) => tt.Terms.times_up(ts, tt.end_of(high), k, y), true, tt.Terms.us(ts, l, w, v),
+    i64.mul_fits(k, vy), natural.add(tt.num.up(-9223372036854775808), c), s,
+    natural.add(tt.num.up(9223372036854775807), c), s,
+    fn(ok) => tt.Terms.times_at(ts, l, w, v, k, y, false, ok),
+    fn(ok) => tt.Terms.times_at(ts, l, w, v, k, y, true, ok),
+    fn(b) => tt.num.from_least(k * vy, c, s, tt.num.times_exact(k, vy)),
+    fn(b) => tt.num.to_most(k * vy, c, s, tt.num.times_exact(k, vy)),
+    fn(p, q) => tt.num.times_fits(k, vy, p, q)
+  )
+}
+fn tt.num.below_wraps(
+  n: i64, y: i64, k: i64, is: Eq(i64, 0 - n, k), b: Eq(Bool, i64.mul_fits(k, y), true)
+) -> Eq(
+  natural.N, natural.add(tt.num.up((0 -% n) *% y), natural.mul(natural.of(n), tt.num.up(y))),
+  natural.add(tt.num.half(), natural.mul(natural.of(n), tt.num.half()))
+)
+  where 0 <= n {
+  ghost let _: i64.mul_fits(0 - n, y) = auto;
+  ghost let _ = tt.num.below_exact(n, y);
+  auto
+}
+fn tt.Terms.below_all(
+  ts: tt.Terms, l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool, k: i64, y: tt.Term
+) -> tt.Exact(
+  fn(high: Bool) => tt.Terms.times_down(ts, tt.end_of(high), k, y), false, tt.Terms.us(ts, l, w, v),
+  i64.mul_fits(k, tt.value(l, w, v, y))
+)
+  where k < 0, -9223372036854775808 < k {
+  let vy: i64 = tt.value(l, w, v, y);
+  let n: i64 = 0 -% k;
+  let is: Eq(i64, 0 - n, k) = auto;
+  let m: natural.N = natural.of(n);
+  let c: natural.N = natural.mul(m, tt.num.up(vy));
+  let s: natural.N = natural.add(tt.num.half(), natural.mul(m, tt.num.half()));
+  tt.Exact.exact(
+    fn(high: Bool) => tt.Terms.times_down(ts, tt.end_of(high), k, y), false,
+    tt.Terms.us(ts, l, w, v), i64.mul_fits(k, vy), s,
+    natural.add(tt.num.up(-9223372036854775808), c), s,
+    natural.add(tt.num.up(9223372036854775807), c),
+    fn(ok) => tt.Terms.below_at(ts, l, w, v, k, y, false, ok),
+    fn(ok) => tt.Terms.below_at(ts, l, w, v, k, y, true, ok),
+    fn(b) => tt.num.from_least((0 -% n) *% vy, c, s, tt.num.below_wraps(n, vy, k, is, b)),
+    fn(b) => tt.num.to_most((0 -% n) *% vy, c, s, tt.num.below_wraps(n, vy, k, is, b)), fn(
+      p, q
+    ) => {
+      ghost let _ = tt.num.below_fits(n, vy, p, q);
+      auto
+    },
+  )
+}
+
+fn tt.Terms.scaled_all(
+  ts: tt.Terms, l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool, k: i64, y: tt.Term, b: Bool,
+  is: Eq(Bool, i64.mul_fits(k, tt.value(l, w, v, y)), b), at: Bool,
+  ok: Eq(Bool, tt.Terms.times(ts, tt.end_of(at), k, y).ok, true)
+) -> tt.Exact(
+  fn(high: Bool) => tt.Terms.times(ts, tt.end_of(high), k, y), 0 <= k, tt.Terms.us(ts, l, w, v), b
+) {
+  let us: i64 -> natural.N = tt.Terms.us(ts, l, w, v);
+  let m: Bool = i64.mul_fits(k, tt.value(l, w, v, y));
+  let up = fn(high: Bool) => tt.Terms.times_up(ts, tt.end_of(high), k, y);
+  let down = fn(high: Bool) => tt.Terms.times_down(ts, tt.end_of(high), k, y);
+  match 0 <= k as c
+    returns (h: Eq(Bool, 0 <= k, c), ok: Eq(Bool, (if c { up(at) } else { down(at) }).ok, true))
+    -> tt.Exact(fn(high: Bool) => if c { up(high) } else { down(high) }, c, us, b) {
+      true => fn(h, ok) => eq.subst(
+        Bool, fn(z: Bool) => tt.Exact(up, true, us, z), m, b, is,
+        tt.Terms.times_all(ts, l, w, v, k, y)
+      ),
+      false => fn(h, ok) => eq.subst(
+        Bool, fn(z: Bool) => tt.Exact(down, false, us, z), m, b, is,
+        tt.Terms.below_all(ts, l, w, v, k, y)
+      ),
+    } (auto, ok)
+}
+fn tt.Terms.product_all(
+  ts: tt.Terms, l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool, x: tt.Term, y: tt.Term, at: Bool,
+  ok: Eq(Bool, tt.Terms.product_rows(ts, tt.end_of(at), x, y).ok, true)
+) -> tt.Exact(
+  fn(high: Bool) => tt.Terms.product_rows(ts, tt.end_of(high), x, y), tt.leads(3, x, y),
+  tt.Terms.us(ts, l, w, v), i64.mul_fits(tt.value(l, w, v, x), tt.value(l, w, v, y))
+) {
+  let us: i64 -> natural.N = tt.Terms.us(ts, l, w, v);
+  let vx: i64 = tt.value(l, w, v, x);
+  let vy: i64 = tt.value(l, w, v, y);
+  let b: Bool = i64.mul_fits(vx, vy);
+  let kx: i64 = tt.int_of(x);
+  let ky: i64 = tt.int_of(y);
+  let one = fn(high: Bool) => tt.Terms.times(ts, tt.end_of(high), kx, y);
+  let two = fn(high: Bool) => tt.Terms.times(ts, tt.end_of(high), ky, x);
+  match tt.is_int(x) as c
+    returns (
+      h: Eq(Bool, tt.is_int(x), c),
+      ok: Eq(
+        Bool, (if c { one(at) } else if tt.is_int(y) { two(at) } else { tt.no_pair() }).ok, true
+      )
+    ) -> tt.Exact(
+    fn(high: Bool) => if c { one(high) } else if tt.is_int(y) { two(high) } else { tt.no_pair() },
+    if c { 0 <= kx } else { 0 <= ky }, us, b
+  ) {
+    true => fn(h, ok) => {
+      ghost let _ = tt.int_is(l, w, v, x);
+      tt.Terms.scaled_all(ts, l, w, v, kx, y, b, auto, at, ok)
+    },
+    false => fn(h, ok) => match tt.is_int(y) as d returns (
+      h: Eq(Bool, tt.is_int(y), d), ok: Eq(Bool, (if d { two(at) } else { tt.no_pair() }).ok, true)
+    ) -> tt.Exact(fn(high: Bool) => if d { two(high) } else { tt.no_pair() }, 0 <= ky, us, b) {
+      true => fn(h, ok) => {
+        ghost let _ = tt.int_is(l, w, v, y);
+        tt.Terms.scaled_all(ts, l, w, v, ky, x, b, auto, at, ok)
+      },
+      false => fn(h, ok) => tt.num.absurd(
+        tt.Exact(fn(high: Bool) => tt.no_pair(), 0 <= ky, us, b), eq.sym(Bool, false, true, ok)
+      ),
+    } (auto, ok),
+  } (auto, ok)
+}
+// Whether `x op y` fits, for the arithmetic `op` of `tt.arith`.
+fn tt.in_range(op: i64, x: i64, y: i64) -> Bool { tt.compare(op +% 12, x, y) }
+fn tt.Terms.all_of(
+  ts: tt.Terms, l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool, op: i64, x: tt.Term, y: tt.Term,
+  known: 0 < op && op < 4, at: Bool, ok: Eq(Bool, tt.Terms.end_rows(ts, op, x, y, at).ok, true)
+) -> tt.Exact(
+  fn(high: Bool) => tt.Terms.end_rows(ts, op, x, y, high), tt.leads(op, x, y),
+  tt.Terms.us(ts, l, w, v), tt.in_range(op, tt.value(l, w, v, x), tt.value(l, w, v, y))
+) {
+  let us: i64 -> natural.N = tt.Terms.us(ts, l, w, v);
+  let vx: i64 = tt.value(l, w, v, x);
+  let vy: i64 = tt.value(l, w, v, y);
+  let P = fn(op: i64) => (ok: Eq(Bool, tt.Terms.end_rows(ts, op, x, y, at).ok, true)) -> tt.Exact(
+    fn(high: Bool) => tt.Terms.end_rows(ts, op, x, y, high), tt.leads(op, x, y), us,
+    tt.in_range(op, vx, vy)
+  );
+  if op == 1 {
+    eq.subst(i64, P, 1, op, auto, fn(ok) => tt.Terms.plus_all(ts, l, w, v, x, y))(ok)
+  } else if op == 2 {
+    eq.subst(i64, P, 2, op, auto, fn(ok) => tt.Terms.minus_all(ts, l, w, v, x, y))(ok)
+  } else {
+    eq.subst(i64, P, 3, op, auto, fn(ok) => tt.Terms.product_all(ts, l, w, v, x, y, at, ok))(ok)
+  }
+}
+
+fn tt.Terms.bound_holds(
+  ts: tt.Terms, l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool, op: i64, x: tt.Term, y: tt.Term,
+  high: Bool, known: 0 < op && op < 4,
+  is: Eq(Bool, tt.in_range(op, tt.value(l, w, v, x), tt.value(l, w, v, y)), true),
+  ok: Eq(Bool, tt.Terms.bound_ok(ts, op, x, y, high), true)
+) -> tt.num.holds(tt.Terms.bound(ts, op, x, y, high), tt.Terms.us(ts, l, w, v)) {
+  let us: i64 -> natural.N = tt.Terms.us(ts, l, w, v);
+  let lead = tt.leads(op, x, y);
+  let p = tt.Terms.end_rows(ts, op, x, y, high);
+  match high as high
+    returns (
+      ok: Eq(
+        Bool, tt.Pair.order_ok(tt.Terms.end_rows(ts, op, x, y, high), tt.upward(lead, high)), true
+      ),
+      ok1: Eq(Bool, tt.Terms.end_rows(ts, op, x, y, high).ok, true)
+    ) -> tt.num.holds(
+    tt.Pair.order(tt.Terms.end_rows(ts, op, x, y, high), tt.upward(lead, high)), us
+  ) {
+    true => fn(ok, ok1) => match tt.Terms.all_of(ts, l, w, v, op, x, y, known, true, ok1) {
+      exact(x1, y1, x2, y2, low, up, least, most, back) => tt.Pair.order_holds(
+        tt.Terms.end_rows(ts, op, x, y, true), !lead, us, x2, y2, up(ok1), most(is), ok
+      ),
+    },
+    false => fn(ok, ok1) => match tt.Terms.all_of(ts, l, w, v, op, x, y, known, false, ok1) {
+      exact(x1, y1, x2, y2, low, up, least, most, back) => tt.Pair.order_holds(
+        tt.Terms.end_rows(ts, op, x, y, false), lead, us, x1, y1, low(ok1), least(is), ok
+      ),
+    },
+  } (ok, tt.both_left(p.ok, tt.Pair.order_rest(p, tt.upward(lead, high)), ok))
+}
+fn tt.num.In.or(up: Bool, x: natural.N, y: natural.N) -> tt.num.InOr(up, x, y) {
+  match tt.num.order(x, y) {
+    low(d, is) => match up as up returns tt.num.InOr(up, x, y) {
+      true => tt.num.InOr.yes(tt.num.Le.le(natural.N.succ(d), is)),
+      false => tt.num.InOr.no(tt.num.after(x, y, d, is)),
+    },
+    same(is) => match up as up returns tt.num.InOr(up, x, y) {
+      true => tt.num.InOr.yes(tt.num.le_equal(x, y, is)),
+      false => tt.num.InOr.yes(tt.num.le_equal(y, x, auto)),
+    },
+    high(d, is) => match up as up returns tt.num.InOr(up, x, y) {
+      true => tt.num.InOr.no(tt.num.after(y, x, d, is)),
+      false => tt.num.InOr.yes(tt.num.Le.le(natural.N.succ(d), is)),
+    },
+  }
+}
+// It is less than the smallest number, or more than the largest, if it does not fit.
+type tt.Out(ts: tt.Terms, us: i64 -> natural.N, op: i64, x: tt.Term, y: tt.Term) {
+  small(p: tt.num.holds(tt.Terms.out(ts, op, x, y, false), us)),
+  large(p: tt.num.holds(tt.Terms.out(ts, op, x, y, true), us)),
+}
+fn tt.Terms.out_holds(
+  ts: tt.Terms, l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool, op: i64, x: tt.Term, y: tt.Term,
+  known: 0 < op && op < 4,
+  is: Eq(Bool, tt.in_range(op, tt.value(l, w, v, x), tt.value(l, w, v, y)), false),
+  ok1: Eq(Bool, tt.Terms.out_ok(ts, op, x, y, false), true),
+  ok2: Eq(Bool, tt.Terms.out_ok(ts, op, x, y, true), true)
+) -> tt.Out(ts, tt.Terms.us(ts, l, w, v), op, x, y) {
+  let us: i64 -> natural.N = tt.Terms.us(ts, l, w, v);
+  let lead = tt.leads(op, x, y);
+  let p = tt.Terms.end_rows(ts, op, x, y, false);
+  let q = tt.Terms.end_rows(ts, op, x, y, true);
+  let k1: Eq(Bool, p.ok, true) = tt.both_left(p.ok, tt.Pair.past_rest(p, lead), ok1);
+  let k2: Eq(Bool, q.ok, true) = tt.both_left(q.ok, tt.Pair.past_rest(q, !lead), ok2);
+  match tt.Terms.all_of(ts, l, w, v, op, x, y, known, false, k1) {
+    exact(x1, y1, x2, y2, low, up, least, most, back) => match tt.num.In.or(lead, x1, y1) {
+      no(a) => tt.Out.small(
+        ts, us, op, x, y, tt.Pair.past_holds(p, lead, us, x1, y1, low(k1), a, ok1)
+      ),
+      yes(a) => match tt.num.In.or(!lead, x2, y2) {
+        no(b) => tt.Out.large(
+          ts, us, op, x, y, tt.Pair.past_holds(q, !lead, us, x2, y2, up(k2), b, ok2)
+        ),
+        yes(b) => {
+          ghost let _ = back(a, b);
+          tt.num.absurd(tt.Out(ts, us, op, x, y))
+        },
+      },
+    },
+  }
+}
+
+// What a condition says about arithmetic: that `x op y` fits, or not (`b`).
+type tt.Fits { none, some(op: i64, x: tt.Term, y: tt.Term, b: Bool) }
+fn tt.Test.fits(e: tt.Test, b: Bool) -> tt.Fits {
+  match e {
+    none => tt.Fits.none,
+    some(op, x, y) => if 12 < op && op < 16 {
+      tt.Fits.some(op - 12, x, y, b)
+    } else {
+      tt.Fits.none
+    },
+  }
+}
+fn tt.Lit.fits(f: tt.Lit, l: tt.Defs) -> tt.Fits {
+  match f {
+    test(c, b) => tt.Test.fits(tt.test(l, c), b),
+    _ => tt.Fits.none,
+  }
+}
+fn tt.is_fits(op: i64) -> Bool { 0 < op && op < 4 }
+fn tt.so(a: Bool, b: Bool, p: Eq(Bool, a == b, true), q: Eq(Bool, b, true)) -> Eq(Bool, a, true) {
+  auto
+}
+fn tt.not_so(a: Bool, b: Bool, p: Eq(Bool, a == b, true), q: Eq(Bool, !b, true)) -> Eq(
+  Bool, a, false
+) {
+  auto
+}
+fn tt.Fits.holds(f: tt.Fits, l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool) -> Bool {
+  match f {
+    none => true,
+    some(op, x, y, b) => tt.is_fits(op)
+      && tt.in_range(op, tt.value(l, w, v, x), tt.value(l, w, v, y)) == b,
+  }
+}
+fn tt.Test.fits_is(
+  l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool, c: tt.Term, b: Bool,
+  is: Eq(Bool, tt.truth_of(l, w, v, c), b)
+) -> tt.Fits.holds(tt.Test.fits(tt.test(l, c), b), l, w, v) {
+  match tt.test(l, c) as e returns (at: Eq(tt.Test, tt.test(l, c), e)) -> Eq(
+    Bool, tt.Fits.holds(tt.Test.fits(e, b), l, w, v), true
+  ) {
+    none => fn(at) => auto,
+    some(op, x, y) => fn(at) => {
+      ghost let _ = tt.test_is(l, w, v, c, op, x, y, at);
+      if 12 < op && op < 16 with h {
+        ghost let _: Eq(i64, op - 12 +% 12, op) = auto;
+        auto
+      } else {
+        auto
+      }
+    },
+  } (auto)
+}
+fn tt.Lit.fits_is(
+  f: tt.Lit, l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool, is: tt.Lit.holds(f, l, w, v)
+) -> tt.Fits.holds(tt.Lit.fits(f, l), l, w, v) {
+  match f {
+    test(c, b) => tt.Test.fits_is(l, w, v, c, b, auto),
+    _ => auto,
+  }
+}
+fn tt.Fits.fact(f: tt.Fits, ts: tt.Terms, high: Bool) -> tt.num.Fact {
+  match f {
+    none => tt.num.small(0, 0),
+    some(op, x, y, _) => tt.Terms.bound(ts, op, x, y, high),
+  }
+}
+fn tt.Fits.ok(f: tt.Fits, ts: tt.Terms, high: Bool) -> Bool {
+  match f {
+    none => false,
+    some(op, x, y, b) => b && tt.Terms.bound_ok(ts, op, x, y, high),
+  }
+}
+fn tt.Fits.fact_holds(
+  f: tt.Fits, ts: tt.Terms, high: Bool, l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool,
+  is: Eq(Bool, tt.Fits.holds(f, l, w, v), true), ok: Eq(Bool, tt.Fits.ok(f, ts, high), true)
+) -> tt.num.holds(tt.Fits.fact(f, ts, high), tt.Terms.us(ts, l, w, v)) {
+  match f as f
+    returns (
+      is: Eq(Bool, tt.Fits.holds(f, l, w, v), true), ok: Eq(Bool, tt.Fits.ok(f, ts, high), true)
+    ) -> tt.num.holds(tt.Fits.fact(f, ts, high), tt.Terms.us(ts, l, w, v)) {
+    none => fn(is, ok) => tt.num.small_holds(0, 0, tt.Terms.us(ts, l, w, v)),
+    some(op, x, y, b) => fn(is, ok) => {
+      let k = tt.Terms.bound_ok(ts, op, x, y, high);
+      let a = tt.in_range(op, tt.value(l, w, v, x), tt.value(l, w, v, y));
+      tt.Terms.bound_holds(
+        ts, l, w, v, op, x, y, high, tt.both_left(tt.is_fits(op), a == b, is),
+        tt.so(a, b, tt.both_right(tt.is_fits(op), a == b, is), tt.both_left(b, k, ok)),
+        tt.both_right(b, k, ok)
+      )
+    },
+  } (is, ok)
+}
+// The other way round: it is out of the range, on one of its sides.
+fn tt.Fits.out(f: tt.Fits, ts: tt.Terms, high: Bool) -> tt.num.Fact {
+  match f {
+    none => tt.num.small(0, 0),
+    some(op, x, y, _) => tt.Terms.out(ts, op, x, y, high),
+  }
+}
+fn tt.Fits.out_ok(f: tt.Fits, ts: tt.Terms) -> Bool {
+  match f {
+    none => false,
+    some(op, x, y, b) => !b && tt.Terms.out_ok(ts, op, x, y, false)
+      && tt.Terms.out_ok(ts, op, x, y, true),
+  }
+}
+type tt.Fits.Out(f: tt.Fits, ts: tt.Terms, us: i64 -> natural.N) {
+  small(p: tt.num.holds(tt.Fits.out(f, ts, false), us)),
+  large(p: tt.num.holds(tt.Fits.out(f, ts, true), us)),
+}
+fn tt.Fits.out_holds(
+  f: tt.Fits, ts: tt.Terms, l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool,
+  is: Eq(Bool, tt.Fits.holds(f, l, w, v), true), ok: Eq(Bool, tt.Fits.out_ok(f, ts), true)
+) -> tt.Fits.Out(f, ts, tt.Terms.us(ts, l, w, v)) {
+  let us: i64 -> natural.N = tt.Terms.us(ts, l, w, v);
+  match f as f
+    returns (
+      is: Eq(Bool, tt.Fits.holds(f, l, w, v), true), ok: Eq(Bool, tt.Fits.out_ok(f, ts), true)
+    ) -> tt.Fits.Out(f, ts, us) {
+    none => fn(is, ok) => tt.num.absurd(
+      tt.Fits.Out(tt.Fits.none, ts, us), eq.sym(Bool, false, true, ok)
+    ),
+    some(op, x, y, b) => fn(is, ok) => {
+      let k1 = tt.Terms.out_ok(ts, op, x, y, false);
+      let k2 = tt.Terms.out_ok(ts, op, x, y, true);
+      let a = tt.in_range(op, tt.value(l, w, v, x), tt.value(l, w, v, y));
+      let ks: Eq(Bool, k1 && k2, true) = tt.both_right(!b, k1 && k2, ok);
+      match tt.Terms.out_holds(
+        ts, l, w, v, op, x, y, tt.both_left(tt.is_fits(op), a == b, is),
+        tt.not_so(a, b, tt.both_right(tt.is_fits(op), a == b, is), tt.both_left(!b, k1 && k2, ok)),
+        tt.both_left(k1, k2, ks), tt.both_right(k1, k2, ks)
+      ) {
+        small(p) => tt.Fits.Out.small(tt.Fits.some(op, x, y, b), ts, us, p),
+        large(p) => tt.Fits.Out.large(tt.Fits.some(op, x, y, b), ts, us, p),
+      }
+    },
+  } (is, ok)
+}

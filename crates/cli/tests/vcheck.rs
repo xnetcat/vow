@@ -512,7 +512,7 @@ fn large_and_deep_terms_end() {
 fn any_bytes_end() {
     let dir = TempDir::new("bytes");
     let good = vow_core::written::write(&attacks(), &Reasons::new()).0;
-    let mut texts: Vec<Vec<u8>> = vec![Vec::new(), good[..11].to_vec(), b"vow-core 2\n".to_vec()];
+    let mut texts: Vec<Vec<u8>> = vec![Vec::new(), good[..11].to_vec(), b"vow-core 3\n".to_vec()];
     let mut rng = Rng(0xB17E);
     for i in 0..120 {
         let mut b = good.clone();
@@ -586,7 +586,7 @@ fn every_auto_has_its_reason() {
         });
         let reasons = reasons(&decls);
         let known: HashSet<usize> = reasons.keys().map(|(at, _)| *at).filter(|at| all.contains(at)).collect();
-        let equal = reasons.values().filter(|r| **r == Reason::Equal).count();
+        let equal = reasons.values().filter(|r| matches!(r, Reason::Equal)).count();
         let forms = |f: u8| reasons.values().filter(|r| matches!(r, Reason::Facts { form, .. } if *form == f)).count();
         println!(
             "{file}: {} of {} with a reason; {equal} equal, by form {:?}",
