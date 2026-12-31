@@ -941,7 +941,7 @@ impl<'g> Checker<'g> {
     fn keep(&self, t: &TermRef, scope: usize, reason: Reason) {
         if let Some(all) = &self.m.g.reasons {
             let scope = u32::try_from(scope).unwrap_or(u32::MAX);
-            all.borrow_mut().insert((vow_core::written::address(t), scope), reason);
+            vow_core::written::note(&mut all.borrow_mut(), (vow_core::written::address(t), scope), reason);
         }
     }
 

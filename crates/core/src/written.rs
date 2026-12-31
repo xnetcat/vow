@@ -28,6 +28,36 @@ pub enum Reason {
     Term(TermRef),
     /// Of a call of the function itself, in one with a measure: why the measure is less there, and why it is not below 0.
     Falls(Box<[Option<Reason>; 2]>),
+    /// The term is at several places with as many variables in scope, whose goals have other reasons. Only one could be written.
+    Several,
+}
+
+impl Reason {
+    /// Whether a term that is written for one goal cannot stand for the other. A plan can: where it does not fit, nothing is proved.
+    fn clashes(&self, other: &Reason) -> bool {
+        match (self, other) {
+            (Reason::Term(a), Reason::Term(b)) => as_bytes(a) != as_bytes(b),
+            (Reason::Falls(a), Reason::Falls(b)) => a.iter().zip(b.iter()).any(|(a, b)| match (a, b) {
+                (Some(a), Some(b)) => a.clashes(b),
+                (a, b) => matches!(a.as_ref().or(b.as_ref()), Some(Reason::Term(_))),
+            }),
+            (a, b) => [a, b].iter().any(|r| matches!(r, Reason::Term(_) | Reason::Several)),
+        }
+    }
+}
+
+/// `t` as it is written, without its reasons and places in the source.
+fn as_bytes(t: &TermRef) -> Vec<u8> {
+    let mut w = Writer::default();
+    w.term(t);
+    w.out.extend(w.names.iter().flat_map(|n| [n.as_bytes(), b":"].concat()));
+    w.out
+}
+
+/// Notes the reason of the term at this address, with so many variables in scope.
+pub fn note(all: &mut Reasons, at: (usize, u32), reason: Reason) {
+    let clash = all.get(&at).is_some_and(|old| old.clashes(&reason));
+    all.insert(at, if clash { Reason::Several } else { reason });
 }
 
 /// The reasons that somebody found, for each `auto` by its address and the number of variables in its scope. A term that is there twice
@@ -267,7 +297,7 @@ impl Writer<'_> {
     fn plan(&mut self, plan: &[u8]) {
         let mut plan = plan.to_vec();
         let picks = plan.first().map_or(0, |n| usize::from(*n) * 5);
-        for pick in plan.get_mut(1..=picks).into_iter().flat_map(|p| p.chunks_exact_mut(5)) {
+        for pick in plan.get_mut(1..=picks).into_iter().flat_map(|p| p.as_chunks_mut::<5>().0) {
             if let Some(idx) = pick.last_chunk_mut::<4>() {
                 *idx = self.place(u32::from_le_bytes(*idx)).to_le_bytes();
             }
@@ -311,7 +341,7 @@ impl Writer<'_> {
             self.u8(15);
         }
         match reason {
-            None | Some(Reason::Falls(_)) => self.u8(0),
+            None | Some(Reason::Falls(_) | Reason::Several) => self.u8(0),
             Some(Reason::Equal) => self.u8(1),
             Some(Reason::Facts { form, facts, certificate, plan }) => {
                 self.nodes += facts.len() + certificate.len() + plan.as_ref().map_or(0, Vec::len);

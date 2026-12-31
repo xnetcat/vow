@@ -9,8 +9,8 @@ links. The order within a part is not a schedule. Times compared with other lang
   parser and compared with what was checked (LANGUAGE.md 9.6). The parsing, desugaring and elaboration of bodies happen
   once: a mistake there can make a program do something else than its text, within what its statements promise. The language
   server and the playground do not compare statements.
-- **The checker in Vow knows a part of the core.** [`apps/vcheck`](internals/self.md) is proved to follow written rules for functions, data types and equality.
-  Arithmetic by `auto` is there in part: what has [no plan](internals/self.md#plans) is not judged. `decreases`, linear values, procs and loops are open, in this order, and `vow check` does not use it.
+- **The checker in Vow knows a part of the core.** [`apps/vcheck`](internals/self.md) is proved to follow written rules for functions, data types, equality,
+  arithmetic by `auto` and `decreases`. A goal without [a plan](internals/self.md#plans) is not judged, and neither are functions that call each other and have a measure. Linear values, procs and loops are open, in this order, and `vow check` does not use it.
 - **The value of a first argument that a call leaves out is not compared with the text**, which does not say it. Both checkers check that
   the types fit it (LANGUAGE.md 9.6).
 - **Lowering and the optimiser are tested, not proved.** They are tested against a reference interpreter

@@ -184,7 +184,11 @@ fn one_program(p: &real::Program, n: usize, seed: u64) -> Compared {
             let op = OPS[rng.below(OPS.len())];
             let Some(m) = mutate(&mut rng, d, &pools, op) else { continue };
             let only_marks = without_arm_marks(&m) == without_arm_marks(d);
-            let m = rename(&m, &format!("{}~m{}", d.name(), made.len()));
+            let mut m = rename(&m, &format!("{}~m{}", d.name(), made.len()));
+            if let Decl::Fn(f) = &mut m {
+                // Its reasons are its own.
+                f.body = fresh(&f.body);
+            }
             let verdict = second.add(&m).map_err(|e| e.iter().map(|d| d.code).collect::<Vec<_>>().join(","));
             made.push((m.name().clone(), op, verdict, only_marks, format!("{m:?}")));
             all.push(m);
@@ -647,6 +651,11 @@ fn forged_derivations_fail() {
     let weak = refused_with(text, &rules.replace(plan, ","));
     let gone: Vec<&str> = bad.difference(&weak).map(String::as_str).collect();
     assert_eq!(gone, ["bad_clash", "bad_cut", "bad_free", "bad_less", "bad_never", "bad_no_steps", "bad_no_variable", "bad_turned"]);
+    let is = " && tt.Term.eq(ty, tt.unfolded(fty, b, n, m, of)),";
+    assert_eq!(rules.matches(is).count(), 1);
+    let weak = refused_with(text, &rules.replace(is, ","));
+    let gone: Vec<&str> = bad.difference(&weak).map(String::as_str).collect();
+    assert_eq!(gone, ["bad_unfold"]);
 }
 
 /// Nothing that runs needs laws.vow, so nothing else checks it: among others that `true` and `false` are not equal by these rules.
@@ -765,6 +774,33 @@ fn small_plans_are_followed() {
         let want = if name.starts_with("unplanned") { ("not judged", "`auto`") } else { ("proved", "") };
         assert_eq!((&*kind, &*why), want, "{name}");
     }
+}
+
+/// One `auto` in two functions with other goals, whose types are computed first: what is written for one of them is not taken for the other.
+#[test]
+fn an_auto_that_is_shared_refuses_nothing() {
+    let decls = declarations("crates/cli/tests/vcheck/plans.vow");
+    let of = |name: &str| {
+        let f = decls.iter().find_map(|d| if let Decl::Fn(f) = d { (&*f.name == name).then_some(f) } else { None });
+        f.unwrap_or_else(|| panic!("no {name}")).clone()
+    };
+    let (first, mut second) = (of("computed_fact"), of("computed_fact"));
+    let under = |a: u32, b: u32| app(gl("Under"), &[var(a), var(b)]);
+    (second.name, second.ret) = ("computed_same".into(), under(2, 1));
+    let mut all: Vec<Decl> = decls.iter().filter(|d| !d.name().starts_with("computed_")).cloned().collect();
+    all.extend([Decl::Fn(first.clone()), Decl::Fn(second)]);
+    let said = judge("shared", &all);
+    let kinds: Vec<_> = said.iter().filter(|v| v.1.starts_with("computed_")).map(|v| &*v.0).collect();
+    assert_eq!(kinds, ["not judged", "not judged"], "{said:?}");
+    // Twice with one goal it has one reason.
+    let mut twin = first.clone();
+    twin.name = "computed_twin".into();
+    let n = all.len();
+    all.truncate(n - 1);
+    all.push(Decl::Fn(twin));
+    let said = judge("twice", &all);
+    let kinds: Vec<_> = said.iter().filter(|v| v.1.starts_with("computed_")).map(|v| &*v.0).collect();
+    assert_eq!(kinds, ["proved", "proved"], "{said:?}");
 }
 
 /// `t` in terms of its own, so that a reason for an `auto` in it is for no other.
