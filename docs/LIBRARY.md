@@ -306,6 +306,24 @@ fn same_ones(ref v: vec.Vec(Str)) -> sort.Moves(Str, v, sort.vec(v), fn(i) => so
 }
 ```
 
+`sort.by_key_ordered(T, v, key, i, j)` and `sort.by_key_moves(T, v, key)` are those of `sort.by_key`.
+`sort.vec_len(v, le)`, `sort.stable_len(v, le)`, `sort.by_key_len(v, key)`, and `sorted.vec_len(v)` and `sorted.u64_len(v)` of `std/laws/sorted.vow`
+are the length alone. `auto` does not find them by itself; with one line a program need not test an index again:
+
+```vow
+import "std/laws/sorted.vow";
+import "std/sorted.vow";
+import "std/vec.vow";
+
+fn least(v: vec.Vec(i64)) -> i64 where 0 < vec.len(v) {
+  let w = sorted.vec(v);
+  ghost let len: Eq(i64, vec.len(w), vec.len(v)) = sorted.vec_len(v);
+  let x = w[0];
+  let _ = vec.drop(w);
+  x
+}
+```
+
 ```vow
 import "std/sort.vow";
 

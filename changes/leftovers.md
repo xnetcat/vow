@@ -1,6 +1,7 @@
 ### What has to be changed in a program from 0.3
 
-- The names `jpeg.has_nothing`, `ui.millis` and `watch.look_once` belong to the library now.
+- The names `jpeg.has_nothing`, `sort.by_key_len`, `sort.by_key_moves`, `sort.by_key_ordered`, `sort.len_kept`, `sort.stable_len`, `sort.vec_len`,
+  `sorted.u64_len`, `sorted.vec_len`, `sorted.vec_ordered`, `ui.millis` and `watch.look_once` belong to the library now.
 
 ### The compiler and the tools
 
@@ -21,3 +22,5 @@
   `io.timed_out()` also where the system calls it "already in progress", and `watch.readable` no longer says "no" early because of a signal.
 - `ui.after` and `ui.every` with a time that is longer than 2^31 ms wait that long. In a page they were over at once.
 - `jpeg.read` passes over restart markers in front of the picture, as other programs do, and reads progressive files in about 12 % less time.
+- `std/laws/sort.vow` says that `sort.vec`, `sort.stable` and `sort.by_key` keep the length (`sort.vec_len` and so on), and of `sort.by_key` that it keeps the
+  elements and puts them in order. The new `std/laws/sorted.vow` has the length and the order for `sorted.vec`, and the length for `sorted.u64`.

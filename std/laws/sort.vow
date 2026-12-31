@@ -3,7 +3,8 @@
 // `sort.vec_moves` and `sort.stable_moves` say that the result has the same elements, each once: they
 // give a `sort.Moves`, by which the element at `i` was at `place(i)` before. `sort.vec_ordered` and
 // `sort.stable_ordered` say that an element may stand before all behind it, when the comparison is a
-// total preorder (`sort.Preorder`). `sort.stable_keeps` says of `sort.stable` that of two elements
+// total preorder (`sort.Preorder`). `sort.vec_len`, `sort.stable_len` and `sort.by_key_len` are the length alone, for programs that
+// only need an index to be good, and `sort.by_key_moves` and `sort.by_key_ordered` say of `sort.by_key` what the others say. `sort.stable_keeps` says of `sort.stable` that of two elements
 // that may both stand before the other, the one in front was in front before, for vectors of up to
 // 2^40 elements.
 //
@@ -3218,5 +3219,59 @@ fn sort.stable_keeps(
   sort.sorted_keeps(
     T, v, le, order, sort.stable_sorted(T, v, le), sort.stable_run(T, v, le, order), i, j, ilo, ihi,
     jlo, jhi, ij, back
+  )
+}
+
+// ----- The length alone, and `sort.by_key` -----
+
+fn sort.len_kept(
+  ghost T: Own, ghost v: vec.Vec(T), ghost le: sort.Compare(T), ghost s: sort.Sorted(T, le, v)
+) -> Eq(i64, vec.len(s.value), vec.len(v)) {
+  auto
+}
+
+fn sort.vec_len(ghost T: Own, ghost v: vec.Vec(T), ghost le: sort.Compare(T) by std.Ord.le) -> Eq(
+  i64, vec.len(sort.vec(T, v, le)), vec.len(v)
+) {
+  sort.len_kept(T, v, le, sort.sorted(T, v, le))
+}
+
+fn sort.stable_len(
+  ghost T: Own, ghost v: vec.Vec(T), ghost le: sort.Compare(T) by std.Ord.le
+) -> Eq(i64, vec.len(sort.stable(T, v, le)), vec.len(v)) {
+  sort.len_kept(T, v, le, sort.stable_sorted(T, v, le))
+}
+
+fn sort.by_key_len(ghost T: Own, ghost v: vec.Vec(T), ghost key: (ref x: T) -> i64) -> Eq(
+  i64, vec.len(sort.by_key(T, v, key)), vec.len(v)
+) {
+  sort.len_kept(T, v, fn(ref a, ref b) => key(a) <= key(b), sort.sorted_by_key(T, v, key))
+}
+
+fn sort.by_key_moves(ghost T: Own, ref v: vec.Vec(T), ghost key: (ref x: T) -> i64) -> sort.Moves(
+  T, v, sort.by_key(T, v, key),
+  fn(i) => sort.place(vec.len(v), sort.sorted_by_key(T, v, key).swaps, i)
+) {
+  sort.sorted_moves(T, v, fn(ref a, ref b) => key(a) <= key(b), sort.sorted_by_key(T, v, key))
+}
+
+fn sort.by_key_ordered(
+  ghost T: Own, ghost v: vec.Vec(T), ghost key: (ref x: T) -> i64, ghost i: i64, ghost j: i64
+) -> Eq(
+  Bool,
+  key(vec.at(T, sort.by_key(T, v, key), i, ilo, ihi))
+    <= key(vec.at(T, sort.by_key(T, v, key), j, jlo, jhi)),
+  true
+)
+  where ilo: 0 <= i, ihi: i < vec.len(sort.by_key(T, v, key)), jlo: 0 <= j,
+    jhi: j < vec.len(sort.by_key(T, v, key)), ij: i <= j {
+  ghost let is = (sort.sorted_by_key(T, v, key)).ordered(
+    sort.key_order(T, key), i, j, ilo, ihi, jlo, jhi, ij
+  );
+  eq.trans(
+    Bool,
+    key(vec.at(T, sort.by_key(T, v, key), i, ilo, ihi))
+      <= key(vec.at(T, sort.by_key(T, v, key), j, jlo, jhi)),
+    true, true, is, refl(Bool, true)
   )
 }
