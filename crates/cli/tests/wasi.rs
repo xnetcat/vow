@@ -544,8 +544,8 @@ fn what_a_file_was_opened_for() {
                 to a directory: 9\nentries of a text: error 20\nto a text: 9\nentries of the input: error 20\nnew: hello\n";
     let own = if cfg!(target_os = "linux") { vec![Target::Native] } else { vec![] };
     for target in own.into_iter().chain(hosts_of_two()) {
-        let dir = Dir::new(&format!("modes-{target:?}"));
-        let ran = program("crates/cli/tests/outside/modes.vow").run::<&str>(target, &[], b"", &dir.0);
+        let dir = Dir::new(&format!("opened-for-{target:?}"));
+        let ran = program("crates/cli/tests/outside/opened_for.vow").run::<&str>(target, &[], b"", &dir.0);
         assert_eq!((ran.text(), ran.status), (want, Some(0)), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
     }
 }

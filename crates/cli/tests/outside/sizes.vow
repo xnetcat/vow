@@ -1,128 +1,71 @@
-// The operations with a `sockaddr` of any size. The buffer has no more bytes than the operation may read.
-import "std/net.vow";
+// Changes the size of a file through handles that were opened in every way, and prints what came of it.
 
-// The first `n` bytes of an address of this machine, of family 2 or 10.
-proc s.address(family: i64, port: i64, n: i64) -> Bytes(n) where 0 <= n {
-  loop (i: i64 = 0, b: Bytes(n) = Bytes.new(n, 0)) -> Bytes(n) where 0 <= i {
-    if i < n {
-      let four = if i == 4 { 127 } else if i == 7 { 1 } else { 0 };
-      let own = if family == 2 { four } else if i == 23 { 1 } else { 0 };
-      let v = if i == 0 {
-        i64.and(family, 255)
-      } else if i == 1 {
-        i64.shr_u(family, 8)
-      } else if i == 2 {
-        i64.and(i64.shr_u(port, 8), 255)
-      } else if i == 3 {
-        i64.and(port, 255)
-      } else {
-        own
-      };
-      continue(i + 1, Bytes.set(b, i, i64.and(v, 255)))
-    } else {
-      break(b)
-    }
-  }
-}
-proc s.code(d: io.Done) -> i64 {
-  match d {
-    ok => 0,
-    error(code) => code,
-  }
-}
-// What binding, connecting and sending say for an address of `n` bytes. The socket is of the family that is meant.
-proc s.each(family: i64, claimed: i64, port: i64, n: i64) where 0 <= n {
-  let b = s.address(claimed, port, n);
-  let zero = s.address(claimed, 0, n);
-  let ok(h) = net.socket_once(family, 524289) else {
-    error(code) => {
-      Bytes.drop(b);
-      Bytes.drop(zero);
-      print_line($"no socket: {code}")
-    },
-  };
-  let bound = s.code(net.bind_once(h, zero, n));
-  io.close(h);
-  let ok(h) = net.socket_once(family, 524289) else {
-    error(code) => {
-      Bytes.drop(b);
-      Bytes.drop(zero);
-      print_line($"no socket: {code}")
-    },
-  };
-  let connected = s.code(net.connect_once(h, b, n));
-  io.close(h);
-  let sent = match net.udp(if family == 2 { net.local(0) } else { net.Address.v6(0, 1, 0) }) {
-    ok(u) => {
-      let r = match net.send_to_once(u.h, b, n, "four", 0, 4) {
-        ok(k) => 0 - k,
-        error(code) => code,
-      };
-      net.close_udp(u);
-      r
-    },
-    error(code) => 1000 + code,
-  };
-  Bytes.drop(b);
-  Bytes.drop(zero);
-  print_line($"{family} {claimed} {n}: {bound} {connected} {sent}")
-}
-proc s.listen(family: i64) {
-  let any = if family == 2 { net.local(0) } else { net.Address.v6(0, 1, 0) };
-  match net.listen(any) {
-    ok(l) => {
-      let port = match net.listener_address(l) {
-        ok(a) => net.port(a),
-        error(code) => 0,
-      };
-      s.each(family, family, port, 0);
-      s.each(family, family, port, 1);
-      s.each(family, family, port, 15);
-      s.each(family, family, port, 16);
-      s.each(family, family, port, 27);
-      s.each(family, family, port, 28);
-      s.each(family, family, port, 40);
-      s.each(family, 12 - family, port, 28);
-      s.each(family, 258, port, 28);
-      s.each(family, 0, port, 28);
-      net.close_listener(l);
+import "std/fs.vow";
+import "std/text.vow";
 
-    },
-    error(code) => print_line($"listen: {code}"),
-  }
-}
-// Kinds and other numbers that no part of the library gives.
-proc s.numbers() {
-  loop (i: i64 = 0) -> Unit {
-    let kind = if i == 0 { 0 } else if i == 1 { 3 } else if i == 2 { 1 + 4096 } else { 2 + 2048 };
-    match net.socket_once(2, kind) {
-      ok(h) => {
-        let a = s.address(2, 0, 16);
-        let bound = s.code(net.bind_once(h, a, 16));
-        Bytes.drop(a);
-        // The bit 2048 is "never wait".
-        let r = match net.receive_from_once(h, Bytes.new(60, 0), 20) {
-          ok(b, n) => {
-            Bytes.drop(b);
-            0 - n
-          },
-          error(b, code) => {
-            Bytes.drop(b);
-            code
-          },
-        };
-        print_line($"kind {kind}: {bound} {r}");
-        io.close(h);
-
+proc s.resize(ref what: Str, ref h: io.Handle, size: i64) {
+  match fs.resize(h, size) {
+    error(code) => std.print_line($"{what}: {code}"),
+    ok => match fs.metadata_of_handle(h) {
+      error(code) => std.print_line($"{what}: no size, {code}"),
+      ok(_, now, _, _) => match fs.position(h) {
+        ok(at) => std.print_line($"{what}: ok {now}, at {at}"),
+        error(code) => std.print_line($"{what}: no position, {code}"),
       },
-      error(code) => print_line($"kind {kind}: {code}"),
-    }
-    if i < 3 { continue(i + 1) } else { break(Unit.unit) }
+    },
   }
 }
+
+proc s.zeros(ref s: Str) -> i64 {
+  loop (i: i64 = 0, count: i64 = 0) -> i64 where 0 <= i {
+    if i < Str.len(s) {
+      continue(i + 1, if s[i] == 0 { count + 1 } else { count })
+    } else {
+      break(count)
+    }
+  }
+}
+
+// With the flags of `open`: 0 reads, 1 writes, 2 does both, 1024 appends.
+proc s.opened(ref what: Str, ref path: Str, flags: i64, size: i64) {
+  match fs.open_with(path, flags, 0) {
+    error(code) => std.print_line($"{what}: not opened, {code}"),
+    ok(h) => {
+      s.resize(what, h, size);
+      io.close(h);
+    },
+  }
+}
+
 proc main() -> i64 {
-  s.listen(2);
-  s.listen(10);
-  s.numbers();
+  fs.write("file", "abcdef");
+  let ok(h) = fs.open_with("file", 2, 0) else { error(code) => code };
+  fs.seek(h, 6);
+  s.resize("both", h, 3);
+  s.resize("longer", h, 100000);
+  match fs.read("file") {
+    ok(all) => {
+      let start = text.slice(all, 0, 3);
+      std.print_line($"then: {start} and {s.zeros(all)} zeros");
+      Str.drop(start);
+      Str.drop(all);
+    },
+    error(code) => std.print_line($"then: {code}"),
+  }
+  s.opened("writes", "file", 1, 2);
+  s.opened("appends", "file", 1025, 1);
+  s.opened("reads", "file", 0, 0);
+  s.opened("directory", ".", 0, 0);
+  s.resize("less than nothing", h, -1);
+  // More than any disk has. Some systems say that it is too large, and others that there is no room.
+  match fs.resize(h, 9223372036854775807) {
+    ok => std.print_line("too much: false"),
+    error(_) => std.print_line("too much: true"),
+  }
+  match fs.metadata_of_handle(h) {
+    ok(_, size, _, _) => std.print_line($"last: {size}"),
+    error(code) => std.print_line($"last: {code}"),
+  }
+  io.close(h);
   0
 }

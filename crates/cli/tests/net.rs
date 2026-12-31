@@ -604,9 +604,9 @@ fn addresses_of_every_size() {
         want += &format!("{family} 0 28: 97 97 97\n");
     }
     want += "kind 0: 22\nkind 3: 22\nkind 4097: 22\nkind 2050: 0 11\n";
-    let dir = Dir::new("sizes");
+    let dir = Dir::new("address-sizes");
     for target in targets().into_iter().filter(|t| t.is_two()) {
-        let ran = program("crates/cli/tests/outside/sizes.vow").run::<&str>(target, &[], b"", &dir.0);
+        let ran = program("crates/cli/tests/outside/address_sizes.vow").run::<&str>(target, &[], b"", &dir.0);
         assert_eq!((ran.text(), ran.status), (&*want, Some(0)), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
     }
 }
