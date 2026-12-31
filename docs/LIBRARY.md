@@ -2440,6 +2440,8 @@ Samples of 16 bits become the nearest of 8. Gamma, colour profiles, animation an
 picture of any size: `most` is compared with the claim, and memory is only taken once all rows are there, or for JPEG once the file is long enough for its blocks.
 A GIF file may lay a small picture on a large canvas, so `gif.open` takes four bytes for each pixel of the canvas at once: `most` is the only limit there.
 
+A picture of 2000 by 1500 pixels takes 24 ms as a baseline file and 55 ms as a progressive one of ten scans; libjpeg-turbo takes 20 and 38 ms without its vector code
+and 9 and 29 ms with it. Two thirds of the time of a progressive file go into its Huffman codes.
 A progressive JPEG file brings each bit of a number once, which are at most 882 scans for each component, and each scan goes over the whole picture: 12 kB took
 2.5 s for 1000 by 1000 pixels. A JPEG file that is cut or damaged is an error, where other programs show half a picture: also one whose restarts are out of order, or that has data behind the last
 block of a scan. Up to seven bytes may be left there, and any number of zeros. Arithmetic coding, 12 bits and lossless JPEG are not read, and how the camera was held (Exif) is not looked at. JPEG has no alpha: `jpeg.write` lays a

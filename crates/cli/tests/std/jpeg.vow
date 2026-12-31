@@ -73,6 +73,35 @@ proc test.a_file_byte_by_byte() -> Bool {
   r && size && large
 }
 
+// Markers of a restart mean nothing before the first scan, and are passed over like in libjpeg. `i`: where one stands.
+fn marks(i: i64, left: i64) -> Bool where 0 <= i && i <= 1000 && 0 <= left decreases left {
+  if 0 < left && i < 1000 {
+    let s = small();
+    let out = text.push_byte(Str.push(text.slice(s, 0, i), 255), 208 + i64.and(i, 7));
+    let out = text.append_range(out, s, i, Str.len(s));
+    // In front of a part it is no error, and elsewhere there is no picture or another one, but no end of the program.
+    let part = i == 2 || i == 71 || i == 84 || i == 106;
+    let size = match jpeg.size(out) {
+      some(x) => x.width == 8 && x.height == 8,
+      none => false,
+    };
+    let ok = !part || size && is(told(Str.clone(out), 64), "ok");
+    let _ = is(told(out, 64), "ok");
+    let _ = Str.drop(s);
+    ok && marks(i + 1, left - 1)
+  } else {
+    true
+  }
+}
+
+proc test.markers_in_front_of_the_picture() -> Bool {
+  let s = small();
+  let all = marks(0, Str.len(s));
+  Str.drop(s);
+  // Nothing but markers, and then nothing.
+  all && is(told("\xff\xd8\xff\xd0\xff\xd7", 64), "the file ends too early")
+}
+
 // `s` with the byte `i` changed.
 fn put(s: Str, i: i64, x: i64) -> Str {
   let out = text.push_byte(text.slice(s, 0, i), x);

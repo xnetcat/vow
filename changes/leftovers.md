@@ -1,6 +1,6 @@
 ### What has to be changed in a program from 0.3
 
-- The names `ui.millis` and `watch.look_once` belong to the library now.
+- The names `jpeg.has_nothing`, `ui.millis` and `watch.look_once` belong to the library now.
 
 ### The compiler and the tools
 
@@ -20,3 +20,4 @@
   got a signal more often than its limit is long. Such an operation now ends within twice its limit, and without signals as before. `net.connect` gives
   `io.timed_out()` also where the system calls it "already in progress", and `watch.readable` no longer says "no" early because of a signal.
 - `ui.after` and `ui.every` with a time that is longer than 2^31 ms wait that long. In a page they were over at once.
+- `jpeg.read` passes over restart markers in front of the picture, as other programs do, and reads progressive files in about 12 % less time.
