@@ -425,14 +425,23 @@ proc posix.loses_rights(ref old: io.Handle, ref h: io.Handle) -> Bool {
 // Whether this error of opening a file that was there says that it is not there any more: nothing, (6) a pipe that nobody reads, or a link.
 fn posix.is_away(code: i64) -> Bool { code == io.not_found() || code == 6 || code == dir.is_link() }
 
+// Whether this error says that too many files are open, of this program or of all of them. It says nothing about the file.
+fn posix.is_full(code: i64) -> Bool { code == 24 || code == 23 }
+
 // 0 if the open file `old` can be written over and stays what it is then, `posix.changed()` if it is not at `file` in `dir` any more, or
-// `posix.not_kept()`.
+// `posix.not_kept()`, or an error for which `posix.is_full` holds.
 proc posix.why_not_over(
   ref h: io.Handle, ref old: io.Handle, ref dir: io.Handle, ref file: Str
 ) -> i64 {
   // To write, and `O_NONBLOCK`: a pipe that is there now does not hold the program up.
   match posix.open_in(dir, file, 2049, 0) {
-    error(code) => if posix.is_away(code) { posix.changed() } else { posix.not_kept() },
+    error(code) => if posix.is_away(code) {
+      posix.changed()
+    } else if posix.is_full(code) {
+      code
+    } else {
+      posix.not_kept()
+    },
     ok(w) => {
       let now = posix.stamp(w);
       let was = posix.stamp(old);
@@ -458,7 +467,7 @@ proc posix.why_not_over(
 // ----- Where a file is -----
 
 // Where a file that the user named is. `dir`: the directory of the file that is read, open, and `file` its path. If the name was a link, `from` is the
-// directory of the link, `link` its path and `was` its stamp; else they are none, "" and "".
+// directory of the link, `link` its path and `was` its stamp; else they are none, "" and "". `from` is also none if the link is in `dir`.
 type posix.Spot : Own {
   spot(dir: io.Handle, file: Str, from: option.Owned(io.Handle), link: Str, was: Str),
 }
@@ -552,7 +561,13 @@ proc posix.located_in(h: io.Handle, named: Str) -> posix.Located {
         posix.Located.error(if same { code } else { posix.changed() })
       },
       ok(there, file, _) => if same {
-        posix.Located.ok(posix.Spot.spot(there, file, option.Owned.some(h), named, was))
+        if posix.same_directory(there, h) {
+          // One open directory is enough for both, where a program may have few.
+          io.close(there);
+          posix.Located.ok(posix.Spot.spot(h, file, option.Owned.none(), named, was))
+        } else {
+          posix.Located.ok(posix.Spot.spot(there, file, option.Owned.some(h), named, was))
+        }
       } else {
         io.close(there);
         Str.drop(file);
@@ -793,7 +808,9 @@ proc posix.fresh_for(
       Str.drop(at);
       match posix.fresh_over(dir, from, true, link, word, old, to, file, read, false, "") {
         ok(h, old, x) => posix.Fresh.ok(h, old, x),
-        error(other) => posix.Fresh.error(if posix.not_kept() <= other { other } else { code }),
+        error(other) => posix.Fresh.error(
+          if posix.not_kept() <= other || posix.is_full(other) { other } else { code },
+        ),
       }
     } else {
       posix.no_fresh(old, to, read, at, code)
@@ -849,7 +866,7 @@ proc posix.fresh_in(
       } else {
         Str.drop(to);
         posix.Fresh.error(
-          if Str.len(read) != 0 && code != posix.not_regular() {
+          if Str.len(read) != 0 && code != posix.not_regular() && !posix.is_full(code) {
             posix.changed()
           } else if code == io.denied() {
             posix.not_kept()

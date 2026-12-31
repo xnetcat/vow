@@ -9,6 +9,8 @@
 - A program for the web that ends itself with a number above 255 or below zero ends with its lowest eight bits, as on Linux. The upper bits were taken for the
   address of a message.
 - A program for the web can read and write with a length of 2 GiB and more in Node: it gets a part, as on Linux, and not an error.
+- `vsed -i` with a symbolic link needs no more open files than with the file itself when both are in one directory, and one more otherwise. When too many are open it
+  says so. It said that the file had changed since it was read.
 
 ### The standard library
 
