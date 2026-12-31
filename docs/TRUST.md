@@ -15,7 +15,7 @@ A program that `vow check` accepts is right as far as these parts are right. Lin
 | `crates/linear`, ownership | 1,555 lines | use after free, double free, a leak, if the second ownership checker does too |
 | the second ownership checker, in `crates/recheck` too | 1,331 lines | nothing alone; both have to accept a program |
 | `crates/validate`, the check of the machine code | 9,000 lines | miss a mistake in the allocation of registers; it only ever refuses programs |
-| the code between a program and C: calls, libraries, the tables of the loader (`TO_C` in `ci/trusted.py`) | 5,887 lines | read or write anywhere, in a program that calls C or in a library |
+| the code between a program and C: calls, libraries, the tables of the loader (`TO_C` in `ci/trusted.py`) | 5,893 lines | read or write anywhere, in a program that calls C or in a library |
 | `axiom`s in `std/` | 38 | 6 on what memory does, 7 on strings, 9 on `vec.Vec`, 3 on `i64.ctz`; 13 on vector instructions, in a file that only programs with proofs about them import |
 | trusted `builtin`s in `std/` | 486 functions, 27 types; 295 and 12 of them are vectors, about which only the 13 axioms of `std/laws/simd.vow` say something | a signature that promises more than the code does |
 | functions that run in another way on some processors (`crates/lower/src/quick.rs`): CRC, SHA-1, SHA-2, base64; and `u64.quotient`, which is `div` on x86-64 (`crates/backend/src/wide.rs`) | 7 | another result than the body that the proofs are about. Four of them are, on such a processor, machine code written by hand (`crates/backend/src/crypt`), and a mistake there can also read or write memory that is not its own |
@@ -43,7 +43,7 @@ Also trusted:
 - What gives `vow` its own memory: `crates/cli/src/pool.rs`, and for large blocks the system.
 - The compiler after the checkers: lowering, optimiser and code generators. They are tested against an interpreter with random programs. Optimised code has no bounds
   checks, so a mistake there can corrupt memory.
-- Not the allocation of registers for x86-64 and ARM64, on Linux, macOS and Windows alike: [a separate check](internals/validate.md), which runs in all builds [but these](internals/validate.md#the-check-of-the-machine-code), follows the finished machine code and refuses it if a
+- Not the allocation of registers for x86-64 and ARM64, on Linux, macOS, Windows and FreeBSD alike: [a separate check](internals/validate.md), which runs in all builds [but these](internals/validate.md#the-check-of-the-machine-code), follows the finished machine code and refuses it if a
   value is not where it is needed, a call destroys a register that is still in use, a jump goes elsewhere, also by a table, a load or store uses another address or fills the register in another way, a comparison of
   64-bit integers asks something else, a word of the runtime is read from another place, the kind of step that an instruction is for, such as a multiplication, is not in its code,
   or its code gives another result than the instruction means for some chosen numbers.
@@ -66,6 +66,8 @@ Also trusted:
   the types, and the lowering reads the two names from the statement that they checked. For a proof a sum that ends the program is the one that wraps around, so
   no checker says whether `g` can end a program where `f` does not. The lowering does (`E3072`), and it lets nobody replace a function of another package (`E3071`).
 - In a program for Windows, `system.rt` in `crates/backend/src/x86win`: 4,611 lines that do there what the kernel does on Linux.
+- In a program for FreeBSD, `system.rt` in `crates/backend/src/x86bsd`: 2,022 lines that turn the calls, structs, flags, signals and errors of Linux into those of FreeBSD, and
+  `x86bsd.rs`, which starts the program and its threads. A C compiler has compared their numbers with the headers of FreeBSD 14.5 and 15.2 (`ci/freebsd_constants.py`).
 - In a component and in a program for WASI 0.2: `crates/lower/src/wasi/two.rs`, which calls the host for files, streams, clocks and sockets, and
   `crates/cli/src/component.rs` and `wit.rs`, which describe the module. A mistake in the first can give a wrong answer, use the file or connection of
   another handle, or write outside of a buffer, but not outside of the memory of the module, which the engine keeps. It relies on the conditions of the builtins in `std/` for the ranges of
