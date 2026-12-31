@@ -809,7 +809,7 @@ proc posix.fresh_for(
       match posix.fresh_over(dir, from, true, link, word, old, to, file, read, false, "") {
         ok(h, old, x) => posix.Fresh.ok(h, old, x),
         error(other) => posix.Fresh.error(
-          if posix.not_kept() <= other || posix.is_full(other) { other } else { code },
+          if posix.not_kept() <= other || posix.is_full(other) { other } else { code }
         ),
       }
     } else {
