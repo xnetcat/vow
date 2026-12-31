@@ -1,0 +1,136 @@
+// `std/winpath.vow`: the table of cases of each function, and the functions of `std/fs.vow` that take it on Windows and `std/path.vow` elsewhere.
+// `peer/winpath.mjs` compares it with `path.win32` of Node.
+import "std/fs.vow";
+import "std/winpath.vow";
+
+fn gives(got: Str, ref want: Str) -> Bool {
+  let good = Str.eq(got, want);
+  let _ = Str.drop(got);
+  good
+}
+
+proc test.normal() -> Bool {
+  gives(winpath.normal("C:\\a\\..\\b\\"), "C:/b") && gives(winpath.normal("C:/"), "C:/")
+    && gives(winpath.normal("C:/../../a"), "C:/a") && gives(winpath.normal("C:"), "C:.")
+    && gives(winpath.normal("C:a\\.."), "C:.") && gives(winpath.normal("C:..\\a"), "C:../a")
+    && gives(winpath.normal("\\\\server\\share"), "\\\\server/share/")
+    && gives(winpath.normal("\\\\server/share/../a/."), "\\\\server/share/a")
+  // Only two `\` lead to another machine.
+  && gives(winpath.normal("//server/share/../a/."), "/server/a")
+    && gives(winpath.normal("/\\server\\share"), "/server/share")
+    && gives(winpath.normal("\\/server\\share"), "/server/share")
+    && gives(winpath.normal("\\\\\\server\\share"), "/server/share")
+    && gives(winpath.normal("//?/C:/a"), "/?/C:/a")
+  // The share is the first name behind the machine, however far.
+  && gives(winpath.normal("\\\\s//t/../x"), "\\\\s/t/x")
+    && gives(winpath.normal("\\\\s\\\\\\t"), "\\\\s/t/")
+    && gives(winpath.normal("\\\\s\\"), "\\\\s/") && gives(winpath.normal("\\\\s"), "\\\\s/")
+    && gives(winpath.normal("\\\\?\\C:\\a\\b"), "C:/a/b")
+    && gives(winpath.normal("\\\\?\\UNC\\server\\share\\a"), "\\\\server/share/a")
+  // Windows takes it in small letters, too. The names keep theirs.
+  && gives(winpath.normal("\\\\?\\unc\\Server\\Share\\a"), "\\\\Server/Share/a")
+    && gives(winpath.name("\\\\?\\Unc\\s\\t"), "")
+    && gives(winpath.normal("\\\\?\\UNCLE\\s\\t"), "\\\\?/UNCLE/s/t")
+    && gives(winpath.normal("\\\\?\\Volume{1}\\a"), "\\\\?/Volume{1}/a")
+    && gives(winpath.normal("\\\\.\\pipe\\a"), "\\\\./pipe/a")
+    && gives(winpath.normal("\\a\\..\\.."), "/") && gives(winpath.normal(""), ".")
+    && gives(winpath.normal("\\\\"), "/")
+  // Not a disk that was none before.
+  && gives(winpath.normal("a\\..\\C:\\b"), "./C:/b") && gives(winpath.normal(".\\C:b"), "./C:b")
+}
+
+fn absolute(s: Str) -> Bool {
+  let r = winpath.is_absolute(s);
+  let _ = Str.drop(s);
+  r
+}
+
+proc test.absolute() -> Bool {
+  absolute("C:/a") && absolute("c:\\") && absolute("\\\\server\\share")
+    && !absolute("//server/share/a") && absolute("\\\\?\\C:\\a") && !absolute("C:a")
+    && !absolute("C:") && !absolute("\\a") && !absolute("/a") && !absolute("a") && !absolute("")
+    && !absolute("\\\\") && !absolute("1:/a")
+}
+
+proc test.join() -> Bool {
+  gives(winpath.join("C:\\a", "b\\c"), "C:/a/b/c") && gives(winpath.join("C:\\a", "\\b"), "C:/a/b")
+    && gives(winpath.join("C:/", "../b"), "C:/b") && gives(winpath.join("C:", "b"), "C:b")
+    && gives(winpath.join("C:", "/b"), "C:b") && gives(winpath.join("", "b"), "b")
+    && gives(winpath.join("", "C:\\x"), "./C:/x") && gives(winpath.join("", "\\a"), "a")
+    && gives(winpath.join("", "\\\\s\\t\\a"), "s/t/a") && gives(winpath.join("", ""), ".")
+    && gives(winpath.join("//", "a/b"), "/a/b") && gives(winpath.join("\\\\", "a/b"), "/a/b")
+    && gives(winpath.join("//s", "t/a"), "/s/t/a")
+    && gives(winpath.join("\\\\s\\t", "b"), "\\\\s/t/b")
+    && gives(winpath.join("a", "C:/b"), "a/C:/b") && gives(winpath.join(".", "C:/b"), "./C:/b")
+    && gives(winpath.join("\\", "a\\b"), "/a/b") && gives(winpath.join("/", "\\\\a\\b"), "/a/b")
+}
+
+proc test.resolve() -> Bool {
+  gives(winpath.resolve("C:\\w", "D:\\a"), "D:/a")
+    && gives(winpath.resolve("C:\\w", "a\\b"), "C:/w/a/b")
+    && gives(winpath.resolve("C:\\w", "\\a"), "C:/a")
+    && gives(winpath.resolve("C:\\w", "c:a"), "C:/w/a")
+    && gives(winpath.resolve("C:\\w", "D:a"), "D:a")
+    && gives(winpath.resolve("\\\\s\\t\\w", "\\a"), "\\\\s/t/a")
+    && gives(winpath.resolve("C:/w", "\\\\s\\t\\a"), "\\\\s/t/a")
+    && gives(winpath.resolve("/w", "/a"), "/a")
+    && gives(winpath.resolve("C:/w", "//s/t/a"), "C:/s/t/a")
+    && gives(winpath.resolve("C:/w", ""), "C:/w") && gives(winpath.resolve("", "a"), "a")
+}
+
+proc test.parts() -> Bool {
+  gives(winpath.name("C:\\a\\c.txt"), "c.txt") && gives(winpath.name("C:c.txt"), "c.txt")
+    && gives(winpath.name("C:\\"), "") && gives(winpath.name("\\\\server\\share"), "")
+    && gives(winpath.name("a/b\\"), "b") && gives(winpath.parent("C:\\a\\c.txt"), "C:/a")
+    && gives(winpath.parent("C:\\a"), "C:/") && gives(winpath.parent("C:\\"), "C:/")
+    && gives(winpath.parent("C:a"), "C:.") && gives(winpath.parent("a"), ".")
+    && gives(winpath.parent("\\\\s\\t\\a"), "\\\\s/t/")
+    && gives(winpath.parent("\\\\s\\t"), "\\\\s/t/") && gives(winpath.parent("\\a"), "/")
+    && gives(winpath.parent("a\\b"), "a")
+}
+
+fn way(from: Str, to: Str, ref want: Str) -> Bool {
+  let r = match winpath.relative(from, to) {
+    none => Str.len(want) == 0,
+    some(s) => gives(s, want),
+  };
+  let _ = Str.drop(from);
+  let _ = Str.drop(to);
+  r
+}
+
+proc test.relative() -> Bool {
+  way("C:\\a\\b", "c:/A/c", "../c") && way("C:/a", "C:/a/b", "b") && way("C:/", "C:/", ".")
+    && way("C:/a", "D:/a", "") && way("C:/a", "C:a", "") && way("C:a", "c:b", "../b")
+    && way("\\\\S\\T\\a", "\\\\s\\t\\b", "../b") && way("\\\\s\\t", "\\\\s\\u", "")
+    && way("..", "a", "") && way("/a", "\\B", "../B") && way("a", "./C:/x", "../C:/x")
+    && way(".", "./C:/x", "./C:/x") && way("C:/É", "C:/é", "../é")
+}
+
+// What a program for this system does with the name of a file.
+proc test.here() -> Bool {
+  let disks = fs.has_disks();
+  let whole = match fs.current_dir() {
+    ok(dir) => {
+      let r = fs.is_absolute(dir) && (0 < fs.disk_end(dir)) == disks;
+      Str.drop(dir);
+      r
+    },
+    // There is none in a browser.
+    error(code) => !disks,
+  };
+  let name = fs.from_system("//s/t/a");
+  let r = fs.disk_end(name) == 0;
+  Str.drop(name);
+  whole && r && !fs.is_absolute("a") && !fs.is_absolute("//s/t/a") == disks
+    && gives(fs.normal("//s/t/a"), "/s/t/a") && gives(fs.resolve("/", "//s/t/a"), "/s/t/a")
+    && fs.is_absolute("C:\\a") == disks && fs.is_absolute("/a") != disks
+    && gives(fs.name("a\\b/c"), "c") && gives(fs.name("a/b\\c"), if disks { "c" } else { "b\\c" })
+    && gives(fs.parent("C:\\a"), if disks { "C:/" } else { "." })
+    && gives(fs.normal("a\\.\\b"), if disks { "a/b" } else { "a\\.\\b" })
+    && gives(fs.resolve("/w", "D:\\a"), if disks { "D:/a" } else { "/w/D:\\a" })
+    && match fs.relative("/A", "/a") {
+      none => false,
+      some(way) => gives(way, if disks { "." } else { "../a" }),
+    }
+}

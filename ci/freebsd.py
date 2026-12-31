@@ -205,10 +205,11 @@ usual=$(sysctl -e $strict)
 sysctl kern.elf64.allow_wx=0 kern.elf64.aslr.enable=1 kern.elf64.aslr.stack=1 > /results/strict 2>&1 || say "FAILED settings: $(cat /results/strict)"
 as_user /tmp/programs.sh
 sysctl $usual > /dev/null
-# Most of these tests wait more than they compute.
-as_user "/tmp/tests.sh backend" &
-as_user "/tmp/tests.sh cli"
-wait
+# Most of these tests wait more than they compute. (`su` in the background stops for the terminal.)
+echo 'sh /tmp/tests.sh backend & sh /tmp/tests.sh cli; wait' > /tmp/rows.sh
+as_user /tmp/rows.sh
+ran=$(ls /results | grep -c ^test-) all=$(grep -cE "^(@TESTS@) " @ROOT@/target/freebsd/programs/tests)
+[ "$ran" = "$all" ] || say "FAILED: only $ran of $all tests have run"
 cp /var/log/messages /results/ 2> /dev/null
 tar cf /dev/vtbd2 -C / results
 say "finished"

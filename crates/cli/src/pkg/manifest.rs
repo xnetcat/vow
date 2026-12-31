@@ -10,7 +10,7 @@
 //! allow KIND..
 //! overflow prove|trap|wrap
 //! ffi
-//! link NAME macos "FILE" linux "SONAME"
+//! link NAME macos "FILE" linux "SONAME" windows "FILE"
 //! dep NAME path "RELATIVE/DIRECTORY"
 //! dep NAME git "URL" rev FULL_COMMIT_HASH allow KIND..
 //! ```
@@ -68,7 +68,7 @@ pub struct Dep {
     pub allow: Option<Allow>,
 }
 
-/// `link NAME macos "FILE" linux "SONAME"`: which file a library of C is on each system.
+/// `link NAME macos "FILE" linux "SONAME" windows "FILE"`: which file a library of C is on each system.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LibraryFile {
     pub name: String,
@@ -77,7 +77,7 @@ pub struct LibraryFile {
 }
 
 /// The systems that a `link` line names.
-pub const SYSTEMS: &[&str] = &["macos", "linux"];
+pub const SYSTEMS: &[&str] = &["macos", "linux", "windows"];
 
 #[derive(Clone, Debug)]
 pub struct Manifest {
@@ -466,7 +466,9 @@ pub fn parse_manifest(file: u32, text: &str) -> Result<Manifest, Vec<Diag>> {
                 ffi.get_or_insert_with(Vec::new);
             }
             "link" if !head.quoted => match (library_file(&words[1..]), &mut ffi) {
-                (None, _) => diags.push(syntax("link NAME macos \"FILE\" linux \"SONAME\"` (one of the systems, or both)")),
+                (None, _) => {
+                    diags.push(syntax("link NAME macos \"FILE\" linux \"SONAME\" windows \"FILE\"` (at least one of the systems)"))
+                }
                 (Some(l), Some(links)) if deps.is_empty() && links.iter().all(|k| k.name != l.name) => links.push(l),
                 _ => {
                     let msg = "`link` lines come after `ffi`, before the dependencies, one for each library";

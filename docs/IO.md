@@ -136,6 +136,7 @@ pipe has gone.
 | `fs.metadata`, `fs.link_metadata`, `fs.metadata_of_handle`, `fs.exists` | kind, size, mode, time of change |
 | `fs.read_link`, `fs.real_path` | where a link leads, and a path from the root on without links, `.` and `..`; an error where a link leads to a place that has no path |
 | `fs.from_system(path)` | a path from an argument or a variable, as the library writes paths: on Windows `src\a` becomes `src/a`, so that `std/path.vow` finds its names |
+| `fs.is_absolute(p)`, `fs.normal(p)`, `fs.resolve(dir, p)`, `fs.name(p)`, `fs.parent(p)`, `fs.relative(from, to)` | the functions of [`std/path.vow`](LIBRARY.md#stdpathvow) by the system: on Windows they know disks, machines and `\` ([`std/winpath.vow`](LIBRARY.md#stdwinpathvow)), and what they give has `/`. `fs.resolve(dir, "C:/x")` is `C:/x` there and `dir/C:/x` on Linux, as the system reads it |
 | `fs.list`, `fs.create_dir`, `fs.create_dir_all`, `fs.current_dir`, `fs.remove`, `fs.remove_dir`, `fs.rename`, `fs.join` | directories |
 
 A path is a string of bytes, which need not be UTF-8. A zero byte in it is the error `io.invalid()`. To replace a file so that nobody sees half of it,

@@ -98,6 +98,8 @@ fn usual(name: &str, system: &str) -> Option<String> {
         ("macos", n) => Some(format!("/usr/lib/lib{n}.dylib")),
         ("linux", "c") => Some("libc.so.6".into()),
         ("linux", "m") => Some("libm.so.6".into()),
+        ("windows", "c" | "m") => Some("ucrtbase.dll".into()),
+        ("windows", n) => Some(format!("{n}.dll")),
         _ => None,
     }
 }
@@ -161,13 +163,6 @@ pub(crate) fn no_c(checked: &Checked, target: Target, library: &str, symbol: &st
         format!("{what} is a function of C and is reachable at run time, but {} has no C", target.name()),
     )
     .note("build for a native target, or do not call it from `main`")
-}
-
-/// `E4070` for a program that calls C and is built for Windows.
-pub(crate) fn not_on_windows(checked: &Checked, library: &str, symbol: &str) -> Diag {
-    let (span, what) = declared(checked, library, symbol);
-    Diag::new(codes::E_NO_C_ON_WINDOWS, span, format!("{what} is a function of C, and a program for Windows cannot call C yet"))
-        .note("build for Linux or macOS, or do not call it from `main`")
 }
 
 /// `E3900` for a program that calls C and is built for FreeBSD.

@@ -77,9 +77,9 @@ def refused(path, target, out, env):
     done = command([VOW, "build", path, "--target", target, "-o", out, "--json"], env)
     codes = {d["code"] for d in json.loads(done.stdout)["diagnostics"]} if done.returncode == 1 else set()
     name = os.path.relpath(path, EXAMPLES)
-    # A call of C in WebAssembly, and a library that the system does not have.
-    # And a program for Windows or FreeBSD cannot call C yet.
-    code = {"wasm": "E3900", "windows-x86_64": "E4070", "freebsd-x86_64": "E3900"}.get(target, "E4046")
+    # A call of C in WebAssembly, and a library that the system does not have. On Windows any library may be there, but no Objective-C.
+    # A program for FreeBSD cannot call C yet.
+    code = "E3900" if target in ("wasm", "windows-x86_64", "freebsd-x86_64") else "E4046"
     expect(codes == {code}, f"{name}: must be refused for {target}, has {codes}", done)
 
 

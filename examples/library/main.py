@@ -1,10 +1,10 @@
-# python3 main.py ./libseries.so      (or ./libseries.dylib)
+# python3 main.py ./libseries.so      (or ./libseries.dylib, or .\series.dll)
 import ctypes
 import sys
 from ctypes import POINTER, byref, c_char_p, c_double, c_size_t, c_void_p
 
 lib = ctypes.CDLL(sys.argv[1])
-free = ctypes.CDLL(None).free
+free = ctypes.CDLL("ucrtbase" if sys.platform == "win32" else None).free
 free.argtypes = [c_void_p]
 
 

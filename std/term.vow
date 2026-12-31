@@ -683,14 +683,22 @@ proc term.close(t: term.Term) {
   task.drop(stop)
 }
 
+// Whether `term.suspend` can stop the program on this system. A program that offers it in a menu or in its help asks first.
+proc term.can_suspend() -> Bool { !fs.has_disks() }
+
 // Closes the terminal, stops this program as Ctrl+Z does elsewhere, and opens the terminal again when the shell has it go on. The
 // signal goes to every program of the job, such as `yes | this`: a shell waits until all of them have stopped. Where no shell
-// could have it go on, the system stops nothing.
+// could have it go on, the system stops nothing. Nor does Windows, which has no jobs of a shell: there the terminal comes back as it is, at once,
+// and `term.can_suspend` is false.
 proc term.suspend(t: term.Term) -> term.Opened {
-  let how = t.how;
-  term.close(t);
-  process.signal_once(0, process.pause());
-  term.open(how)
+  if term.can_suspend() {
+    let how = t.how;
+    term.close(t);
+    process.signal_once(0, process.pause());
+    term.open(how)
+  } else {
+    term.Opened.ok(t)
+  }
 }
 
 // Writes to the terminal, as it is.

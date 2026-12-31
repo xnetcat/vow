@@ -139,6 +139,7 @@ pub(crate) fn start(asm: &mut Asm, uses: &Uses, settings: Settings) {
         locks: uses.has_sys(SysOp::Lock),
         terminal: uses.holds(),
         terminals: uses.has_sys(SysOp::Pty),
+        library: false,
     };
     let module = Module::read(text(), has);
     let names: Vec<String> = module.names().into_iter().chain(OWN.map(String::from)).collect();

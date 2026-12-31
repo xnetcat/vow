@@ -29,6 +29,10 @@ const fn int(bytes: u8, signed: bool) -> CType {
     CType::Int { bytes, signed }
 }
 
+/// A `long` of a declaration. Its size on the target is the business of the code around a call, and nothing here says that a number fits.
+const LONG: CType = CType::Long { bytes: 8, signed: true };
+const ULONG: CType = CType::Long { bytes: 8, signed: false };
+
 /// A word, the type of Vow for it, what it is in C, and the least and the greatest number that it holds.
 type Word = (&'static str, &'static str, CType, Option<(i64, i64)>);
 
@@ -40,8 +44,8 @@ const WORDS: &[Word] = &[
     ("c.ushort",  I64,  int(2, false),  Some((0, 65_535))),
     ("c.int",     I64,  int(4, true),   Some((-2_147_483_648, 2_147_483_647))),
     ("c.uint",    I64,  int(4, false),  Some((0, 4_294_967_295))),
-    ("c.long",    I64,  int(8, true),   None),
-    ("c.ulong",   I64,  int(8, false),  None),
+    ("c.long",    I64,  LONG,           None),
+    ("c.ulong",   I64,  ULONG,          None),
     ("c.size",    I64,  CType::Size,    Some((0, i64::MAX))),
     ("c.bool",    BOOL, CType::Bool,    None),
     ("c.float",   F64,  CType::Float,   None),

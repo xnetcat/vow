@@ -30,9 +30,11 @@
 
 use crate::cabi::Imports;
 use crate::check::Uses;
+use crate::library::Library;
 use crate::ra::{R10, R12, R13, R14, R15, R8, R9, RAX, RBP, RBX, RCX, RDI, RDX, RSI, RSP};
 use crate::stack::{self, StackUse};
 use crate::x86::{Asm, Label};
+use crate::x86c;
 use crate::x86opt::{alu_imm, based, enc, mov_r_imm, mov_r_rm, mov_rm_r, Code, Rm, Stack, COMMITTED, LEA, RESERVED, SIZE, SIZE_7};
 use crate::x86par::{self, Around, Threads};
 use crate::x86rt::{self, pop, push, Labels, Place};
@@ -40,14 +42,21 @@ use crate::{BackendError, Options};
 use std::collections::{BTreeMap, BTreeSet};
 use vow_ir::{Row, SysOp};
 
+mod coff;
 #[cfg(test)]
 mod eval;
+mod foreign;
 pub(crate) mod lang;
+mod library;
 #[cfg(test)]
 mod locked;
 mod pe;
 #[cfg(test)]
 mod started;
+
+pub use coff::import_library;
+pub(crate) use foreign::{call_pointer, called_by_c, exit_of_c, functions_of_c, is_made, load_memory, name_of_c, this_thread};
+pub(crate) use library::{end_of_setup, setup};
 
 /// What the functions of this system are, in the language of [`lang`].
 fn text() -> &'static str {
@@ -91,6 +100,8 @@ pub(crate) enum Step {
     Lower(i32),
     /// `mov rbp, rsp`: from here on `rbp` says where the frame is.
     Frame,
+    /// `movups [rsp + at], xmm`: where the frame keeps a float register of the caller.
+    Float(u8, i32),
 }
 
 /// A piece of the code that has a frame: from where to where, and what its prologue did. The numbers are where in the piece each
@@ -100,6 +111,8 @@ pub(crate) struct Unwind {
     pub(crate) start: usize,
     pub(crate) end: usize,
     pub(crate) steps: Vec<(u8, Step)>,
+    /// Whether an exception that gets here ends the program (`uncaught` in `system.rt`).
+    pub(crate) guard: bool,
 }
 
 /// What a program for Windows has besides.
@@ -118,12 +131,18 @@ pub(crate) struct Windows {
     unwind: Vec<Unwind>,
     /// The bytes that each function of `system.rt` takes on the stack, with the return address, and which others it calls.
     frames: lang::Frames,
+    /// What C may call through a pointer.
+    entries: Vec<Label>,
+    /// The bytes that the memory may have, and that it has at the start.
+    memory: (i64, i64),
+    /// In a library: where the code begins that sets it up.
+    set_up: Option<usize>,
     /// A `ret`, for the time before Windows has something to check a pointer with.
     unchecked: Label,
 }
 
 /// The functions that `system.rt` calls and that are written here.
-const OWN: [&str; 2] = ["flush_held", "child"];
+const OWN: [&str; 3] = ["flush_held", "child", library::SET_UP];
 
 fn used(asm: &mut Asm) -> &mut Windows {
     asm.windows.as_mut().expect("a program for Windows")
@@ -183,17 +202,20 @@ fn load_state(asm: &mut Asm, r: u8, name: &str) {
 // ---------------------------------------------------------------------------------------
 // The start
 
-/// The first instructions of the program. `initial`: the bytes of the memory at the start.
-pub(crate) fn start(asm: &mut Asm, uses: &Uses, settings: Settings, initial: i64) {
+/// The first instructions of the program; those of a `library` are in `library.rs`. `initial`: the bytes of the memory at the start.
+pub(crate) fn start(asm: &mut Asm, uses: &Uses, settings: Settings, initial: i64, library: bool) {
     let has = lang::Has {
         sockets: uses.has_sys(SysOp::Socket) || uses.has_sys(SysOp::Pipe),
         locks: uses.has_sys(SysOp::Lock),
         terminal: uses.holds(),
         terminals: uses.has_sys(SysOp::Pty),
+        library,
     };
     let module = lang::Module::read(text(), has);
     let names: Vec<String> = module.names().into_iter().chain(OWN.map(String::from)).collect();
     let (first, unchecked) = (asm.labels(names.len()), asm.label());
+    let most = settings.most_memory.unwrap_or(crate::x86::RESERVE).min(crate::x86::RESERVE) as i64 & !0xFFFF;
+    let (room, least) = if uses.memory { (most, initial) } else { (0, 0) };
     asm.windows = Some(Windows {
         module: Some(module),
         names,
@@ -204,13 +226,17 @@ pub(crate) fn start(asm: &mut Asm, uses: &Uses, settings: Settings, initial: i64
         imports: Imports { libraries: Vec::new(), functions: Vec::new() },
         unwind: Vec::new(),
         frames: BTreeMap::new(),
+        entries: Vec::new(),
+        memory: (room, least),
+        set_up: None,
         unchecked,
     });
+    if library {
+        return;
+    }
     push(asm, RBP);
     mov_r_rm(asm, RBP, Rm::R(RSP));
     alu_imm(asm, 5, Rm::R(RSP), 32);
-    let most = settings.most_memory.unwrap_or(crate::x86::RESERVE).min(crate::x86::RESERVE) as i64 & !0xFFFF;
-    let (room, least) = if uses.memory { (most, initial) } else { (0, 0) };
     mov_r_imm(asm, RCX, room, false);
     mov_r_imm(asm, RDX, least, false);
     let l = routine(asm, "start");
@@ -220,16 +246,38 @@ pub(crate) fn start(asm: &mut Asm, uses: &Uses, settings: Settings, initial: i64
 
 /// Behind the code that calls `main`.
 pub(crate) fn end_of_start(asm: &mut Asm) {
-    if asm.windows.is_some() {
+    if asm.windows.is_some() && !x86c::is_library(asm) {
         framed(asm, 0);
     }
 }
 
 /// The code from `start` on is a function that begins with `push rbp` and `mov rbp, rsp`.
 pub(crate) fn framed(asm: &mut Asm, start: usize) {
+    framed_with(asm, start, false);
+}
+
+/// The same for one that calls C, whose exceptions go no further.
+pub(crate) fn framed_for_c(asm: &mut Asm, start: usize) {
+    if asm.windows.is_some() {
+        called_by_windows(asm, "uncaught");
+        framed_with(asm, start, true);
+    }
+}
+
+/// The same with other `steps`, for a part of a function. Gives where the next one starts.
+pub(crate) fn framed_for_c_as(asm: &mut Asm, start: usize, steps: &[(u8, Step)]) -> usize {
+    let end = asm.code.len();
+    if asm.windows.is_some() {
+        called_by_windows(asm, "uncaught");
+        used(asm).unwind.push(Unwind { start, end, steps: steps.to_vec(), guard: true });
+    }
+    end
+}
+
+fn framed_with(asm: &mut Asm, start: usize, guard: bool) {
     let end = asm.code.len();
     if let Some(w) = &mut asm.windows {
-        w.unwind.push(Unwind { start, end, steps: vec![(1, Step::Push(RBP)), (4, Step::Frame)] });
+        w.unwind.push(Unwind { start, end, steps: vec![(1, Step::Push(RBP)), (4, Step::Frame)], guard });
     }
 }
 
@@ -241,7 +289,7 @@ pub(crate) fn region(asm: &mut Asm, (start, stack): (usize, Stack), steps: &[(u8
         return;
     }
     let at = |n: u8| if stack == Stack::Prologue { n } else { 0 };
-    w.unwind.push(Unwind { start, end, steps: steps.iter().map(|(n, s)| (at(*n), *s)).collect() });
+    w.unwind.push(Unwind { start, end, steps: steps.iter().map(|(n, s)| (at(*n), *s)).collect(), guard: false });
 }
 
 /// `start` has made the first `initial` bytes of the memory usable. This fills in what each emitter has about it.
@@ -461,6 +509,10 @@ pub(crate) fn routines(asm: &mut Asm, uses: &Uses, io: &Labels, threads: Option<
         let Some(k) = w.asked.difference(&done).next().copied() else { break };
         done.insert(k);
         let (l, name) = (w.first.after(k), w.names[k].clone());
+        if name == library::SET_UP {
+            // The emitters have written it.
+            continue;
+        }
         align(asm);
         asm.bind(l);
         match (name.as_str(), threads) {
@@ -503,17 +555,59 @@ fn first_stack(main: u64) -> u64 {
 }
 
 /// The executable. Its file says how large the stack of the first thread is, and that is the size for the others, too, if nobody
-/// knows how much they need.
-pub(crate) fn finish(mut asm: Asm, need: &StackUse) -> Result<Vec<u8>, BackendError> {
+/// knows how much they need. Or the `library`.
+pub(crate) fn finish(mut asm: Asm, need: &StackUse, library: Option<&Library>) -> Result<Vec<u8>, BackendError> {
     let stack = first_stack(need.for_main());
     let w = asm.windows.take().expect("a program for Windows");
-    let refs = std::mem::take(&mut asm.data_refs);
+    let mut refs = std::mem::take(&mut asm.data_refs);
     let place = |l: Label| asm.place(l).ok_or_else(|| BackendError::new("a routine without code"));
-    let targets = w.called.iter().map(|k| place(w.first.after(*k))).chain([Ok(0)]).collect::<Result<Vec<u64>, _>>()?;
+    let called = w.called.iter().map(|k| place(w.first.after(*k))).chain(w.entries.iter().map(|l| place(*l)));
+    let targets = called.chain([Ok(0)]).collect::<Result<Vec<u64>, _>>()?;
+    let guard =
+        w.names.iter().position(|n| n == "uncaught").filter(|k| w.called.contains(k)).map(|k| place(w.first.after(k))).transpose()?;
     let unchecked = place(w.unchecked)?;
-    let state = w.module.expect("nothing is translated any more").state_size;
+    let mut state = w.module.expect("nothing is translated any more").state_size;
+    if let Some(library) = library {
+        let f = asm.foreign.as_ref().ok_or_else(|| BackendError::new("a library without functions"))?;
+        let exports = f.exports().iter().map(|l| place(*l)).collect::<Result<_, _>>()?;
+        let main = w.names.iter().position(|n| n == "loaded").map(|k| place(w.first.after(k))).expect("in system.rt")?;
+        let functions = asm.foreign.take().expect("just seen").imports;
+        let code = asm.finish()?;
+        let program = pe::Program {
+            code,
+            refs,
+            imports: w.imports,
+            targets,
+            unchecked,
+            unwind: w.unwind,
+            guard,
+            state,
+            stack,
+            library: None,
+            anywhere: false,
+        };
+        return library::finish(program, functions, exports, main, library);
+    }
+    if let Some(f) = asm.foreign.take() {
+        // The pointers to the functions of C are behind the state.
+        refs.iter_mut().filter(|r| (foreign::TABLE..pe::CHECK).contains(&r.1)).for_each(|r| r.1 = r.1 - foreign::TABLE + pe::STATE + state);
+        state += 8 * f.imports.functions.len() as u64;
+    }
     let code = asm.finish()?;
-    pe::executable(&pe::Program { code, refs, imports: w.imports, targets, unchecked, unwind: w.unwind, state, stack })
+    let anywhere = false;
+    pe::file_of(&pe::Program {
+        code,
+        refs,
+        imports: w.imports,
+        targets,
+        unchecked,
+        unwind: w.unwind,
+        guard,
+        state,
+        stack,
+        library: None,
+        anywhere,
+    })
 }
 
 #[cfg(test)]
@@ -546,7 +640,7 @@ mod tests {
     fn a_program_calls_only_libraries() {
         let mut asm = Asm::default();
         asm.bytes(&[0x0F, 0x05]);
-        start(&mut asm, &Uses::default(), Settings { most_memory: None }, 0);
+        start(&mut asm, &Uses::default(), Settings { most_memory: None }, 0, false);
         asm.bytes(&[0x0F, 0x05]);
     }
 
@@ -574,7 +668,7 @@ mod tests {
         for has in [lang::Has::NOTHING, lang::Has::ALL] {
             let mut asm = Asm::default();
             let uses = Uses::default();
-            start(&mut asm, &uses, Settings { most_memory: None }, 0);
+            start(&mut asm, &uses, Settings { most_memory: None }, 0, false);
             let w = used(&mut asm);
             let module = lang::Module::read(text(), has);
             let names = module.names();

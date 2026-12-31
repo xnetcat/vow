@@ -2,7 +2,8 @@
 // `import "std/path.vow";`
 //
 // A path is a sequence of names with `/` between them, as on Linux and in the Wasm of Vow; `\` is a character like any other, on
-// Windows, too. Only `is_local` knows that Windows takes it for a `/`.
+// Windows, too. Only `is_local` knows that Windows takes it for a `/`. So the same text gives the same answer on every system. For the name of a file
+// on this one, with a disk and `\` on Windows, ask `fs.name`, `fs.parent`, `fs.resolve` and the others of `std/fs.vow`.
 // `normal` goes by the text alone: if `a` is a link to elsewhere, `a/..` on the disk is not `.`.
 //
 // Every function takes time linear in the length of its arguments. Proved: that all places are in bounds and that every call
@@ -11,7 +12,7 @@
 import "std/text.vow";
 
 // Whether `p` begins with a `/`. On Windows `C:/a`, `C:\a`, `\a` and `\\host\share\a` do not and still lead out of every directory: for a name
-// that comes from elsewhere `is_local` is the check.
+// that comes from elsewhere `is_local` is the check, and for a file of this system `fs.is_absolute`.
 fn path.is_absolute(ref p: Str) -> Bool { text.byte_at(p, 0) == '/' }
 
 // The end of the name that `i` is in: the next `/` or the end of `p`.
@@ -232,32 +233,35 @@ fn path.climb(ref a: Str, i: i64, out: Str) -> Str where 0 <= i decreases Str.le
   }
 }
 
+// The way from the clean path `a` to the clean path `b`, which are both absolute or both not, and have the names up to `at` in common.
+fn path.way(a: Str, b: Str, at: i64) -> option.Owned(Str) {
+  // `.` is no name.
+  let a = if Str.eq(a, ".") { text.clear(a) } else { a };
+  let b = if Str.eq(b, ".") { text.clear(b) } else { b };
+  let first = if text.byte_at(a, at) == '/' { at + 1 } else { at };
+  let up = text.byte_at(a, first) == '.' && text.byte_at(a, first + 1) == '.'
+    && (text.byte_at(a, first + 2) == '/' || text.byte_at(a, first + 2) == -1);
+  let out = if 0 <= at { path.climb(a, at, "") } else { "" };
+  let rest = if text.byte_at(b, at) == '/' { at + 1 } else { at };
+  let out = if rest < Str.len(b) { path.push_name(out, b, rest, Str.len(b)) } else { out };
+  let _ = Str.drop(a);
+  let _ = Str.drop(b);
+  if up {
+    let _ = Str.drop(out);
+    option.Owned.none()
+  } else {
+    option.Owned.some(path.or_dot(out))
+  }
+}
+
 // The way from the directory `from` to `to`: `../c` from `/a/b` to `/a/c`, `.` if they are the same. None if one of them is
 // absolute and the other is not, or if it would need the name of a directory above that `from` does not tell.
 fn path.relative(ref from: Str, ref to: Str) -> option.Owned(Str) {
-  let whole = path.is_absolute(from);
-  let other = path.is_absolute(to);
-  if (whole && other) || (if whole { false } else { true } && if other { false } else { true }) {
+  if path.is_absolute(from) == path.is_absolute(to) {
     let a = path.normal(from);
     let b = path.normal(to);
-    // `.` is no name.
-    let a = if Str.eq(a, ".") { text.clear(a) } else { a };
-    let b = if Str.eq(b, ".") { text.clear(b) } else { b };
     let at = path.shared(a, b, 0, 0);
-    let first = if text.byte_at(a, at) == '/' { at + 1 } else { at };
-    let up = text.byte_at(a, first) == '.' && text.byte_at(a, first + 1) == '.'
-      && (text.byte_at(a, first + 2) == '/' || text.byte_at(a, first + 2) == -1);
-    let out = if 0 <= at { path.climb(a, at, "") } else { "" };
-    let rest = if text.byte_at(b, at) == '/' { at + 1 } else { at };
-    let out = if rest < Str.len(b) { path.push_name(out, b, rest, Str.len(b)) } else { out };
-    let _ = Str.drop(a);
-    let _ = Str.drop(b);
-    if up {
-      let _ = Str.drop(out);
-      option.Owned.none()
-    } else {
-      option.Owned.some(path.or_dot(out))
-    }
+    path.way(a, b, at)
   } else {
     option.Owned.none()
   }

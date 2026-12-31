@@ -181,7 +181,8 @@ terminal away from everybody when that one ends. Started from a shell, a program
 
 On Windows no small process waits. The program restores the console itself at every end but one: when another program ends it with `TerminateProcess`, as the task manager does.
 
-`term.suspend` does what `Ctrl+z` does elsewhere, and `tui.run` calls it for that key: every program of the job stops, such as `yes | ./app`. On Windows it does nothing.
+`term.suspend` does what `Ctrl+z` does elsewhere, and `tui.run` calls it for that key: every program of the job stops, such as `yes | ./app`. Windows has no jobs of a
+shell: there `term.suspend` gives the terminal back at once, as it is, and `term.can_suspend()` is `false`, so that a program can leave the key out of its help.
 
 An event is a key, pasted text (which can hold anything and is never taken for keys), the mouse, a new size, or the attention of the user that comes and goes.
 

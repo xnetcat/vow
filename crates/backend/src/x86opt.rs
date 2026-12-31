@@ -2651,7 +2651,7 @@ pub(crate) fn emit(
     let mut asm = Asm::default();
     asm.anywhere = crate::library::is_lent_memory(program);
     if let System::Windows(settings) = system {
-        x86win::start(&mut asm, &uses, settings, program.initial_memory());
+        x86win::start(&mut asm, &uses, settings, program.initial_memory(), library.is_some());
     }
     if let System::FreeBsd(settings) = system {
         x86bsd::start(&mut asm, &uses, settings);
@@ -2764,7 +2764,7 @@ pub(crate) fn emit(
         x86rt::emit_exit(&mut asm);
         asm.bind(rt.fault);
         x86rt::emit_call_flush(&mut asm, &uses, &rt.io, threads);
-        asm.bytes(&[0x0F, 0x0B]); // ud2
+        x86rt::emit_stop(&mut asm);
     }
     if uses.stops {
         asm.bind(rt.overflow);
@@ -2939,7 +2939,7 @@ pub(crate) fn emit(
     let need = nested.need(&frames, program, routines(&asm, library.is_some()));
     emit_thread_stack(&mut asm, &need, threads);
     if windows {
-        return Ok((x86win::finish(asm, &need)?, need));
+        return Ok((x86win::finish(asm, &need, library)?, need));
     }
     if bsd {
         let segment = x86bsd::segment(&asm);

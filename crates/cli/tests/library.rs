@@ -1,7 +1,7 @@
 //! Programs as libraries for C (docs/FFI.md): `vow build --emit obj|lib|shared`. The callers are compiled and linked by the
 //! tools of the system, which so also read the files.
-// Not on Windows, for which there are no libraries yet.
-#![cfg(unix)]
+// Some tests are for the tools of Unix.
+#![cfg_attr(windows, allow(dead_code))]
 
 mod common;
 use common::*;
@@ -31,67 +31,73 @@ fn cc() -> Command {
     cc
 }
 
+/// Whether this processor has AVX2.
+fn avx2() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    return std::arch::is_x86_feature_detected!("avx2");
+    #[cfg(not(target_arch = "x86_64"))]
+    false
+}
+
 fn source(name: &str) -> PathBuf {
     root().join("crates/cli/tests/library").join(name)
 }
 
-/// A directory with `src` as `all.vow`, in a package that may use `libhook.so` beside it.
+/// The targets whose libraries run here.
+fn targets() -> impl Iterator<Item = &'static str> {
+    c::targets().into_iter().filter(|t| *t != "macos-x86_64")
+}
+
+/// The `link` line for the library `name` of `source`. A library for Windows names those that it needs without a directory.
+fn beside(dir: &TempDir, name: &str, source: &Path) -> String {
+    let line = c::library(&dir.path(""), name, source, &["-O1"]);
+    line.replace(&c::linked("windows-x86_64", &dir.path(&format!("{name}.dll"))), &format!("{name}.dll"))
+}
+
+/// A directory with `src` as `all.vow`, in a package that may use the library `hook.c` beside it.
 fn project(src: &str) -> TempDir {
     let dir = TempDir::new("library");
-    let hook = dir.path("libhook.so");
-    let system = if MAC { "macos" } else { "linux" };
-    std::fs::write(dir.path("vow.pkg"), format!("package t\nversion 0.1.0\nffi\nlink hook {system} \"{}\"\n", s(&hook))).expect("write");
+    let hook = beside(&dir, "hook", &source("hook.c"));
+    std::fs::write(dir.path("vow.pkg"), format!("package t\nversion 0.1.0\nffi\n{hook}")).expect("write");
     std::fs::write(dir.path("all.vow"), src).expect("write");
-    let mut shared = cc();
-    shared.args(["-shared", "-fPIC", "-o"]).arg(&hook).arg(source("hook.c"));
-    if MAC {
-        shared.arg(format!("-Wl,-install_name,{}", s(&hook)));
-    }
-    done(&mut shared);
     dir
 }
 
 /// Builds `file` in `dir` as a library; the path of what it wrote.
-fn emit(dir: &TempDir, file: &str, kind: &str, options: &[&str]) -> PathBuf {
+fn emit(target: &str, dir: &TempDir, file: &str, kind: &str, options: &[&str]) -> PathBuf {
     let name = Path::new(file).file_stem().and_then(|n| n.to_str()).expect("name");
-    let out = vow(&[&["build", s(&dir.path(file)), "--emit", kind], options].concat());
+    let out = vow(&[&["build", s(&dir.path(file)), "--emit", kind, "--target", target], options].concat());
     assert_eq!(out.status, Some(0), "{}{}", out.stdout, out.stderr);
-    dir.path(&match kind {
-        "obj" => format!("{name}.o"),
-        "lib" => format!("lib{name}.a"),
-        _ if MAC => format!("lib{name}.dylib"),
-        _ => format!("lib{name}.so"),
-    })
+    c::emitted(target, &dir.path(""), name, kind)
 }
 
 /// Compiles `main` with `library`.
-fn link(dir: &TempDir, main: &Path, library: &Path, exe: &str) -> PathBuf {
-    let exe = dir.path(exe);
-    let mut c = cc();
-    c.arg("-I").arg(dir.path("")).arg(main).arg(library);
-    if dir.path("libhook.so").exists() {
-        c.arg(dir.path("libhook.so"));
-    }
-    let out = done(c.arg(format!("-Wl,-rpath,{}", s(&dir.path("")))).arg("-o").arg(&exe));
-    // The linker has nothing to say about the file.
-    assert_eq!(out.stderr, "");
-    exe
+fn link(target: &str, dir: &TempDir, main: &Path, library: &Path, exe: &str) -> PathBuf {
+    let hook = dir.path(if c::system(target) == "windows" { "hook.dll" } else { "libhook.so" });
+    let files = [main, library, &hook];
+    c::program(target, &dir.path(""), exe, &files[..if hook.exists() { 3 } else { 2 }], &["-O1"])
 }
 
 /// `main.c` with every kind of file, from both compilers.
 #[test]
 fn c_calls_a_library() {
-    if none_here() {
-        return;
-    }
-    let dir = project(&std::fs::read_to_string(source("all.vow")).expect("read"));
-    for options in [&[][..], &["--no-opt"], &["--cpu", "native"]] {
-        for kind in ["obj", "lib", "shared"] {
-            let library = emit(&dir, "all.vow", kind, options);
-            let exe = link(&dir, &source("main.c"), &library, kind);
-            let out = run_cmd(Command::new(exe).args(["one", "two"]).env("LIBRARY", "from C"), TIME);
-            let want = "step 0\nstep 1\nstep 2\ncafé\n\nfine\n";
-            assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(0), want, ""), "{kind} {options:?}");
+    for target in targets() {
+        let dir = project(&std::fs::read_to_string(source("all.vow")).expect("read"));
+        let mut all = vec![&[][..], &["--no-opt"]];
+        if target == native() {
+            all.push(&["--cpu", "native"]);
+        } else if avx2() {
+            // The programs for another system run on this processor, too.
+            all.push(&["--cpu", "avx2"]);
+        }
+        for options in all {
+            for kind in ["obj", "lib", "shared"] {
+                let library = emit(target, &dir, "all.vow", kind, options);
+                let exe = link(target, &dir, &source("main.c"), &library, kind);
+                let out = run_cmd(c::command(target, &exe).args(["one", "two"]).env("LIBRARY", "from C"), TIME);
+                let want = "step 0\nstep 1\nstep 2\ncafé\n\nfine\n";
+                assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(0), want, ""), "{kind} {options:?}");
+            }
         }
     }
 }
@@ -99,29 +105,30 @@ fn c_calls_a_library() {
 /// What C does wrong and a function can see ends the process with a message. The rest is a promise.
 #[test]
 fn wrong_calls_end_the_process() {
-    if none_here() {
-        return;
-    }
-    let dir = project(&std::fs::read_to_string(source("all.vow")).expect("read"));
-    for options in [&[][..], &["--no-opt"]] {
-        let library = emit(&dir, "all.vow", "obj", options);
-        let exe = link(&dir, &source("main.c"), &library, "wrong");
-        let run = |what: &str| run_cmd(Command::new(&exe).arg(what), TIME);
-        for (what, status, says) in [
-            ("div", 133, "t.div: the caller has to make sure of `b != 0`\n"),
-            ("div2", 133, "t.div: the caller has to make sure of `0 <= a`\n"),
-            ("top", 133, "t.top: the caller has to make sure of `0 < vec.len(i64, s.v)`\n"),
-            ("null", 133, "t.depth: `s` is no `t.Stack`, or one that a function took or is working with\n"),
-            ("text", 133, "C gave a null pointer to a text that is not empty\n"),
-            ("size", 134, "out of memory\n"),
-        ] {
-            let out = run(what);
-            assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(status), "", says), "{what}");
-        }
-        // The guard of the stack of each thread stops a recursion without end, whoever made it.
-        for what in ["deep", "deep thread"] {
-            let out = run(what);
-            assert!(out.status.is_none() && !out.timed_out && out.stdout.is_empty(), "{what}: {:?} {}", out.status, out.stdout);
+    for target in targets() {
+        let dir = project(&std::fs::read_to_string(source("all.vow")).expect("read"));
+        for options in [&[][..], &["--no-opt"]] {
+            let library = emit(target, &dir, "all.vow", "obj", options);
+            let exe = link(target, &dir, &source("main.c"), &library, "wrong");
+            let run = |what: &str| run_cmd(c::command(target, &exe).arg(what), TIME);
+            for (what, status, says) in [
+                ("div", 133, "t.div: the caller has to make sure of `b != 0`\n"),
+                ("div2", 133, "t.div: the caller has to make sure of `0 <= a`\n"),
+                ("top", 133, "t.top: the caller has to make sure of `0 < vec.len(i64, s.v)`\n"),
+                ("null", 133, "t.depth: `s` is no `t.Stack`, or one that a function took or is working with\n"),
+                ("text", 133, "C gave a null pointer to a text that is not empty\n"),
+                ("size", 134, "out of memory\n"),
+            ] {
+                let out = run(what);
+                assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(status), "", says), "{what}");
+            }
+            // The guard of the stack of each thread stops a recursion without end, whoever made it.
+            for what in ["deep", "deep thread"] {
+                let out = run(what);
+                // `host.c` makes a signal of STATUS_STACK_OVERFLOW.
+                let stopped = if cfg!(windows) { out.status == Some(0xC000_00FD_u32 as i32) } else { out.status.is_none() };
+                assert!(stopped && !out.timed_out && out.stdout.is_empty(), "{what}: {:?} {}", out.status, out.stdout);
+            }
         }
     }
 }
@@ -131,19 +138,21 @@ fn there(tool: &str) -> bool {
 }
 
 /// The programs of `examples/library`. Each language is tested where its compiler is.
+#[cfg(unix)]
 #[test]
 fn other_languages_call_the_example() {
     if none_here() {
         return;
     }
+    let target = native();
     let example = |name: &str| root().join("examples/library").join(name);
     let want = std::fs::read_to_string(example("output.txt")).expect("read");
     let dir = TempDir::new("languages");
     std::fs::copy(example("series.vow"), dir.path("series.vow")).expect("copy");
     let says = |cmd: &mut Command| assert_eq!(done(cmd).stdout, want, "{cmd:?}");
 
-    let shared = emit(&dir, "series.vow", "shared", &[]);
-    says(&mut Command::new(link(&dir, &example("main.c"), &shared, "c-shared")));
+    let shared = emit(target, &dir, "series.vow", "shared", &[]);
+    says(&mut c::command(target, &link(target, &dir, &example("main.c"), &shared, "c-shared")));
     if there("python3") {
         says(Command::new("python3").arg(example("main.py")).arg(&shared));
         // Closed and opened again.
@@ -165,10 +174,10 @@ for _ in range(3):
         assert!(read.stderr.is_empty() && read.stdout.contains("series_mean_unchecked"), "{}{}", read.stdout, read.stderr);
         done(Command::new("strip").arg("--strip-unneeded").arg(&shared));
     }
-    says(&mut Command::new(link(&dir, &example("main.c"), &shared, "c-stripped")));
+    says(&mut c::command(target, &link(target, &dir, &example("main.c"), &shared, "c-stripped")));
     std::fs::remove_file(&shared).expect("remove");
-    let archive = emit(&dir, "series.vow", "lib", &[]);
-    says(&mut Command::new(link(&dir, &example("main.c"), &archive, "c-static")));
+    let archive = emit(target, &dir, "series.vow", "lib", &[]);
+    says(&mut c::command(target, &link(target, &dir, &example("main.c"), &archive, "c-static")));
     // The header is one for C++, too.
     done(cc().args(["-x", "c++", "-fsyntax-only"]).arg(dir.path("series.h")));
     let rust = dir.path("rust");
@@ -190,29 +199,373 @@ for _ in range(3):
     }
 }
 
+/// The same with the tools of Windows: the compiler and the linker of Visual Studio, Python and Rust.
+#[cfg(windows)]
+#[test]
+fn other_languages_call_the_example_on_windows() {
+    let example = |name: &str| root().join("examples/library").join(name);
+    let want = std::fs::read_to_string(example("output.txt")).expect("read");
+    let dir = TempDir::new("languages");
+    std::fs::copy(example("series.vow"), dir.path("series.vow")).expect("copy");
+    let says = |cmd: &mut Command| assert_eq!(done(cmd).stdout.replace("\r\n", "\n"), want, "{cmd:?}");
+    let studio = Path::new("C:/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe");
+    let found = done(Command::new(studio).args(["-latest", "-products", "*", "-property", "installationPath"]));
+    let start = Path::new(found.stdout.trim()).join("VC/Auxiliary/Build/vcvars64.bat");
+    // Every warning of the compiler and of the linker is an error.
+    let cl = |arguments: &str| {
+        let lines = format!("@call \"{}\" >nul\r\n@cl /nologo /W4 /WX /MD {arguments} /link /WX\r\n", start.display());
+        // Not `cl.bat`: `cl` would be this file, which is in the directory where it runs.
+        std::fs::write(dir.path("build.bat"), lines).expect("write");
+        done(Command::new("cmd").args(["/d", "/c", "build.bat"]).current_dir(dir.path("")));
+    };
+    std::fs::copy(example("main.c"), dir.path("main.c")).expect("copy");
+    for (kind, with) in [("obj", "series.obj"), ("lib", "series.lib"), ("shared", "series.dll.lib")] {
+        for options in [&[][..], &["--no-opt"]] {
+            emit("windows-x86_64", &dir, "series.vow", kind, options);
+            // What a program is protected with has to fit to the library, too.
+            for more in ["", "/guard:cf", "/Od /Zi"] {
+                cl(&format!("{more} main.c {with} /Fe{kind}.exe"));
+                says(&mut Command::new(dir.path(&format!("{kind}.exe"))));
+            }
+        }
+    }
+    // The header is one for C++, too.
+    std::fs::write(dir.path("header.cpp"), "#include \"series.h\"\nint main() { return 0; }\n").expect("write");
+    cl("/EHsc header.cpp");
+    let shared = dir.path("series.dll");
+    says(Command::new("python").arg(example("main.py")).arg(&shared));
+    // Closed and opened again, many times: the memory of the library does not stay behind.
+    let again = "import sys, ctypes, _ctypes
+for _ in range(3000):
+    lib = ctypes.CDLL(sys.argv[1])
+    lib.series_new.restype = ctypes.c_void_p
+    assert lib.series_new(b'x', 1)
+    _ctypes.FreeLibrary(lib._handle)";
+    done(Command::new("python").args(["-c", again]).arg(&shared));
+    let rust = dir.path("rust.exe");
+    let mut rustc = Command::new("rustc");
+    rustc.args(["--edition", "2021", "-l", "static=series", "-L"]).arg(dir.path("")).arg(example("main.rs"));
+    done(rustc.arg("-o").arg(&rust));
+    says(&mut Command::new(rust));
+}
+
+/// `windows.h` has macros with small letters. The names in a header are none of them, whichever of the two is included first.
+#[cfg(windows)]
+#[test]
+fn a_header_goes_with_that_of_windows() {
+    let dir = TempDir::new("macros");
+    let src = "import \"std/ptr.vow\";\ntype t.S { s(near: i64, far: i64, small: i64, interface: i64, rad1: i64) }\n\
+               export fn t.sum(p: ptr.To(t.S), hyper: i64, pascal: i64, s_addr: i64) -> i64 {\n  \
+                 match p { to(s) => match s { s(a, b, c, d, e) => i64.add(hyper, i64.add(a, e)) } }\n}\n";
+    std::fs::write(dir.path("t.vow"), src).expect("write");
+    let object = emit("windows-x86_64", &dir, "t.vow", "obj", &[]);
+    for (name, first, second) in [("before", "t.h", "windows.h"), ("behind", "windows.h", "t.h")] {
+        let main = format!(
+            "#include <winsock2.h>\n#include <commdlg.h>\n#include \"{first}\"\n#include \"{second}\"\n#include <stdio.h>\n\
+             int main(void) {{ t_S s = {{ .near_ = 1, .far_ = 2, .small_ = 3, .interface_ = 4, .rad1_ = 5 }}; printf(\"%d\\n\", (int)t_sum(&s, 10, 0, 0)); }}\n"
+        );
+        std::fs::write(dir.path("main.c"), main).expect("write");
+        let exe = link("windows-x86_64", &dir, &dir.path("main.c"), &object, name);
+        assert_eq!(done(&mut Command::new(exe)).stdout, "16\n", "{name}");
+    }
+}
+
+/// C can catch a full stack on Windows, with `__except`, as `ctypes` of Python does around every call. It would go on with a library that is locked for
+/// ever, so the process ends with 0xC00000FD, wherever the stack ran out: in a function of Vow, in its allocator, in C that it called or in what C calls. The
+/// thread may be any: a new one, one with 64 KiB, one whose stack was full once before, whether it had used the library or not, and one with little left of it. In which place of a page the
+/// stack ends is different in each run. On a processor with AMX Windows needs 12 KiB there, and calls no handler if they are not kept.
+#[cfg(windows)]
+#[test]
+fn nobody_catches_a_full_stack() {
+    let dir = TempDir::new("full");
+    let hook = "#include <stdint.h>\nint64_t large(int64_t n) { volatile char room[200000]; room[0] = (char)n; room[199999] = 1; return room[0] + room[199999]; }\n\
+        int64_t ask(int64_t (*f)(int64_t), int64_t n) { return f(n) + 1; }\n";
+    std::fs::write(dir.path("hook.c"), hook).expect("write");
+    let line = beside(&dir, "hook", &dir.path("hook.c"));
+    std::fs::write(dir.path("vow.pkg"), format!("package r\nversion 0.1.0\nffi\n{line}")).expect("write");
+    let row = |name: &str, of: &str| {
+        let fields: Vec<String> = (0..8).map(|i| format!("f{i}: {of}")).collect();
+        format!("extern \"C\" type r.{name} {{ {}({}) }}\n", name.to_lowercase(), fields.join(", "))
+    };
+    let src = row("A", "i64")
+        + &row("B", "r.A")
+        + &row("C", "r.B")
+        + "extern \"C\" proc r.large(n: i64) -> i64 = \"hook\" \"large\";\n\
+        extern \"C\" proc r.ask(f: proc(n: i64) -> i64, n: i64) -> i64 = \"hook\" \"ask\";\n\
+        proc deep(n: i64) -> i64 { if n == 0 { 1 } else { let r = deep(n + 1); if r < n { n - r } else { r - n } } }\n\
+        proc big(n: i64, c: r.C) -> i64 { if n == 0 { c.f7.f7.f7 } else { let r = big(n + 1, c); if r < c.f1.f1.f1 { n - r } else { r - c.f3.f4.f5 } } }\n\
+        proc text(n: i64, s: Str) -> i64 { if n == 0 { Str.drop(s); 1 } else { let r = text(n + 1, Str.concat(Str.clone(s), \"a\")); Str.drop(s); if r < n { n - r } else { r - n } } }\n\
+        proc through(n: i64) -> i64 { if n == 0 { r.large(1) } else { let r = through(n + 1); let k = r.large(n); if r < k { k - r } else { r - k } } }\n\
+        proc down(n: i64) -> i64 { if n == 0 { 1 } else { let k = r.large(n); let r = down(n + 1); if r < k { k - r } else { r - k } } }\n\
+        proc circle(n: i64) -> i64 { if n == 0 { 1 } else { let k = r.ask(circle, n + 1); if k < n { n - k } else { k - n } } }\n\
+        export proc r.deep(n: i64) -> i64 { deep(n) }\n\
+        export proc r.big(n: i64, c: r.C) -> i64 { big(n, c) }\n\
+        export proc r.text(n: i64) -> i64 { text(n, \"\") }\n\
+        export proc r.through(n: i64) -> i64 { through(n) }\n\
+        export proc r.down(n: i64) -> i64 { down(n) }\n\
+        export proc r.circle(n: i64) -> i64 { circle(n) }\n\
+        export fn r.one(n: i64) -> i64 { n }\n";
+    std::fs::write(dir.path("r.vow"), src).expect("write");
+    // The arguments: what to call, on which thread, and how many bytes further down the stack.
+    let main = r#"#include "r.h"
+#include <windows.h>
+#include <malloc.h>
+#include <stdio.h>
+#include <string.h>
+static const char *what, *thread;
+static int more;
+static r_C zero;
+static DWORD caught;
+static __declspec(noinline) long long again(long long n) { volatile long long k = n; return n == -1 ? 0 : again(n + 1) + k; }
+static __declspec(noinline) void call(void) {
+    __try {
+        if (!strcmp(what, "deep")) r_deep(1);
+        if (!strcmp(what, "big")) r_big(1, zero);
+        if (!strcmp(what, "text")) r_text(1);
+        if (!strcmp(what, "through")) r_through(1);
+        if (!strcmp(what, "down")) r_down(1);
+        if (!strcmp(what, "circle")) r_circle(1);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { caught = GetExceptionCode(); }
+}
+static __declspec(noinline) int until(ULONG_PTR to) {
+    volatile char here = 1;
+    if ((ULONG_PTR)&here <= to) { call(); return 1; }
+    return until(to) + here;
+}
+static DWORD WINAPI run(void *none) {
+    (void)none;
+    if (!strcmp(thread, "used")) r_one(1);
+    if (!strcmp(thread, "again") || !strcmp(thread, "used")) {
+        // Or this one ends the process on a processor with AMX.
+        ULONG room = 32768;
+        SetThreadStackGuarantee(&room);
+        __try { again(1); } __except (EXCEPTION_EXECUTE_HANDLER) { }
+    }
+    if (!strcmp(thread, "little")) {
+        ULONG_PTR low, high;
+        GetCurrentThreadStackLimits(&low, &high);
+        // The struct is on the stack twice before the function of Vow begins.
+        until(low + (strcmp(what, "big") ? 32 : 44) * 1024 + 8 * (ULONG_PTR)more);
+    } else {
+        volatile char *room = _alloca(16 + more);
+        room[0] = 1;
+        call();
+    }
+    printf("caught %lx, and goes on\n", caught);
+    return 0;
+}
+int main(int argc, char **argv) {
+    if (argc < 4) return 2;
+    what = argv[1];
+    thread = argv[2];
+    more = atoi(argv[3]);
+    if (!strcmp(thread, "main")) return (int)run(NULL);
+    HANDLE t = CreateThread(NULL, strcmp(thread, "small") ? 0 : 65536, run, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
+    WaitForSingleObject(t, INFINITE);
+    return 0;
+}
+"#;
+    std::fs::write(dir.path("main.c"), main).expect("write");
+    let full = Some(0xC000_00FD_u32 as i32);
+    for options in [&[][..], &["--no-opt"]] {
+        for kind in ["obj", "shared"] {
+            let library = emit("windows-x86_64", &dir, "r.vow", kind, options);
+            let exe = c::program(
+                "windows-x86_64",
+                &dir.path(""),
+                kind,
+                &[&dir.path("main.c"), &library, &dir.path("hook.dll")],
+                &["-fms-extensions", "-Wno-language-extension-token"],
+            );
+            std::thread::scope(|s| {
+                for thread in ["main", "new", "small", "again", "used", "little"] {
+                    let exe = &exe;
+                    s.spawn(move || {
+                        for what in ["deep", "big", "text", "through", "down", "circle"] {
+                            for more in (0..4096).step_by(1024 - 16) {
+                                let out = run_cmd(Command::new(exe).args([what, thread, &more.to_string()]), TIME);
+                                let got = (out.status, &out.stdout[..], &out.stderr[..]);
+                                assert_eq!(got, (full, "", ""), "{kind} {options:?} {what} {thread} {more}");
+                            }
+                        }
+                    });
+                }
+            });
+        }
+        let call = "import sys, ctypes\nlib = ctypes.CDLL(sys.argv[1])\ntry:\n    getattr(lib, sys.argv[2])(ctypes.c_int64(1))\nexcept OSError as e:\n    print('caught', e)\nprint('goes on')";
+        for what in ["r_deep", "r_text", "r_through", "r_down", "r_circle"] {
+            let out = run_cmd(Command::new("python").args(["-c", call]).arg(dir.path("r.dll")).arg(what), TIME);
+            assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (full, "", ""), "ctypes {what} {options:?}");
+        }
+    }
+}
+
+/// A program can switch to a stack of its own, as coroutines do. A library puts no guard into it: that would stay in the memory after `free`.
+#[cfg(windows)]
+#[test]
+fn a_stack_of_the_host_gets_no_guard() {
+    let dir = TempDir::new("switch");
+    std::fs::write(dir.path("s.vow"), "export fn s.one(n: i64) -> i64 { n + 1 }\n").expect("write");
+    let main = r#"#include "s.h"
+#include <windows.h>
+#include <stdio.h>
+#include <stdlib.h>
+static long long got;
+static void call(void) { got = s_one(6); }
+int main(void) {
+    enum { SIZE = 200000 };
+    char *room = calloc(1, SIZE);
+    ULONG_PTR low = (ULONG_PTR)room, top = (low + SIZE) & ~(ULONG_PTR)63;
+    // Where Windows has the ends of the stack of this thread, as `boost::context` and others set them.
+    volatile ULONG_PTR *of_thread = (ULONG_PTR *)NtCurrentTeb();
+    const int fields[3] = {1, 2, 0x1478 / 8};
+    const ULONG_PTR mine[3] = {top, low, low};
+    ULONG_PTR old[3];
+    for (int k = 0; k < 3; k++) { old[k] = of_thread[fields[k]]; of_thread[fields[k]] = mine[k]; }
+    __asm__ volatile("movq %%rsp, %%rbx\n movq %0, %%rsp\n subq $32, %%rsp\n callq *%1\n movq %%rbx, %%rsp\n"
+                     : : "r"(top), "r"(call) : "rax", "rbx", "rcx", "rdx", "r8", "r9", "r10", "r11", "memory");
+    for (int k = 0; k < 3; k++) of_thread[fields[k]] = old[k];
+    int guards = 0;
+    for (ULONG_PTR at = low; at < top; at += 4096) {
+        MEMORY_BASIC_INFORMATION about;
+        VirtualQuery((void *)at, &about, sizeof about);
+        guards += (about.Protect & PAGE_GUARD) != 0;
+    }
+    printf("%lld %d\n", got, guards);
+}
+"#;
+    std::fs::write(dir.path("main.c"), main).expect("write");
+    let library = emit("windows-x86_64", &dir, "s.vow", "obj", &[]);
+    let exe = c::program("windows-x86_64", &dir.path(""), "main", &[&dir.path("main.c"), &library], &["-O1", "-fms-extensions"]);
+    assert_eq!(done(&mut Command::new(&exe)).stdout.replace('\r', ""), "7 0\n");
+}
+
+/// What a debugger, a profiler or an exception reads about the functions for C: from inside of a call, the way back to C has all registers that C keeps
+/// as they were.
+#[cfg(windows)]
+#[test]
+fn the_unwind_data_has_all_registers() {
+    let dir = TempDir::new("unwind");
+    let hook = r#"#include <windows.h>
+#include <stdint.h>
+// Back from here to the function that has `end` behind its call, and whether it finds there what it had.
+int64_t walk(int64_t n) {
+    CONTEXT c;
+    RtlCaptureContext(&c);
+    for (int k = 0; k < 40; k++) {
+        DWORD64 base;
+        PRUNTIME_FUNCTION f = RtlLookupFunctionEntry(c.Rip, &base, NULL);
+        if (!f) return -1 - k;
+        void *data;
+        DWORD64 frame;
+        RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, c.Rip, f, &c, &data, &frame, NULL);
+        if (c.Rbx == 0x1111 && c.R12 == 0x5555) {
+            int64_t wrong = 0;
+            if (c.Rsi != 0x2222) wrong |= 1;
+            if (c.Rdi != 0x3333) wrong |= 2;
+            if (c.R13 != 0x6666) wrong |= 4;
+            if (c.R14 != 0x7777) wrong |= 8;
+            if (c.R15 != 0x8888) wrong |= 16;
+            M128A *x = &c.Xmm6;
+            for (int i = 0; i < 10; i++) if (x[i].Low != 0x100u + i || x[i].High != 0x100u + i) wrong |= 32 << i;
+            return wrong + 1000000 * (n - 1);
+        }
+    }
+    return -100;
+}
+"#;
+    std::fs::write(dir.path("hook.c"), hook).expect("write");
+    let line = beside(&dir, "hook", &dir.path("hook.c"));
+    std::fs::write(dir.path("vow.pkg"), format!("package t\nversion 0.1.0\nffi\n{line}")).expect("write");
+    // Numbers that live across the call, so that the program needs the registers of C.
+    let src = "extern \"C\" proc t.walk(n: i64) -> i64 = \"hook\" \"walk\";\n\
+        proc all(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, x: f64, y: f64) -> i64 {\n  \
+          let r = t.walk(1);\n  if x <. y && a < b && b < c && c < d && d < e && e < f { r } else { 0 - 7 }\n}\n\
+        export proc t.go(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, x: f64, y: f64) -> i64 { all(a, b, c, d, e, f, x, y) }\n";
+    std::fs::write(dir.path("t.vow"), src).expect("write");
+    // The registers have these values at the call, and the process ends before anybody misses the old ones.
+    let main = r#"#include "t.h"
+#include <stdio.h>
+#include <stdlib.h>
+static long long result;
+int main(void) {
+    __asm__ volatile(
+        "subq $96, %%rsp\n andq $-16, %%rsp\n"
+        "movl $0x100, %%eax\n"
+        ".irp k, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15\n movq %%rax, %%xmm\\k\n punpcklqdq %%xmm\\k, %%xmm\\k\n incq %%rax\n .endr\n"
+        "movl $0x1111, %%ebx\n movl $0x2222, %%esi\n movl $0x3333, %%edi\n movl $0x5555, %%r12d\n"
+        "movl $0x6666, %%r13d\n movl $0x7777, %%r14d\n movl $0x8888, %%r15d\n"
+        "movq $5, 32(%%rsp)\n movq $6, 40(%%rsp)\n movq $0, 48(%%rsp)\n movabsq $0x3FF0000000000000, %%rax\n movq %%rax, 56(%%rsp)\n"
+        "movl $1, %%ecx\n movl $2, %%edx\n movl $3, %%r8d\n movl $4, %%r9d\n"
+        "callq t_go\n movq %%rax, %0\n"
+        // And they are back after it.
+        "xorl $0x1111, %%ebx\n xorl $0x2222, %%esi\n xorl $0x3333, %%edi\n xorl $0x8888, %%r15d\n"
+        "orl %%esi, %%ebx\n orl %%edi, %%ebx\n orl %%r15d, %%ebx\n movl %%ebx, %%eax\n orq %%rax, %0\n"
+        : "=m"(result) : : "rax", "rcx", "rdx", "r8", "r9", "r10", "r11", "memory");
+    printf("%lld\n", result);
+    fflush(stdout);
+    _Exit(0);
+}
+"#;
+    std::fs::write(dir.path("main.c"), main).expect("write");
+    for options in [&[][..], &["--no-opt"]] {
+        let library = emit("windows-x86_64", &dir, "t.vow", "obj", options);
+        let hook = dir.path("hook.dll");
+        let exe = c::program(
+            "windows-x86_64",
+            &dir.path(""),
+            "main",
+            &[&dir.path("main.c"), &library, &hook],
+            &["-O0", "-fno-omit-frame-pointer"],
+        );
+        assert_eq!(done(&mut Command::new(&exe)).stdout.trim_end(), "0", "{options:?}");
+    }
+}
+
+/// An exception of C++ from a function that a library calls ends the process at the library: nobody could go on with a lock that stays closed.
+#[cfg(windows)]
+#[test]
+fn an_exception_does_not_pass_through_a_library() {
+    let dir = TempDir::new("exception");
+    std::fs::write(dir.path("throw.cpp"), "extern \"C\" void thrower(void) { throw 1; }\n").expect("write");
+    let line = beside(&dir, "throw", &dir.path("throw.cpp"));
+    std::fs::write(dir.path("vow.pkg"), format!("package t\nversion 0.1.0\nffi\n{line}")).expect("write");
+    let src =
+        "extern \"C\" proc t.thrower() = \"throw\" \"thrower\";\nexport proc t.go() -> i64 { print_line(\"goes\"); t.thrower(); 1 }\n";
+    std::fs::write(dir.path("t.vow"), src).expect("write");
+    let main = "#include \"t.h\"\n#include <stdio.h>\nint main() { try { t_go(); } catch (...) { puts(\"caught\"); } return 0; }\n";
+    std::fs::write(dir.path("main.cpp"), main).expect("write");
+    for kind in ["obj", "shared"] {
+        for options in [&[][..], &["--no-opt"]] {
+            let library = emit("windows-x86_64", &dir, "t.vow", kind, options);
+            let exe = c::program(
+                "windows-x86_64",
+                &dir.path(""),
+                kind,
+                &[&dir.path("main.cpp"), &library, &dir.path("throw.dll")],
+                &["-fexceptions"],
+            );
+            let out = run_cmd(&mut Command::new(exe), TIME);
+            let says = "an exception or a longjmp of C reached a call of the program\n";
+            assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(133), "goes\n", says), "{kind} {options:?}");
+        }
+    }
+}
+
 /// Two libraries in one process have nothing to do with each other, also where one is called while the other runs. The
 /// host uses the segment register `gs`, with which a library for x86-64 finds its memory, and gets it back, on a
 /// processor that lets a program change it and (`-DSLOW`) on one that does not.
 #[test]
 fn two_libraries_in_one_process() {
-    if none_here() {
-        return;
-    }
-    let dir = TempDir::new("two");
-    let cross = dir.path("libcross.so");
-    std::fs::write(dir.path("cross.c"), "#include <stdint.h>\nint64_t (*other)(int64_t);\nint64_t cross(int64_t n) { return other(n); }\n")
+    for target in targets() {
+        let dir = TempDir::new("two");
+        std::fs::write(dir.path("cross.c"), "#include <stdint.h>\nint64_t (*other)(int64_t);\nint64_t cross(int64_t n) { return other(n); }\nvoid set_other(int64_t (*to)(int64_t)) { other = to; }\n")
         .expect("write");
-    let mut shared = cc();
-    shared.args(["-shared", "-fPIC", "-o"]).arg(&cross).arg(dir.path("cross.c"));
-    if MAC {
-        shared.arg(format!("-Wl,-install_name,{}", s(&cross)));
-    }
-    done(&mut shared);
-    let system = if MAC { "macos" } else { "linux" };
-    std::fs::write(dir.path("vow.pkg"), format!("package t\nversion 0.1.0\nffi\nlink cross {system} \"{}\"\n", s(&cross))).expect("write");
-    for name in ["one", "two"] {
-        let src = format!(
-            "extern \"C\" proc {name}.cross(n: c.long) -> c.long = \"cross\" \"cross\";
+        let cross = beside(&dir, "cross", &dir.path("cross.c"));
+        std::fs::write(dir.path("vow.pkg"), format!("package t\nversion 0.1.0\nffi\n{cross}")).expect("write");
+        for name in ["one", "two"] {
+            let src = format!(
+                "extern \"C\" proc {name}.cross(n: i64) -> i64 = \"cross\" \"cross\";
 export fn {name}.up(s: Str) -> Str {{ Str.push(s, '{digit}') }}
 export proc {name}.down(n: i64) -> i64 {{
   let s = Str.push(Str.clone(\"{name}\"), '{digit}');
@@ -222,11 +575,11 @@ export proc {name}.down(n: i64) -> i64 {{
   Str.drop(s);
   if 0 <= inner && inner < 1000 {{ inner + size }} else {{ 0 }}
 }}\n",
-            digit = if name == "one" { 1 } else { 2 }
-        );
-        std::fs::write(dir.path(&format!("{name}.vow")), src).expect("write");
-    }
-    let c = r#"#include "one.h"
+                digit = if name == "one" { 1 } else { 2 }
+            );
+            std::fs::write(dir.path(&format!("{name}.vow")), src).expect("write");
+        }
+        let c = r#"#include "one.h"
 #include "two.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -243,7 +596,7 @@ static unsigned long kept;
 static unsigned long gs(void) { return kept; }
 static void set_gs(unsigned long v) { kept = v; }
 #endif
-extern int64_t (*other)(int64_t);
+void set_other(int64_t (*to)(int64_t));
 static int64_t turn(int64_t n) { return n % 2 ? one_down(n) : two_down(n); }
 int main(void) {
     set_gs(0x1234000);
@@ -256,26 +609,25 @@ int main(void) {
     }
     printf("%zu %.4s\n", n, s);
     free(s);
-    other = turn;
+    set_other(turn);
     printf("%d\n", (int)one_down(5));
     printf("%lx\n", gs());
 }
 "#;
-    let main = dir.path("main.c");
-    std::fs::write(&main, c).expect("write");
-    for options in [&[][..], &["--no-opt"]] {
-        let (one, two) = (emit(&dir, "one.vow", "obj", options), emit(&dir, "two.vow", "shared", options));
-        for define in ["-DFAST", "-DSLOW"] {
-            let exe = dir.path("main");
-            let mut c = cc();
-            c.arg(define).arg(&main).arg(&one).arg(&two).arg(&cross);
-            done(c.arg(format!("-Wl,-rpath,{}", s(&dir.path("")))).arg("-o").arg(&exe));
-            let out = run_cmd(&mut Command::new(exe), TIME);
-            assert_eq!((out.status, &out.stderr[..]), (Some(0), ""), "{define} {options:?}");
-            let mut lines: Vec<&str> = out.stdout.lines().collect();
-            lines.sort_unstable();
-            let want = ["1002 0121", "1234000", "24", "one1", "one1", "one1", "two2", "two2", "two2"];
-            assert_eq!(lines, want, "{define} {options:?}");
+        let main = dir.path("main.c");
+        std::fs::write(&main, c).expect("write");
+        for options in [&[][..], &["--no-opt"]] {
+            let (one, two) = (emit(target, &dir, "one.vow", "obj", options), emit(target, &dir, "two.vow", "shared", options));
+            for define in ["-DFAST", "-DSLOW"] {
+                let cross = dir.path(if c::system(target) == "windows" { "cross.dll" } else { "libcross.so" });
+                let exe = c::program(target, &dir.path(""), "main", &[&main, &one, &two, &cross], &["-O1", define]);
+                let out = run_cmd(&mut c::command(target, &exe), TIME);
+                assert_eq!((out.status, &out.stderr[..]), (Some(0), ""), "{define} {options:?}");
+                let mut lines: Vec<&str> = out.stdout.lines().collect();
+                lines.sort_unstable();
+                let want = ["1002 0121", "1234000", "24", "one1", "one1", "one1", "two2", "two2", "two2"];
+                assert_eq!(lines, want, "{define} {options:?}");
+            }
         }
     }
 }
@@ -331,10 +683,8 @@ export fn word(i: i64) -> Str where i in 0..SIZE - 1 {{ $\"{{NAME}}{{WORDS[i]}}\
             assert_eq!([with(3), with(7)], [false, target == "linux-arm64"], "{file} {target} {more:?}");
         }
     }
-    if none_here() {
-        return;
-    }
-    let c = r#"#include "one.h"
+    for target in targets() {
+        let c = r#"#include "one.h"
 #include <dlfcn.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -371,18 +721,19 @@ int main(int argc, char **argv) {
     puts("fine");
 }
 "#;
-    let main = dir.path("main.c");
-    std::fs::write(&main, c).expect("write");
-    for options in [&[][..], &["--no-opt"]] {
-        let two = emit(&dir, "two.vow", "shared", options);
-        for kind in ["obj", "lib", "shared"] {
-            let one = emit(&dir, "one.vow", kind, options);
-            let header = std::fs::read_to_string(dir.path("one.h")).expect("read");
-            assert!(header.contains("0 <= i && i < 4 */") && header.contains("i < 4 - 1 */") && !header.contains("SIZE"), "{header}");
-            let exe = dir.path("main");
-            done(cc().args([&main, &one]).args(["-lpthread", "-ldl"]).arg(format!("-Wl,-rpath,{}", s(&dir.path("")))).arg("-o").arg(&exe));
-            let out = run_cmd(Command::new(exe).arg(&two), TIME);
-            assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(0), "fine\n", ""), "{kind} {options:?}");
+        let main = dir.path("main.c");
+        std::fs::write(&main, c).expect("write");
+        for options in [&[][..], &["--no-opt"]] {
+            let two = emit(target, &dir, "two.vow", "shared", options);
+            for kind in ["obj", "lib", "shared"] {
+                let one = emit(target, &dir, "one.vow", kind, options);
+                let header = std::fs::read_to_string(dir.path("one.h")).expect("read");
+                assert!(header.contains("0 <= i && i < 4 */") && header.contains("i < 4 - 1 */") && !header.contains("SIZE"), "{header}");
+                let files = [&main, &one, Path::new("-ldl")];
+                let exe = c::program(target, &dir.path(""), "main", &files[..if c::system(target) == "linux" { 3 } else { 2 }], &["-O1"]);
+                let out = run_cmd(c::command(target, &exe).arg(&two), TIME);
+                assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(0), "fine\n", ""), "{kind} {options:?}");
+            }
         }
     }
 }
@@ -390,11 +741,9 @@ int main(int argc, char **argv) {
 /// What was proved of a value is true for the host, too, however that lets the processor compute. It has its own way again afterwards.
 #[test]
 fn the_host_computes_in_its_own_way() {
-    if none_here() {
-        return;
-    }
-    let dir = TempDir::new("mode");
-    let src = "type C : Own { c(x: f64, y: f64, a: Array(i64, 4)) where ok: 0 <= f64.to_i64(x *. y) && f64.to_i64(x *. y) < 4 }
+    for target in targets() {
+        let dir = TempDir::new("mode");
+        let src = "type C : Own { c(x: f64, y: f64, a: Array(i64, 4)) where ok: 0 <= f64.to_i64(x *. y) && f64.to_i64(x *. y) < 4 }
 export fn mode.make(x: f64, y: f64) -> C where 0 <= f64.to_i64(x *. y), f64.to_i64(x *. y) < 4 {
   C.c(x, y, Array.set(Array.new(4, 8), 3, 11))
 }
@@ -403,8 +752,8 @@ export fn mode.drop(c: C) -> Unit { let c(_, _, a) = c; Array.drop(a) }
 export fn mode.times(x: f64, y: f64) -> f64 { x *. y }
 export fn mode.whole(x: f64) -> i64 { f64.to_i64(x) }
 export proc mode.say(x: f64) { print_line(f64.to_i64(x)); }";
-    std::fs::write(dir.path("mode.vow"), src).expect("write");
-    let c = r#"#include "mode.h"
+        std::fs::write(dir.path("mode.vow"), src).expect("write");
+        let c = r#"#include "mode.h"
 #include <pthread.h>
 #include <stdio.h>
 #ifdef __x86_64__
@@ -444,15 +793,16 @@ int main(int argc, char **argv) {
     puts(wrong ? "wrong" : "fine");
 }
 "#;
-    let main = dir.path("main.c");
-    std::fs::write(&main, c).expect("write");
-    for options in [&[][..], &["--no-opt"]] {
-        let library = emit(&dir, "mode.vow", "obj", options);
-        let exe = link(&dir, &main, &library, "main");
-        for arguments in [&[][..], &["a"], &["a", "b"]] {
-            let out = run_cmd(Command::new(&exe).args(arguments), TIME);
-            assert_eq!((out.status, &out.stderr[..]), (Some(0), ""), "{options:?}");
-            assert_eq!(out.stdout, "3\n".repeat(20) + "fine\n", "{options:?} {arguments:?}");
+        let main = dir.path("main.c");
+        std::fs::write(&main, c).expect("write");
+        for options in [&[][..], &["--no-opt"]] {
+            let library = emit(target, &dir, "mode.vow", "obj", options);
+            let exe = link(target, &dir, &main, &library, "main");
+            for arguments in [&[][..], &["a"], &["a", "b"]] {
+                let out = run_cmd(c::command(target, &exe).args(arguments), TIME);
+                assert_eq!((out.status, &out.stderr[..]), (Some(0), ""), "{options:?}");
+                assert_eq!(out.stdout, "3\n".repeat(20) + "fine\n", "{options:?} {arguments:?}");
+            }
         }
     }
 }
@@ -461,14 +811,12 @@ int main(int argc, char **argv) {
 /// end does not run then.
 #[test]
 fn the_end_waits_for_nobody() {
-    if none_here() {
-        return;
-    }
-    let dir = TempDir::new("end");
-    let src = "export fn end.small(n: i64) -> i64 where n < 5 { n }
+    for target in targets() {
+        let dir = TempDir::new("end");
+        let src = "export fn end.small(n: i64) -> i64 where n < 5 { n }
 export proc end.big(n: i64) where 0 <= n, n < 1152921504606846976 { print_line(\"held\"); Array.drop(Array.new(n, 0)) }";
-    std::fs::write(dir.path("end.vow"), src).expect("write");
-    let c = r#"#include "end.h"
+        std::fs::write(dir.path("end.vow"), src).expect("write");
+        let c = r#"#include "end.h"
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -486,18 +834,132 @@ int main(int argc, char **argv) {
     end_big((int64_t)1 << 50);
 }
 "#;
-    let main = dir.path("main.c");
-    std::fs::write(&main, c).expect("write");
-    for options in [&[][..], &["--no-opt"]] {
-        let library = emit(&dir, "end.vow", "obj", options);
-        let exe = link(&dir, &main, &library, "main");
-        // About one run in two did not end.
-        for _ in 0..8 {
-            let out = run_cmd(&mut Command::new(&exe), TIME);
-            let says = "end.small: the caller has to make sure of `n < 5`\n";
-            assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(133), "", says), "{options:?}");
-            let out = run_cmd(Command::new(&exe).arg("big"), TIME);
-            assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(134), "held\n", "out of memory\n"), "{options:?}");
+        let main = dir.path("main.c");
+        std::fs::write(&main, c).expect("write");
+        for options in [&[][..], &["--no-opt"]] {
+            let library = emit(target, &dir, "end.vow", "obj", options);
+            let exe = link(target, &dir, &main, &library, "main");
+            // About one run in two did not end.
+            for _ in 0..8 {
+                let out = run_cmd(&mut c::command(target, &exe), TIME);
+                let says = "end.small: the caller has to make sure of `n < 5`\n";
+                assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(133), "", says), "{options:?}");
+                let out = run_cmd(c::command(target, &exe).arg("big"), TIME);
+                assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(134), "held\n", "out of memory\n"), "{options:?}");
+            }
+        }
+    }
+}
+
+/// A source may have the name of a file that is written beside the library.
+#[test]
+fn the_import_library_is_not_the_source() {
+    let dir = TempDir::new("import");
+    let src = "export fn t.f(n: i64) -> i64 { n }\n";
+    let (source, out) = (dir.path("p.dll.lib"), dir.path("p.dll"));
+    std::fs::write(&source, src).expect("write");
+    let args = ["build", s(&source), "--emit", "shared", "--target", "windows-x86_64", "-o", s(&out)];
+    // The second time from the cache.
+    for _ in 0..2 {
+        let ran = vow(&args);
+        assert_eq!(ran.status, Some(2), "{}{}", ran.stdout, ran.stderr);
+        assert!(ran.stderr.contains("p.dll.lib is the input file"), "{}", ran.stderr);
+        assert_eq!(std::fs::read_to_string(&source).expect("read"), src);
+        assert!(!out.exists());
+    }
+}
+
+/// Only its handler sees a full stack in all of a library, so a call without one does not begin. `host.c` can refuse it.
+#[test]
+fn a_library_needs_its_handler() {
+    for target in targets().filter(|t| c::system(t) == "windows" && !cfg!(windows)) {
+        let dir = TempDir::new("handler");
+        std::fs::write(dir.path("t.vow"), "export fn t.one(n: i64) -> i64 { n + 1 }\n").expect("write");
+        std::fs::write(dir.path("main.c"), "#include \"t.h\"\nint main(void) { return (int)t_one(4); }\n").expect("write");
+        for kind in ["obj", "shared"] {
+            let library = emit(target, &dir, "t.vow", kind, &[]);
+            let exe = link(target, &dir, &dir.path("main.c"), &library, kind);
+            assert_eq!(run_cmd(&mut c::command(target, &exe), TIME).status, Some(5), "{kind}");
+            let out = run_cmd(c::command(target, &exe).env("NO_HANDLERS", "1"), TIME);
+            assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(134), "", "out of memory\n"), "{kind}");
+        }
+    }
+}
+
+/// The library that ends the process does not call the other ones: one of them may wait for a thread that is gone.
+#[test]
+fn the_end_calls_no_other_library() {
+    for target in targets() {
+        let dir = TempDir::new("last");
+        let c = "#include <stdio.h>\n#ifdef _WIN32\n\
+            __declspec(dllimport) void *__stdcall GetStdHandle(unsigned n);\n\
+            __declspec(dllimport) int __stdcall WriteFile(void *f, const void *from, unsigned n, unsigned *done, void *none);\n\
+            int DllMain(void *self, unsigned why, void *ending) {\n    \
+                unsigned n;\n    if (why == 0) WriteFile(GetStdHandle(-11), \"called\\n\", 7, &n, 0);\n    return 1;\n}\n#else\n\
+            __attribute__((destructor)) static void last(void) { puts(\"called\"); fflush(stdout); }\n#endif\n\
+            int other(void) { return 5; }\n";
+        std::fs::write(dir.path("hook.c"), c).expect("write");
+        let line = beside(&dir, "hook", &dir.path("hook.c"));
+        std::fs::write(dir.path("vow.pkg"), format!("package t\nversion 0.1.0\nffi\n{line}")).expect("write");
+        let src = "extern \"C\" proc t.other() -> c.int = \"hook\" \"other\";\n\
+            export proc t.end(n: i64) -> i64 where n < 5 { if n < 0 { Array.drop(Array.new(1125899906842624, 0)); 0 } else { t.other() } }\n";
+        std::fs::write(dir.path("t.vow"), src).expect("write");
+        let main = "#include \"t.h\"\n#include <stdlib.h>\nint main(int argc, char **argv) { (void)argv; return (int)t_end(argc == 2 ? 7 : argc == 3 ? -1 : 1); }\n";
+        std::fs::write(dir.path("main.c"), main).expect("write");
+        for kind in ["obj", "shared"] {
+            let library = emit(target, &dir, "t.vow", kind, &[]);
+            let exe = link(target, &dir, &dir.path("main.c"), &library, kind);
+            let run = |arguments: &[&str]| {
+                let out = run_cmd(c::command(target, &exe).args(arguments), TIME);
+                (out.status, out.stdout.replace('\r', ""), out.stderr)
+            };
+            assert_eq!(run(&[]), (Some(5), "called\n".into(), String::new()), "{target} {kind}");
+            let says = "t.end: the caller has to make sure of `n < 5`\n";
+            assert_eq!(run(&["x"]), (Some(133), String::new(), says.into()), "{target} {kind}");
+            assert_eq!(run(&["x", "y"]), (Some(134), String::new(), "out of memory\n".into()), "{target} {kind}");
+        }
+    }
+}
+
+/// A value of 4 KiB is on the stack of whoever has it. Each function touches the pages of its frame in their order, or a thread that has just started
+/// is ended by Windows.
+#[test]
+fn large_frames_on_new_threads() {
+    let row = |name: &str, of: &str| {
+        let fields: Vec<String> = (0..8).map(|i| format!("f{i}: {of}")).collect();
+        format!("extern \"C\" type t.{name} {{ {}({}) }}\n", name.to_lowercase(), fields.join(", "))
+    };
+    let types = row("A", "i64") + &row("B", "t.A") + &row("C", "t.B");
+    let functions = "extern \"C\" proc t.twice(c: t.C) -> t.C = \"hook\" \"b_twice\";\n\
+        extern \"C\" proc t.ask(f: proc(c: t.C) -> i64) -> i64 = \"hook\" \"b_ask\";\n\
+        export fn t.same(c: t.C) -> t.C { c }\n\
+        export proc t.go(c: t.C) -> t.C { t.twice(c) }\n\
+        proc last(c: t.C) -> i64 { c.f7.f7.f7 }\n\
+        export proc t.back() -> i64 { t.ask(last) }\n";
+    let hook = "#include <stdint.h>\ntypedef struct { int64_t f[512]; } b_c;\nstatic b_c given;\n\
+        b_c b_twice(b_c c) { for (int i = 0; i < 512; i++) c.f[i] *= 2; return c; }\n\
+        int64_t b_ask(int64_t (*f)(b_c c)) {\n    given.f[511] = 7;\n    return f(given);\n}\n";
+    let main = "#include \"t.h\"\n#include <pthread.h>\n#include <stdio.h>\n#include <string.h>\n\
+        static t_C given, got[2];\nstatic int64_t seven;\n\
+        static void *same(void *n) { got[0] = t_same(given); return n; }\n\
+        static void *go(void *n) { got[1] = t_go(given); return n; }\n\
+        static void *back(void *n) { seven = t_back(); return n; }\n\
+        static void on_a_new_thread(void *(*f)(void *)) { pthread_t t; pthread_create(&t, NULL, f, NULL); pthread_join(t, NULL); }\n\
+        int main(void) {\n    int64_t words[512];\n    for (int i = 0; i < 512; i++) words[i] = i + 1;\n    \
+        memcpy(&given, words, sizeof words);\n    on_a_new_thread(same);\n    on_a_new_thread(go);\n    on_a_new_thread(back);\n    \
+        int good = memcmp(&got[0], words, sizeof words) == 0;\n    for (int i = 0; i < 512; i++) words[i] *= 2;\n    \
+        printf(\"%d %d %d\\n\", good, memcmp(&got[1], words, sizeof words) == 0, (int)seven);\n}\n";
+    for target in targets() {
+        let dir = TempDir::new("frames");
+        std::fs::write(dir.path("hook.c"), hook).expect("write");
+        let line = beside(&dir, "hook", &dir.path("hook.c"));
+        std::fs::write(dir.path("vow.pkg"), format!("package t\nversion 0.1.0\nffi\n{line}")).expect("write");
+        std::fs::write(dir.path("t.vow"), format!("{types}{functions}")).expect("write");
+        std::fs::write(dir.path("main.c"), main).expect("write");
+        for options in [&[][..], &["--no-opt"]] {
+            let library = emit(target, &dir, "t.vow", "obj", options);
+            let exe = link(target, &dir, &dir.path("main.c"), &library, "main");
+            assert_eq!(done(&mut c::command(target, &exe)).stdout, "1 1 7\n", "{target} {options:?}");
         }
     }
 }
@@ -506,6 +968,7 @@ int main(int argc, char **argv) {
 #[cfg(target_os = "linux")]
 #[test]
 fn the_memory_of_the_host_is_anywhere() {
+    let target = native();
     let dir = TempDir::new("heap");
     std::fs::write(dir.path("up.vow"), "export fn up.up(s: Str) -> Str { Str.push(s, '!') }").expect("write");
     let c = r#"#include "up.h"
@@ -533,10 +996,10 @@ int main(int argc, char **argv) {
     let main = dir.path("main.c");
     std::fs::write(&main, c).expect("write");
     for options in [&[][..], &["--no-opt"]] {
-        let up = emit(&dir, "up.vow", "shared", options);
+        let up = emit(target, &dir, "up.vow", "shared", options);
         let exe = dir.path("main");
         done(cc().arg("-no-pie").arg(&main).arg(&up).arg(format!("-Wl,-rpath,{}", s(&dir.path("")))).arg("-o").arg(&exe));
-        let out = run_cmd(&mut Command::new(exe), TIME);
+        let out = run_cmd(&mut c::command(target, &exe), TIME);
         // Where the heap of such a program is on x86-64 is known: it covers the addresses in the code of the library.
         assert_eq!((out.status, &out.stderr[..]), (Some(0), ""), "{options:?}");
         assert!(out.stdout == "1\n" || native() != "linux-x86_64", "{}", out.stdout);
@@ -547,11 +1010,9 @@ int main(int argc, char **argv) {
 /// goes back to the system, whether the thread that allocated it is still there or not.
 #[test]
 fn memory_goes_back_whatever_thread_had_it() {
-    if none_here() {
-        return;
-    }
-    let dir = TempDir::new("back");
-    let src = "import \"std/vec.vow\";
+    for target in targets() {
+        let dir = TempDir::new("back");
+        let src = "import \"std/vec.vow\";
 type Big : Own = vec.Vec(i64) where 0 < vec.len(self)
 fn fill(v: vec.Vec(i64), n: i64) -> vec.Vec(i64) decreases n { if 0 < n { fill(vec.push(v, n), n - 1) } else { v } }
 export fn big.new(n: i64) -> Big { vec.push(fill(vec.new(i64), n), 7) }
@@ -560,8 +1021,8 @@ export fn big.end(b: Big) -> i64 { let n = b[0]; vec.drop(b); n }
 // Allocates, uses and frees within one call.
 export proc big.once(n: i64) -> i64 { let b = big.new(n); let a = big.last(b); a + big.end(b) }
 ";
-    std::fs::write(dir.path("big.vow"), src).expect("write");
-    let c = "#include \"big.h\"
+        std::fs::write(dir.path("big.vow"), src).expect("write");
+        let c = "#include \"big.h\"
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -572,6 +1033,15 @@ static long mib(void) {
     mach_msg_type_number_t n = TASK_VM_INFO_COUNT;
     if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&i, &n)) abort();
     return (long)(i.phys_footprint >> 20);
+}
+#elif defined _WIN32
+struct memory { unsigned long size, faults; size_t most, now, others[7]; };
+__declspec(dllimport) void *GetCurrentProcess(void);
+__declspec(dllimport) int K32GetProcessMemoryInfo(void *process, struct memory *to, unsigned long size);
+static long mib(void) {
+    struct memory m;
+    if (!K32GetProcessMemoryInfo(GetCurrentProcess(), &m, sizeof m)) abort();
+    return (long)(m.now >> 20);
 }
 #else
 #include <unistd.h>
@@ -585,8 +1055,8 @@ static long mib(void) {
 #endif
 #define N 6000000 /* 48 MB, and as much again while it grows */
 #define CHECK(c) do { if (!(c)) { printf(\"line %d: %ld MiB\\n\", __LINE__, mib()); exit(1); } } while (0)
-static void *once(void *p) { CHECK(big_once((long)p) == (long)p + 7); return NULL; }
-static void *make(void *p) { return big_new((long)p); }
+static void *once(void *p) { CHECK(big_once((intptr_t)p) == (intptr_t)p + 7); return NULL; }
+static void *make(void *p) { return big_new((intptr_t)p); }
 static void *with(void *(*f)(void *), void *p) {
     pthread_t t;
     void *out;
@@ -604,7 +1074,7 @@ int main(void) {
     CHECK(most < start + 400 && mib() < start + 60);
     // A value outlives the thread that made it, and is freed on another.
     big_Big *b[4];
-    for (int i = 0; i < 4; i++) b[i] = with(make, (void *)(long)(N + i));
+    for (int i = 0; i < 4; i++) b[i] = with(make, (void *)(intptr_t)(N + i));
     CHECK(mib() > start + 150);
     for (int i = 0; i < 4; i++) CHECK(big_last(b[i]) == 7 && big_end(b[i]) == N + i);
     CHECK(mib() < start + 60);
@@ -612,29 +1082,28 @@ int main(void) {
     for (int i = 0; i < 3000; i++) with(once, (void *)1000);
     CHECK(mib() < start + 60);
     pthread_t t[8];
-    for (int i = 0; i < 8; i++) if (pthread_create(&t[i], NULL, once, (void *)(long)(N / 4 + i))) abort();
+    for (int i = 0; i < 8; i++) if (pthread_create(&t[i], NULL, once, (void *)(intptr_t)(N / 4 + i))) abort();
     for (int i = 0; i < 8; i++) pthread_join(t[i], NULL);
     CHECK(mib() < start + 60);
     puts(\"fine\");
 }
 ";
-    std::fs::write(dir.path("main.c"), c).expect("write");
-    for options in [&[][..], &["--no-opt"]] {
-        let library = emit(&dir, "big.vow", "shared", options);
-        let exe = link(&dir, &dir.path("main.c"), &library, "main");
-        let out = run_cmd(&mut Command::new(&exe), TIME);
-        assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(0), "fine\n", ""), "{options:?}");
+        std::fs::write(dir.path("main.c"), c).expect("write");
+        for options in [&[][..], &["--no-opt"]] {
+            let library = emit(target, &dir, "big.vow", "shared", options);
+            let exe = link(target, &dir, &dir.path("main.c"), &library, "main");
+            let out = run_cmd(&mut c::command(target, &exe), TIME);
+            assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(0), "fine\n", ""), "{options:?}");
+        }
     }
 }
 
 /// A function of a library takes the place of none many arms jumps through a table, and the addresses in it depend on where the library is.
 #[test]
 fn a_match_with_many_arms() {
-    if none_here() {
-        return;
-    }
-    let dir = TempDir::new("arms");
-    let src = r#"
+    for target in targets() {
+        let dir = TempDir::new("arms");
+        let src = r#"
 type arms.Op { a, b, c, d, e, f }
 fn op(n: i64) -> arms.Op {
   if n == 0 { arms.Op.a } else { if n == 1 { arms.Op.b } else { if n == 2 { arms.Op.c } else {
@@ -649,32 +1118,34 @@ export proc arms.run(seed: i64, turns: i64) -> i64 {
   }
 }
 "#;
-    std::fs::write(dir.path("arms.vow"), src).expect("write");
-    let c = "#include \"arms.h\"\n#include <stdio.h>\nint main(void) { for (int i = 0; i < 40; i++) printf(\"%lld\\n\", (long long)arms_run(i, 25 * i)); }\n";
-    std::fs::write(dir.path("main.c"), c).expect("write");
-    let runs = [&["--no-opt"][..], &[]].map(|options| {
-        ["obj", "shared"].map(|kind| {
-            let library = emit(&dir, "arms.vow", kind, options);
-            let out = run_cmd(&mut Command::new(link(&dir, &dir.path("main.c"), &library, kind)), TIME);
-            assert_eq!((out.status, &out.stderr[..]), (Some(0), ""), "{kind} {options:?}");
-            out.stdout
-        })
-    });
-    assert_eq!(runs[0][0].lines().count(), 40);
-    assert!(runs.iter().flatten().all(|out| *out == runs[0][0]), "{runs:?}");
+        std::fs::write(dir.path("arms.vow"), src).expect("write");
+        let c = "#include \"arms.h\"\n#include <stdio.h>\nint main(void) { for (int i = 0; i < 40; i++) printf(\"%lld\\n\", (long long)arms_run(i, 25 * i)); }\n";
+        std::fs::write(dir.path("main.c"), c).expect("write");
+        let runs = [&["--no-opt"][..], &[]].map(|options| {
+            ["obj", "shared"].map(|kind| {
+                let library = emit(target, &dir, "arms.vow", kind, options);
+                let out = run_cmd(&mut c::command(target, &link(target, &dir, &dir.path("main.c"), &library, kind)), TIME);
+                assert_eq!((out.status, &out.stderr[..]), (Some(0), ""), "{kind} {options:?}");
+                out.stdout
+            })
+        });
+        assert_eq!(runs[0][0].lines().count(), 40);
+        assert!(runs.iter().flatten().all(|out| *out == runs[0][0]), "{runs:?}");
+    }
 }
 
 /// Where a process may have little address space, a library takes a part of it, or says that there is not enough.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_host_with_little_address_space() {
+    let target = native();
     let dir = TempDir::new("little");
     std::fs::write(dir.path("up.vow"), "export fn up.up(s: Str) -> Str { Str.push(s, '!') }").expect("write");
     let c = "#include \"up.h\"\n#include <stdio.h>\nint main(void) { size_t n = 0; char *s = up_up(\"a\", 1, &n); printf(\"%s %zu\\n\", s, n); }\n";
     std::fs::write(dir.path("main.c"), c).expect("write");
     for options in [&[][..], &["--no-opt"]] {
-        let up = emit(&dir, "up.vow", "shared", options);
-        let exe = link(&dir, &dir.path("main.c"), &up, "main");
+        let up = emit(target, &dir, "up.vow", "shared", options);
+        let exe = link(target, &dir, &dir.path("main.c"), &up, "main");
         let with = |kib: u32| run_cmd(Command::new("sh").arg("-c").arg(format!("ulimit -v {kib}; exec \"$0\"")).arg(&exe), TIME);
         for kib in [4 << 20, 1 << 20] {
             let out = with(kib);
@@ -690,11 +1161,9 @@ fn a_host_with_little_address_space() {
 /// tested it. A number with a condition is tested where it comes in.
 #[test]
 fn types_with_a_condition() {
-    if none_here() {
-        return;
-    }
-    let dir = TempDir::new("conditions");
-    let src = "import \"std/option.vow\";
+    for target in targets() {
+        let dir = TempDir::new("conditions");
+        let src = "import \"std/option.vow\";
 import \"std/vec.vow\";
 type Month = i64 where 1 <= self && self <= 12
 type Full : Own = vec.Vec(i64) where 0 < vec.len(self)
@@ -706,8 +1175,8 @@ export fn w.sure(o: option.Owned(Full)) -> Full { match o { some(v) => v, none =
 export fn w.first(ref v: Full) -> i64 { v[0] }
 export fn w.last(v: Full) -> i64 { let n = v[vec.len(v) - 1]; vec.drop(v); n }
 ";
-    std::fs::write(dir.path("w.vow"), src).expect("write");
-    let c = "#include \"w.h\"
+        std::fs::write(dir.path("w.vow"), src).expect("write");
+        let c = "#include \"w.h\"
 #include <stdio.h>
 #include <stdlib.h>
 int main(int argc, char **argv) {
@@ -721,24 +1190,27 @@ int main(int argc, char **argv) {
     return argc > 1 ? (int)w_next(atoi(argv[1])) : 0;
 }
 ";
-    std::fs::write(dir.path("main.c"), c).expect("write");
-    for options in [&[][..], &["--no-opt"]] {
-        let w = emit(&dir, "w.vow", "shared", options);
-        let exe = link(&dir, &dir.path("main.c"), &w, "main");
-        for (arg, status) in [("11", 12), ("0", 133), ("13", 133)] {
-            let out = run_cmd(Command::new(&exe).arg(arg), TIME);
-            assert_eq!((out.status, &out.stdout[..]), (Some(status), "77 77\n5 3\n1\n"), "{arg} {options:?}: {}", out.stderr);
+        std::fs::write(dir.path("main.c"), c).expect("write");
+        for options in [&[][..], &["--no-opt"]] {
+            let w = emit(target, &dir, "w.vow", "shared", options);
+            let exe = link(target, &dir, &dir.path("main.c"), &w, "main");
+            for (arg, status) in [("11", 12), ("0", 133), ("13", 133)] {
+                let out = run_cmd(c::command(target, &exe).arg(arg), TIME);
+                assert_eq!((out.status, &out.stdout[..]), (Some(status), "77 77\n5 3\n1\n"), "{arg} {options:?}: {}", out.stderr);
+            }
         }
     }
 }
 
 /// A function of a library takes the place of none in the C library, whatever it is called: the threads of the host still
 /// have their locks. In the header no name is one that C has, in the mode of each compiler.
+#[cfg(unix)]
 #[test]
 fn names_of_c_stay_those_of_c() {
     if none_here() {
         return;
     }
+    let target = native();
     let dir = TempDir::new("names");
     let headers = "#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n";
     std::fs::write(dir.path("headers.h"), headers).expect("write");
@@ -765,7 +1237,7 @@ fn names_of_c_stay_those_of_c() {
         src += &format!("export fn many{k}({}, box: t.Box, s: Str) -> Str {{ let box(n) = box; s }}\n", params.join(", "));
     }
     std::fs::write(dir.path("f.vow"), src).expect("write");
-    let shared = emit(&dir, "f.vow", "shared", &[]);
+    let shared = emit(target, &dir, "f.vow", "shared", &[]);
     let c = r#"#include "f.h"
 #include <pthread.h>
 #include <stdio.h>
@@ -790,7 +1262,7 @@ int main(void) {
 }
 "#;
     std::fs::write(dir.path("main.c"), c).expect("write");
-    let out = done(&mut Command::new(link(&dir, &dir.path("main.c"), &shared, "main")));
+    let out = done(&mut c::command(target, &link(target, &dir, &dir.path("main.c"), &shared, "main")));
     assert_eq!(out.stdout, "21 200000\n");
     for options in [&["-x", "c"][..], &["-x", "c", "-std=c99"], &["-x", "c", "-std=gnu17"], &["-x", "c++"], &["-x", "c++", "-std=c++11"]] {
         done(Command::new("cc").args(["-Wall", "-Wextra", "-Werror", "-fsyntax-only"]).args(options).arg(dir.path("f.h")));
@@ -805,11 +1277,15 @@ fn what_is_no_library() {
     let refused = |src: &str, code: &str, says: &str| {
         let dir = TempDir::new("refused");
         std::fs::write(dir.path("p.vow"), src).expect("write");
-        std::fs::write(dir.path("vow.pkg"), "package p\nversion 0.1.0\nffi\nlink q linux \"libq.so\" macos \"/q.dylib\"\n").expect("write");
+        std::fs::write(
+            dir.path("vow.pkg"),
+            "package p\nversion 0.1.0\nffi\nlink q linux \"libq.so\" macos \"/q.dylib\" windows \"q.dll\"\n",
+        )
+        .expect("write");
         let out = vow(&["build", s(&dir.path("p.vow")), "--emit", "obj", "--target", target]);
         assert_eq!(out.status, Some(1), "{}{}", out.stdout, out.stderr);
         assert!(out.stderr.contains(&format!("error[{code}]")) && out.stderr.contains(says), "{code} {says}: {}", out.stderr);
-        assert!(!dir.path("p.o").exists() && !dir.path("p.h").exists());
+        assert!(!c::emitted(target, &dir.path(""), "p", "obj").exists() && !dir.path("p.h").exists());
     };
     refused("proc main() { print_line(\"hello\"); }", "E4050", "exports none");
     refused("export fn a.b_c(n: i64) -> i64 { n }\nexport fn a_b.c(n: i64) -> i64 { n }", "E4051", "`p_a_b_c`");
@@ -835,7 +1311,7 @@ fn what_is_no_library() {
         assert!(out.stderr.contains(says), "{says}: {}", out.stderr);
     };
     usage(&["--emit", "exe"], "unknown kind of library `exe`");
-    for other in ["wasm", "web", "macos-x86_64", "windows-x86_64", "freebsd-x86_64", "wasi", "component"] {
+    for other in ["wasm", "web", "macos-x86_64", "freebsd-x86_64", "wasi", "component"] {
         usage(&["--emit", "lib", "--target", other], &format!("not for {other}"));
     }
     // Names that C has already, because of the name of the file.
@@ -855,7 +1331,7 @@ fn what_is_no_library() {
     std::fs::write(dir.path("p.h"), "int mine;\n").expect("write");
     usage(&["--emit", "obj", "--target", target], "not from `vow build`");
     assert_eq!(std::fs::read_to_string(dir.path("p.h")).expect("read"), "int mine;\n");
-    assert!(!dir.path("p.o").exists());
+    assert!(!c::emitted(target, &dir.path(""), "p", "obj").exists());
 }
 
 /// Every target gets its files on every machine, and the same ones each time.
@@ -864,7 +1340,7 @@ fn libraries_for_other_systems() {
     let dir = TempDir::new("cross");
     let src = "export proc f(n: i64) -> i64 { if n < 2 { n } else { par let a = f(n - 1), b = f(n - 2); a + b } }";
     std::fs::write(dir.path("p.vow"), src).expect("write");
-    for target in ["linux-x86_64", "linux-arm64", "macos-arm64"] {
+    for target in ["linux-x86_64", "linux-arm64", "macos-arm64", "windows-x86_64"] {
         for kind in ["obj", "lib", "shared"] {
             let read = |name: &str| {
                 let out = dir.path(name);
@@ -876,6 +1352,8 @@ fn libraries_for_other_systems() {
             let start: &[u8] = match (kind, target) {
                 ("lib", _) => b"!<arch>\n",
                 (_, "macos-arm64") => &[0xCF, 0xFA, 0xED, 0xFE],
+                ("obj", "windows-x86_64") => &[0x64, 0x86],
+                (_, "windows-x86_64") => b"MZ",
                 _ => b"\x7FELF",
             };
             assert!(bytes.starts_with(start), "{target} {kind}");
@@ -884,13 +1362,40 @@ fn libraries_for_other_systems() {
     }
 }
 
+/// A DLL has its import library beside it, which is written again with it, also when other functions are in it.
+#[test]
+fn the_import_library_follows_the_dll() {
+    let dir = TempDir::new("import");
+    for (src, names) in [
+        ("export fn f(n: i64) -> i64 { n }", &["p_f"][..]),
+        ("export fn g(n: i64) -> i64 { n }\nexport fn h() -> i64 { 1 }", &["p_g", "p_h"]),
+    ] {
+        std::fs::write(dir.path("p.vow"), src).expect("write");
+        let built = vow(&["build", s(&dir.path("p.vow")), "--emit", "shared", "--target", "windows-x86_64"]);
+        assert_eq!(built.status, Some(0), "{}", built.stderr);
+        assert!(
+            built.stdout.contains("p.dll (") && built.stdout.contains(" bytes), and p.h and p.dll.lib beside it\n"),
+            "{}",
+            built.stdout
+        );
+        let bytes = std::fs::read(dir.path("p.dll.lib")).expect("read");
+        assert!(bytes.starts_with(b"!<arch>\n"));
+        for name in ["p_f", "p_g", "p_h"] {
+            let symbol = format!("\0__imp_{name}\0");
+            assert_eq!(bytes.windows(symbol.len()).any(|w| w == symbol.as_bytes()), names.contains(&name), "{name}");
+        }
+    }
+}
+
 /// A terminal that a library holds stays so until the library lets go of it, or the process ends: not only until C runs again. The
 /// memory of the host is not that of the library, whose process that watches gives its own back.
+#[cfg(unix)]
 #[test]
 fn a_library_holds_a_terminal() {
     if none_here() {
         return;
     }
+    let target = native();
     let dir = TempDir::new("library");
     std::fs::write(
         dir.path("t.vow"),
@@ -915,9 +1420,9 @@ export proc t.runs() -> i64 { match process.run(process.shell(\"exit 7\")) { exi
     std::fs::write(dir.path("vow.pkg"), "package t\nversion 0.1.0\n").expect("write");
     std::fs::write(dir.path("main.c"), HOLDS).expect("write");
     for options in [&[][..], &["--no-opt"]] {
-        let library = emit(&dir, "t.vow", "shared", options);
-        let exe = link(&dir, &dir.path("main.c"), &library, "holds");
-        let out = run_cmd(&mut Command::new(exe), TIME);
+        let library = emit(target, &dir, "t.vow", "shared", options);
+        let exe = link(target, &dir, &dir.path("main.c"), &library, "holds");
+        let out = run_cmd(&mut c::command(target, &exe), TIME);
         assert_eq!(
             (out.status, &out.stdout[..], &out.stderr[..]),
             (Some(0), "before 1, held 1 0, a program 7, still 0, then 1, a process held 1 0, then 1\n", ""),
@@ -936,6 +1441,7 @@ fn who_watches_a_terminal_gives_back_the_memory_of_the_library() {
     if none_here() {
         return;
     }
+    let target = native();
     // Parts of the memory that lie next to each other are one.
     fn memory(process: &str) -> Vec<(u64, u64)> {
         let mut all: Vec<(u64, u64)> = Vec::new();
@@ -980,9 +1486,9 @@ export proc t.hold(ref path: Str) -> Bool {
     std::fs::write(dir.path("vow.pkg"), "package t\nversion 0.1.0\n").expect("write");
     std::fs::write(dir.path("main.c"), WATCHED).expect("write");
     for options in [&[][..], &["--no-opt"]] {
-        let library = emit(&dir, "t.vow", "shared", options);
-        let exe = link(&dir, &dir.path("main.c"), &library, "watched");
-        let mut host = Command::new(exe).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("start");
+        let library = emit(target, &dir, "t.vow", "shared", options);
+        let exe = link(target, &dir, &dir.path("main.c"), &library, "watched");
+        let mut host = c::command(target, &exe).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("start");
         let mut line = String::new();
         BufReader::new(host.stdout.take().expect("stdout")).read_line(&mut line).expect("a line");
         assert_eq!(line, "held 1\n", "{options:?}");
@@ -1050,11 +1556,13 @@ int main(void) {
 "#;
 
 /// What is written at the end waits for room when the other side does not read at once, though the output is one that does not wait.
+#[cfg(unix)]
 #[test]
 fn the_last_words_wait_for_room() {
     if none_here() {
         return;
     }
+    let target = native();
     let dir = TempDir::new("library");
     let holds = "import \"std/term.vow\";
 import \"std/fs.vow\";
@@ -1081,10 +1589,10 @@ export proc t.release() { term.release(); }
     std::fs::write(dir.path("vow.pkg"), "package t\nversion 0.1.0\n").expect("write");
     std::fs::write(dir.path("main.c"), FULL).expect("write");
     for options in [&[][..], &["--no-opt"]] {
-        let library = emit(&dir, "t.vow", "shared", options);
-        let exe = link(&dir, &dir.path("main.c"), &library, "full");
+        let library = emit(target, &dir, "t.vow", "shared", options);
+        let exe = link(target, &dir, &dir.path("main.c"), &library, "full");
         let pipe = dir.path(&format!("pipe{}", options.len()));
-        let out = run_cmd(Command::new(exe).arg(&pipe), TIME);
+        let out = run_cmd(c::command(target, &exe).arg(&pipe), TIME);
         assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(0), "held 1, found 1\n", ""), "{options:?}");
     }
 }
@@ -1186,11 +1694,9 @@ int main(void) {
 /// stack it starts with, which a library never sees.
 #[test]
 fn what_the_processor_has() {
-    if none_here() {
-        return;
-    }
-    let dir = project(
-        "import \"std/crypto/sha2.vow\";
+    for target in targets() {
+        let dir = project(
+            "import \"std/crypto/sha2.vow\";
 import \"std/crypto/hard.vow\";
 export proc one.has(what: i64) -> Bool { hard.has(what) }
 export proc one.hash(ref s: Str) -> i64 {
@@ -1205,20 +1711,21 @@ proc main() {
   Str.drop(s);
 }
 ",
-    );
-    // The first seven bytes of the hash, as Python's hashlib has them.
-    let hash = 48251377137743185_u64;
-    for options in [&[][..], &["--no-opt"]] {
-        let exe = dir.path("program");
-        let out = vow(&[&["build", s(&dir.path("all.vow")), "-o", s(&exe)], options].concat());
-        assert_eq!(out.status, Some(0), "{}{}", out.stdout, out.stderr);
-        let program = run_cmd(&mut Command::new(&exe), TIME);
-        assert!(program.stdout.ends_with(&format!(" {hash}\n")), "{}{}", program.stdout, program.stderr);
-        for kind in ["obj", "shared"] {
-            let library = emit(&dir, "all.vow", kind, options);
-            let exe = link(&dir, &source("processor.c"), &library, kind);
-            let out = run_cmd(&mut Command::new(&exe), TIME);
-            assert_eq!((out.status, &out.stdout, &out.stderr[..]), (Some(0), &program.stdout, ""), "{kind} {options:?}");
+        );
+        // The first seven bytes of the hash, as Python's hashlib has them.
+        let hash = 48251377137743185_u64;
+        for options in [&[][..], &["--no-opt"]] {
+            let exe = dir.path("program");
+            let out = vow(&[&["build", s(&dir.path("all.vow")), "--target", target, "-o", s(&exe)], options].concat());
+            assert_eq!(out.status, Some(0), "{}{}", out.stdout, out.stderr);
+            let program = run_cmd(&mut c::command(target, &exe), TIME);
+            assert!(program.stdout.ends_with(&format!(" {hash}\n")), "{}{}", program.stdout, program.stderr);
+            for kind in ["obj", "shared"] {
+                let library = emit(target, &dir, "all.vow", kind, options);
+                let exe = link(target, &dir, &source("processor.c"), &library, kind);
+                let out = run_cmd(&mut c::command(target, &exe), TIME);
+                assert_eq!((out.status, &out.stdout, &out.stderr[..]), (Some(0), &program.stdout, ""), "{kind} {options:?}");
+            }
         }
     }
 }

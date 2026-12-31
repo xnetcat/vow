@@ -197,6 +197,17 @@ pub(crate) fn emit_exit(asm: &mut Asm) {
     asm.bytes(&[0x0F, 0x0B]); // ud2
 }
 
+/// Ends the process behind a check that failed. All checks jump to this one place, each with another stack, so nothing can find the callers from here.
+/// Windows would look for them before it ends the process: a program has a handler that comes first, and a library says `int 29h`, for which nobody looks.
+pub(crate) fn emit_stop(asm: &mut Asm) {
+    if asm.windows.is_some() && x86c::is_library(asm) {
+        mov_r_imm(asm, RCX, 7, false); // FAST_FAIL_FATAL_APP_EXIT, as `abort` of C
+        asm.bytes(&[0xCD, 0x29]);
+    } else {
+        asm.bytes(&[0x0F, 0x0B]); // ud2
+    }
+}
+
 /// Whether the program ends through a routine.
 fn has_quit(asm: &Asm, uses: &Uses) -> bool {
     uses.prints() || uses.holds() || uses.foreign || x86mac::is_mac(asm) || asm.windows.is_some() || asm.bsd.is_some()
@@ -281,7 +292,11 @@ pub(crate) fn emit_runtime(asm: &mut Asm, uses: &Uses, rt: &Labels, place: Place
             // C may have output of its own. The host of a library may, too, but what it does at its end can wait for a thread that
             // waits for this one: that has the lock.
             alu_imm(asm, 4, Rm::R(RSP), -16);
-            x86c::libc(asm, "exit");
+            if asm.windows.is_some() {
+                x86win::exit_of_c(asm);
+            } else {
+                x86c::libc(asm, "exit");
+            }
         }
         emit_exit(asm);
     }

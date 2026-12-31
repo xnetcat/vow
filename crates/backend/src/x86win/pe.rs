@@ -1,4 +1,4 @@
-//! The file of a program for Windows (PE32+).
+//! The file of a program or of a shared library for Windows (PE32+).
 //!
 //! ```text
 //! .text    the code
@@ -43,9 +43,24 @@ pub(super) struct Program {
     pub(super) targets: Vec<u64>,
     pub(super) unchecked: u64,
     pub(super) unwind: Vec<Unwind>,
+    /// What Windows calls for an exception that gets to an [`Unwind::guard`].
+    pub(super) guard: Option<u64>,
     pub(super) state: u64,
     /// The bytes of the stack of the first thread.
     pub(super) stack: u64,
+    /// For a shared library.
+    pub(super) library: Option<Dll>,
+    /// Whether its libraries may be elsewhere than in the directory of the system.
+    pub(super) anywhere: bool,
+}
+
+pub(super) struct Dll {
+    /// The name of its file.
+    pub(super) name: String,
+    /// The functions by their names, and where they are in the code.
+    pub(super) exports: Vec<(String, u64)>,
+    /// What Windows calls when it loads and unloads the library.
+    pub(super) main: u64,
 }
 
 fn half(out: &mut Vec<u8>, v: u16) {
@@ -78,7 +93,7 @@ struct Data {
 }
 
 /// `at` is where it will be, and `text(x)` where byte `x` of the code is. The cookie is at the start of `.data`, whose place
-/// follows from the size of this: [`executable`] writes the address at `Data::cookie`.
+/// follows from the size of this: [`file_of`] writes the address at `Data::cookie`.
 fn read_only(p: &Program, at: u32, text: impl Fn(u64) -> u32) -> Data {
     let mut out = Vec::new();
     let here = |out: &Vec<u8>| at + out.len() as u32;
@@ -149,7 +164,9 @@ fn read_only(p: &Program, at: u32, text: impl Fn(u64) -> u32) -> Data {
     let mut fields = [0u8; 148];
     let mut set = |at: usize, v: &[u8]| fields[at..at + v.len()].copy_from_slice(v);
     set(0, &148u32.to_le_bytes());
-    set(78, &0x800u16.to_le_bytes()); // LOAD_LIBRARY_SEARCH_SYSTEM32 for the libraries above
+    if !p.anywhere {
+        set(78, &0x800u16.to_le_bytes()); // LOAD_LIBRARY_SEARCH_SYSTEM32 for the libraries above
+    }
     set(112, &(BASE + u64::from(at)).to_le_bytes());
     set(128, &(BASE + u64::from(table)).to_le_bytes());
     set(136, &(targets.len() as u64).to_le_bytes());
@@ -157,8 +174,11 @@ fn read_only(p: &Program, at: u32, text: impl Fn(u64) -> u32) -> Data {
     out.extend(fields);
     directories.push((10, config, 148));
 
-    let (functions, size) = unwinding(&mut out, p, at, text);
+    let (functions, size) = unwinding(&mut out, p, at);
     directories.push((3, functions, size));
+    if let Some(l) = &p.library {
+        directories.push(exports(&mut out, l, at, &text));
+    }
     Data {
         bytes: out,
         pointers,
@@ -168,51 +188,91 @@ fn read_only(p: &Program, at: u32, text: impl Fn(u64) -> u32) -> Data {
     }
 }
 
-/// What the unwinder reads: for each piece of code what its prologue did, and a sorted table of the pieces.
-fn unwinding(out: &mut Vec<u8>, p: &Program, at: u32, text: impl Fn(u64) -> u32) -> (u32, u32) {
+/// `IMAGE_EXPORT_DIRECTORY` with the functions in the order of their names, in which the loader looks for one.
+fn exports(out: &mut Vec<u8>, l: &Dll, at: u32, text: impl Fn(u64) -> u32) -> (usize, u32, u32) {
+    align(out, 4);
+    let start = at + out.len() as u32;
+    let mut sorted: Vec<&(String, u64)> = l.exports.iter().collect();
+    sorted.sort();
+    let count = sorted.len() as u32;
+    let (functions, names) = (start + 40, start + 40 + 4 * count);
+    let numbers = names + 4 * count;
+    let mut name = numbers + 2 * count;
+    [0, 0, 0, name, 1, count, count, functions, names, numbers].iter().for_each(|v| word(out, *v));
+    sorted.iter().for_each(|(_, f)| word(out, text(*f)));
+    name += l.name.len() as u32 + 1;
+    for (n, _) in &sorted {
+        word(out, name);
+        name += n.len() as u32 + 1;
+    }
+    (0..count).for_each(|k| half(out, k as u16));
+    [&l.name].into_iter().chain(sorted.iter().map(|(n, _)| n)).for_each(|n| out.extend(n.bytes().chain([0])));
+    (0, start, name - start)
+}
+
+/// For each piece of code where it starts and ends and where `add` has put what its prologue did, in the order of the code, which starts at `text`.
+/// `add` gets each text once, and whether its last four bytes say where [`Program::guard`] is.
+pub(super) fn pieces(p: &Program, text: u32, mut add: impl FnMut(&[u8], bool) -> u32) -> Vec<(u32, u32, u32)> {
     let mut known: HashMap<Vec<u8>, u32> = HashMap::new();
     let mut pieces: Vec<&Unwind> = p.unwind.iter().collect();
     pieces.sort_by_key(|u| u.start);
+    let one = |u: &Unwind| {
+        let guard = if u.guard { p.guard } else { None };
+        let info = unwind_info(&u.steps, guard.map(|g| text + g as u32));
+        let info = *known.entry(info).or_insert_with_key(|bytes| add(bytes, guard.is_some()));
+        (text + u.start as u32, text + u.end as u32, info)
+    };
+    pieces.into_iter().map(one).collect()
+}
+
+/// What the unwinder reads: for each piece of code what its prologue did, and a sorted table of the pieces.
+fn unwinding(out: &mut Vec<u8>, p: &Program, at: u32) -> (u32, u32) {
     let mut table = Vec::new();
-    for u in pieces {
-        align(out, 4);
-        let info = *known.entry(unwind_info(&u.steps)).or_insert_with_key(|bytes| {
-            let here = at + out.len() as u32;
-            out.extend(bytes);
-            here
-        });
-        [text(u.start as u64), text(u.end as u64), info].iter().for_each(|v| word(&mut table, *v));
-    }
     align(out, 4);
+    let all = pieces(p, TEXT, |bytes, _| {
+        let here = at + out.len() as u32;
+        out.extend(bytes);
+        here
+    });
+    all.iter().for_each(|(start, end, info)| [start, end, info].iter().for_each(|v| word(&mut table, **v)));
     let start = at + out.len() as u32;
     out.extend(&table);
     (start, table.len() as u32)
 }
 
-/// `UNWIND_INFO`: the steps of a prologue, the last one first.
-fn unwind_info(steps: &[(u8, Step)]) -> Vec<u8> {
+/// `UNWIND_INFO`: the steps of a prologue, the last one first, and what is called when an exception or a `longjmp` gets there.
+fn unwind_info(steps: &[(u8, Step)], guard: Option<u32>) -> Vec<u8> {
     let mut codes: Vec<u8> = Vec::new();
+    // What does not fit into 16 bits has a form of its own, with all 32.
+    let short = |n: i32, unit: i32| u16::try_from(n / unit).map_or((1, n.to_le_bytes().to_vec()), |n| (0, n.to_le_bytes().to_vec()));
     let mut frame = 0;
     for (at, step) in steps.iter().rev() {
         let (op, more) = match step {
-            Step::Push(r) => (r << 4, None),
+            Step::Push(r) => (r << 4, Vec::new()),
             Step::Frame => {
                 frame = RBP;
-                (3, None)
+                (3, Vec::new())
             }
-            Step::Lower(bytes) if *bytes <= 128 => (((*bytes / 8 - 1) as u8) << 4 | 2, None),
-            Step::Lower(bytes) => (1, Some((*bytes / 8) as u16)),
+            Step::Lower(bytes) if *bytes <= 128 => (((*bytes / 8 - 1) as u8) << 4 | 2, Vec::new()),
+            Step::Lower(bytes) => {
+                let (long, n) = short(*bytes, 8);
+                (long << 4 | 1, n)
+            }
+            Step::Float(r, at) => {
+                let (long, n) = short(*at, 16);
+                (r << 4 | (8 + long), n)
+            }
         };
         codes.extend([*at, op]);
-        if let Some(more) = more {
-            half(&mut codes, more);
-        }
+        codes.extend(more);
     }
     let count = (codes.len() / 2) as u8;
     let size = steps.iter().map(|s| s.0).max().unwrap_or(0);
-    let mut out = vec![1, size, count, frame];
+    // Version 1; UNW_FLAG_EHANDLER and UNW_FLAG_UHANDLER.
+    let mut out = vec![if guard.is_some() { 1 | 3 << 3 } else { 1 }, size, count, frame];
     out.extend(codes);
     align(&mut out, 4);
+    guard.iter().for_each(|g| word(&mut out, *g));
     out
 }
 
@@ -240,7 +300,8 @@ struct Section {
     flags: u32,
 }
 
-pub(super) fn executable(p: &Program) -> Result<Vec<u8>, BackendError> {
+/// The program, or the shared library.
+pub(super) fn file_of(p: &Program) -> Result<Vec<u8>, BackendError> {
     let limit = || BackendError::limit("the program exceeds the code size limit");
     let size = |bytes: &[u8]| u32::try_from(bytes.len()).ok().filter(|n| *n < 1 << 30).ok_or_else(limit);
     let mut code = p.code.clone();
@@ -269,10 +330,11 @@ pub(super) fn executable(p: &Program) -> Result<Vec<u8>, BackendError> {
         Section { name: b".data\0\0\0", at: data_at, size: state, bytes: COOKIE.to_le_bytes().to_vec(), flags: 0xC000_0040 }, // data: read, write
         whole(b".reloc\0\0", reloc_at, relocs, 0x4200_0040), // data: read, and not needed later
     ];
-    Ok(file(&sections, &directories, p.stack))
+    Ok(file(&sections, &directories, p.stack, p.library.as_ref().map(|l| TEXT + l.main as u32)))
 }
 
-fn file(sections: &[Section], directories: &[(u32, u32); 16], stack: u64) -> Vec<u8> {
+/// `library`: this is one, and what Windows calls when it loads it.
+fn file(sections: &[Section], directories: &[(u32, u32); 16], stack: u64, library: Option<u32>) -> Vec<u8> {
     let on_disk = |s: &Section| (s.bytes.len() as u32).next_multiple_of(FILE);
     let last = sections.last().expect("there are four");
     let mut out = b"MZ".to_vec();
@@ -283,12 +345,12 @@ fn file(sections: &[Section], directories: &[(u32, u32); 16], stack: u64) -> Vec
     half(&mut out, sections.len() as u16);
     [0, 0, 0].iter().for_each(|v| word(&mut out, *v)); // no date, so that the same program is the same file; no symbols
     half(&mut out, 240);
-    half(&mut out, 0x22); // an executable, which may be above 2 GiB
+    half(&mut out, if library.is_some() { 0x2022 } else { 0x22 }); // an executable or a library, which may be above 2 GiB
 
     half(&mut out, 0x20B);
     half(&mut out, 0);
     let initialised = sections[1..].iter().map(on_disk).sum();
-    for v in [on_disk(&sections[0]), initialised, 0, TEXT, TEXT] {
+    for v in [on_disk(&sections[0]), initialised, 0, library.unwrap_or(TEXT), TEXT] {
         word(&mut out, v); // the last but one: where the program starts
     }
     long(&mut out, BASE);
@@ -323,4 +385,18 @@ fn file(sections: &[Section], directories: &[(u32, u32); 16], stack: u64) -> Vec
     }
     align(&mut out, FILE as usize);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What does not fit into 16 bits is written with 32, and the steps are in the order in which they are undone.
+    #[test]
+    fn the_steps_of_a_large_frame() {
+        let small = unwind_info(&[(1, Step::Push(RBP)), (0, Step::Lower(4096)), (0, Step::Float(6, 32))], None);
+        assert_eq!(small, [1, 1, 5, 0, 0, 0x68, 2, 0, 0, 0x01, 0, 2, 1, 0x50, 0, 0]);
+        let large = unwind_info(&[(0, Step::Lower(0x90000)), (0, Step::Float(15, 0x110010))], None);
+        assert_eq!(large, [1, 0, 6, 0, 0, 0xF9, 0x10, 0, 0x11, 0, 0, 0x11, 0, 0, 9, 0]);
+    }
 }

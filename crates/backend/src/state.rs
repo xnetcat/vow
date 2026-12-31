@@ -81,6 +81,10 @@ pub(crate) mod x86 {
         PIPE = PAGE + 1160, 8;
         /// On Windows, how far from `gs` a thread finds its block (`x86win.rs`; `SLOT` of `system.rt` is the same place).
         SLOT = PAGE + 3072, 8;
+        /// On Windows, in a program that calls C (`x86c.rs`): the registers of `x86.rs`, and the thread that runs the program, if it has only one.
+        /// Elsewhere these are in the other page.
+        FOREIGN_MEMORY = PAGE + 3080, 8 * crate::x86c::KEPT.len() as i64;
+        FOREIGN_THREAD = PAGE + 3120, 8;
     }
 }
 

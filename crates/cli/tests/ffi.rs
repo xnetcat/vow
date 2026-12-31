@@ -1,7 +1,6 @@
 //! Programs that call C (docs/FFI.md). The C side, `ffi/lib.c`, is compiled by the C compiler of the system, so that its
-//! convention is the one that counts, and the programs run with the shared library that it makes.
-// Not on Windows, where a program cannot call C yet.
-#![cfg(unix)]
+//! convention is the one that counts, and the programs run with the shared library that it makes. On Linux the programs for Windows run
+//! too (`common/c.rs`).
 
 mod common;
 use common::*;
@@ -12,27 +11,29 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 /// The name of this system in a `link` line.
-const SYSTEM: &str = if cfg!(target_os = "macos") { "macos" } else { "linux" };
+const SYSTEM: &str = if cfg!(target_os = "macos") {
+    "macos"
+} else if cfg!(windows) {
+    "windows"
+} else {
+    "linux"
+};
 
-/// The shared library of `ffi/lib.c`.
-fn library() -> &'static Path {
-    static LIBRARY: OnceLock<PathBuf> = OnceLock::new();
+/// Where the shared libraries of `ffi/lib.c` are, and their `link` line.
+fn library() -> &'static (PathBuf, String) {
+    static LIBRARY: OnceLock<(PathBuf, String)> = OnceLock::new();
     LIBRARY.get_or_init(|| {
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ffi");
         std::fs::create_dir_all(&dir).expect("directory");
-        let file = dir.join("libtest.so");
-        let source = root().join("crates/cli/tests/ffi/lib.c");
         // Without optimisation too much would be on the stack, and with more of it calls could disappear.
-        let mut cc = Command::new("cc");
-        if cfg!(target_os = "macos") {
-            // One file for both processors.
-            cc.args(["-arch", "arm64", "-arch", "x86_64"]);
-        }
-        cc.args(["-shared", "-fPIC", "-O1", "-pthread", "-o"]).arg(&file).arg(source);
-        let out = run_cmd(&mut cc, Duration::from_secs(60));
-        assert_eq!(out.status, Some(0), "cc: {}", out.stderr);
-        file
+        let line = c::library(&dir, "test", &root().join("crates/cli/tests/ffi/lib.c"), &["-O1"]);
+        (dir, line)
     })
+}
+
+/// The file of `ffi/lib.c` for this system.
+fn file() -> PathBuf {
+    library().0.join(if cfg!(windows) { "test.dll" } else { "libtest.so" })
 }
 
 /// A package `t` with `lines` in its manifest and the program `src`.
@@ -48,7 +49,7 @@ impl Project {
 
     /// With the library of the tests.
     fn with_library(src: &str) -> Project {
-        Project::new(&format!("ffi\nlink test {SYSTEM} \"{}\"\n", s(library())), src)
+        Project::new(&format!("ffi\n{}", library().1), src)
     }
 
     fn vow(&self, args: &[&str]) -> Out {
@@ -56,16 +57,17 @@ impl Project {
         vow(&[&args[..1], &[s(&file)], &args[1..]].concat())
     }
 
-    /// What the program does, built without and with the optimiser: the same. On a Mac with Rosetta also as a program
-    /// for Intel.
+    /// What the program does, built without and with the optimiser: the same. On a Mac with Rosetta also as a program for Intel, and on
+    /// Linux as one for Windows.
     fn run(&self) -> Out {
-        if rosetta() {
-            let (here, there) = (self.run_on(native()), self.run_on("macos-x86_64"));
-            assert_eq!((here.status, &here.stdout), (there.status, &there.stdout), "on Intel: {}", there.stderr);
-            assert_eq!(here.stderr.is_empty(), there.stderr.is_empty(), "on Intel: {}", there.stderr);
-            return here;
+        let here = self.run_on(native());
+        for target in c::targets().into_iter().skip(1) {
+            let there = self.run_on(target);
+            // A process that a signal ended has no status.
+            assert_eq!((here.status, &here.stdout), (there.status, &there.stdout), "{target}: {}", there.stderr);
+            assert_eq!(here.stderr.is_empty(), there.stderr.is_empty(), "{target}: {}", there.stderr);
         }
-        self.run_on(native())
+        here
     }
 
     fn run_on(&self, target: &str) -> Out {
@@ -73,7 +75,7 @@ impl Project {
             let exe = self.0.path(&format!("{target}{}", options.len()));
             let out = self.vow(&[&["build", "--target", target, "-o", s(&exe)], options].concat());
             assert_eq!(out.status, Some(0), "{}{}", out.stdout, out.stderr);
-            run_cmd(&mut Command::new(exe), Duration::from_secs(60))
+            run_cmd(&mut c::command(target, &exe), Duration::from_secs(60))
         };
         let (plain, out) = (run(&["--no-opt"]), run(&[]));
         // The loader says which file it is, and more.
@@ -160,7 +162,19 @@ fn texts_in_read_only_pages(for_c: bool, starts_again: bool) {
   }
 }"#
     } else {
-        "proc again(me: Str) { Str.drop(me); }"
+        ""
+    };
+    let start = if starts_again {
+        r#"      match env.strings("/proc/self/cmdline") {
+        ok(names) => match names {
+          cons(me, rest) => { text.drop_list(rest); again(me) },
+          nil => print_line("no name"),
+        },
+        error(code) => print_line("no name"),
+      }
+"#
+    } else {
+        ""
     };
     let process = if starts_again { "import \"std/process.vow\";" } else { "" };
     let src = format!(
@@ -187,14 +201,7 @@ proc main() {{
     _ => {{
       let sum = loop (i: i64 = 0, sum: i64 = 0) -> i64 {{ if i in 0..70 {{ continue(i + 1, sum + t.len(WORDS[i])) }} else {{ break(sum) }} }};
 {literals}      print_line(sum);
-      match env.strings("/proc/self/cmdline") {{
-        ok(names) => match names {{
-          cons(me, rest) => {{ text.drop_list(rest); again(me) }},
-          nil => print_line("no name"),
-        }},
-        error(code) => print_line("no name"),
-      }}
-    }},
+{start}    }},
   }}
 }}
 "#,
@@ -202,7 +209,13 @@ proc main() {{
     );
     let sum = 250 * 251 / 2;
     let rest = if starts_again { "a value\none argument\nended with 0\n" } else { "" };
-    Project::new("ffi\n", &src).gives(Some(0), &format!("{sum}\n{rest}"), "");
+    let (p, want) = (Project::new("ffi\n", &src), format!("{sum}\n{rest}"));
+    if for_c {
+        return p.gives(Some(0), &want, "");
+    }
+    // `host.c` starts no programs.
+    let out = p.run_on(native());
+    assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(0), &want[..], ""));
 }
 
 #[test]
@@ -343,7 +356,7 @@ fn a_wrong_library_or_symbol_is_found_before_the_program_starts() {
     assert!(out.status != Some(0) && out.stdout.is_empty(), "{:?} {}", out.status, out.stdout);
     assert!(out.stderr.contains("/no/such/library.so"), "{}", out.stderr);
     // The library is there, and the function is not in it.
-    let out = Project::new(&format!("ffi\nlink nothing {SYSTEM} \"{}\"\n", s(library())), src).run();
+    let out = Project::new(&format!("ffi\nlink nothing {SYSTEM} \"{}\"\n", s(&file()).replace('\\', "/")), src).run();
     assert!(out.status != Some(0) && out.stdout.is_empty(), "{:?} {}", out.status, out.stdout);
     assert!(out.stderr.contains("no_such_function"), "{}", out.stderr);
 }
@@ -469,7 +482,7 @@ proc main() { let got(r, b) = t.open(1, Bytes.new(16, 0)); print_line($\"{r} {b[
     ] {
         let p = |at: i64| {
             Project::with_library(&format!(
-                "{s}\n{constants}\nextern \"C\" proc t.f({params}) -> c.long = \"c\" \"getpid\";
+                "{s}\n{constants}\nextern \"C\" proc t.f({params}) -> c.long = \"test\" \"zero\";
 proc main() {{ let got({names}) = t.f({args}); print_line(b[{at}]); Bytes.drop(b); }}"
             ))
         };
@@ -485,7 +498,7 @@ proc main() {{ let got({names}) = t.f({args}); print_line(b[{at}]); Bytes.drop(b
     ] {
         let p = |at: i64| {
             Project::with_library(&format!(
-                "{s}\n{constants}\nextern \"C\" proc t.f({params}) = \"c\" \"getpid\";
+                "{s}\n{constants}\nextern \"C\" proc t.f({params}) = \"test\" \"zero\";
 proc main() {{ let b = t.f({args}); print_line(b[{at}]); Bytes.drop(b); }}"
             ))
         };
@@ -552,7 +565,7 @@ proc main() {{ t.pair({none}, proc(p) => print_line(p.a + p.b)) }}"
 fn constants_and_names_of_arguments() {
     let abs = "extern \"C\" proc t.abs(n: c.int) -> c.int where n < LIMIT = \"c\" \"abs\";";
     let set =
-        "extern \"C\" proc t.set(ref from: Bytes(t.SIZE), to: c.inout(Bytes(n)), n: c.size) -> c.long where n <= LIMIT = \"c\" \"getpid\";";
+        "extern \"C\" proc t.set(ref from: Bytes(t.SIZE), to: c.inout(Bytes(n)), n: c.size) -> c.long where n <= LIMIT = \"test\" \"zero\";";
     let p = |src: &str| Project::with_library(&format!("const LIMIT: i64 = 8;\nconst t.SIZE: i64 = LIMIT - 4;\nconst n: i64 = 4;\n{src}"));
     p(&format!("{abs}\nproc main() {{ print_line(t.abs(n = -5) + t.abs(LIMIT - 1)); }}")).gives(Some(0), "12\n", "");
     p(&format!("{abs}\nproc main() {{ print_line(t.abs(LIMIT)); }}")).refused("E2035", "8 < 8");
@@ -564,7 +577,7 @@ fn constants_and_names_of_arguments() {
     ))
     .gives(Some(0), "7\n", "");
     // The names of the parameters are those of the type of the results, too.
-    let sized = "extern \"C\" proc t.fill(m: c.size, b: c.inout(Bytes(m))) -> c.long = \"c\" \"getpid\";";
+    let sized = "extern \"C\" proc t.fill(m: c.size, b: c.inout(Bytes(m))) -> c.long = \"test\" \"zero\";";
     let size = |of: &str| {
         p(&format!("{sized}\nproc last(r: t.fill.Result({of})) -> i64 {{ let got(_, b) = r; let x = b[3]; Bytes.drop(b); x }}\nproc main() {{ print_line(last(t.fill(m = 4, b = Bytes.new(4, 7)))); }}"))
     };
@@ -605,25 +618,25 @@ fn narrow_numbers_are_what_they_were() {
     values.extend([0, 1, -1, 200, -56]);
     values.sort_unstable();
     values.dedup();
-    let (mut c, mut vow, mut main, mut expected) = (String::new(), String::new(), String::new(), String::new());
+    let (mut c, mut vow, mut main, mut expected) = (String::from("#include <stdint.h>\n"), String::new(), String::new(), String::new());
     let (mut plain, mut cases) = (String::new(), 0);
     for (name, in_c, min, max) in types {
         // `rest` is in the bits that do not count.
         c += &format!(
             "typedef {in_c} T_{name}; typedef struct {{ T_{name} a, b, c; }} S_{name}; typedef T_{name} (*F_{name})(T_{name}, T_{name});
-T_{name} one_{name}(long long v, long long rest) {{ return (T_{name})(v + rest); }}
-T_{name} two_{name}(long long v, long long rest, T_{name} *o, T_{name} *io) {{ T_{name} was = *io; *o = *io = (T_{name})(v + rest); return was; }}
+T_{name} one_{name}(int64_t v, int64_t rest) {{ return (T_{name})(v + rest); }}
+T_{name} two_{name}(int64_t v, int64_t rest, T_{name} *o, T_{name} *io) {{ T_{name} was = *io; *o = *io = (T_{name})(v + rest); return was; }}
 S_{name} three_{name}(S_{name} s) {{ S_{name} r = {{ s.c, s.a, s.b }}; return r; }}
-long long same_{name}(T_{name} v, long long w) {{ return v == w; }}
-T_{name} back_{name}(F_{name} f, long long v, long long rest) {{ return f((T_{name})(v + rest), (T_{name})v); }}\n"
+int64_t same_{name}(T_{name} v, int64_t w) {{ return v == w; }}
+T_{name} back_{name}(F_{name} f, int64_t v, int64_t rest) {{ return f((T_{name})(v + rest), (T_{name})v); }}\n"
         );
         vow += &format!(
             "extern \"C\" type t.S_{name} {{ s_{name}(a: c.{name}, b: c.{name}, c: c.{name}) }}
-extern \"C\" proc t.one_{name}(v: c.long, rest: c.long) -> c.{name} = \"narrow\" \"one_{name}\";
-extern \"C\" proc t.two_{name}(v: c.long, rest: c.long, o: c.out(c.{name}), io: c.inout(c.{name})) -> c.{name} = \"narrow\" \"two_{name}\";
+extern \"C\" proc t.one_{name}(v: i64, rest: i64) -> c.{name} = \"narrow\" \"one_{name}\";
+extern \"C\" proc t.two_{name}(v: i64, rest: i64, o: c.out(c.{name}), io: c.inout(c.{name})) -> c.{name} = \"narrow\" \"two_{name}\";
 extern \"C\" proc t.three_{name}(s: t.S_{name}) -> t.S_{name} = \"narrow\" \"three_{name}\";
-extern \"C\" proc t.same_{name}(v: c.{name}, w: c.long) -> c.long = \"narrow\" \"same_{name}\";
-extern \"C\" proc t.back_{name}(f: proc(a: c.{name}, b: c.{name}) -> c.{name}, v: c.long, rest: c.long) -> c.{name} = \"narrow\" \"back_{name}\";
+extern \"C\" proc t.same_{name}(v: c.{name}, w: i64) -> i64 = \"narrow\" \"same_{name}\";
+extern \"C\" proc t.back_{name}(f: proc(a: c.{name}, b: c.{name}) -> c.{name}, v: i64, rest: i64) -> c.{name} = \"narrow\" \"back_{name}\";
 proc hear_{name}(a: {of}, b: {of}) -> {of} {{ print_line($\"heard {{a}} {{b}}\"); a }}\n",
             of = if name == "bool" { "Bool" } else { "i64" }
         );
@@ -654,15 +667,7 @@ proc hear_{name}(a: {of}, b: {of}) -> {of} {{ print_line($\"heard {{a}} {{b}}\")
     let dir = TempDir::new("narrow");
     std::fs::write(dir.path("narrow.c"), c).expect("write");
     for level in ["-O0", "-O2"] {
-        let library = dir.path(&format!("libnarrow{level}.so"));
-        let mut cc = Command::new("cc");
-        if cfg!(target_os = "macos") {
-            cc.args(["-arch", "arm64", "-arch", "x86_64"]);
-        }
-        cc.args(["-shared", "-fPIC", level, "-o"]).arg(&library).arg(dir.path("narrow.c"));
-        let out = run_cmd(&mut cc, Duration::from_secs(60));
-        assert_eq!(out.status, Some(0), "cc: {}", out.stderr);
-        let lines = format!("ffi\nlink narrow {SYSTEM} \"{}\"\n", s(&library));
+        let lines = format!("ffi\n{}", c::library(&dir.0, "narrow", &dir.path("narrow.c"), &[level]));
         Project::new(&lines, &format!("{vow}{plain}proc main() {{ {main}}}")).gives(Some(0), &expected, "");
     }
 }
@@ -784,7 +789,15 @@ fn the_example_of_the_guide() {
     let guide = std::fs::read_to_string(root().join("docs/FFI.md")).expect("read");
     let blocks: Vec<&str> = guide.split("```").skip(1).step_by(2).filter_map(|b| b.strip_prefix("text\n")).collect();
     let dir = TempDir::new("ffi");
-    std::fs::write(dir.path("vow.pkg"), blocks[0]).expect("write");
+    // Windows has no zlib.
+    let crc =
+        "unsigned long crc32(unsigned long h, const unsigned char *p, unsigned n) {\n    h = ~h;\n    while (n--) {\n        h ^= *p++;\n\
+               \x20       for (int k = 0; k < 8; k++) h = h >> 1 ^ (h & 1 ? 0xEDB88320u : 0);\n    }\n    return ~h;\n}\n";
+    std::fs::write(dir.path("z.c"), crc).expect("write");
+    let line = if cfg!(windows) { c::library(&dir.0, "z", &dir.path("z.c"), &[]) } else { String::new() };
+    let manifest =
+        if cfg!(windows) { blocks[0].replace(blocks[0].lines().last().expect("a line"), line.trim_end()) } else { blocks[0].to_string() };
+    std::fs::write(dir.path("vow.pkg"), manifest).expect("write");
     std::fs::write(dir.path("count.vow"), blocks[1]).expect("write");
     let out = vow(&["run", s(&dir.path("count.vow"))]);
     assert_eq!((out.status, &out.stderr[..]), (Some(0), ""));
@@ -792,6 +805,20 @@ fn the_example_of_the_guide() {
     let out = vow(&["check", s(&dir.path("count.vow"))]);
     let lines = |s: &str| s.lines().skip_while(|l| !l.starts_with("assumed")).map(str::to_string).collect::<Vec<_>>();
     assert_eq!(lines(blocks[3]), lines(&out.stdout));
+}
+
+/// `vow test` builds the tests of a program for this system, and those can call C.
+#[test]
+fn tests_that_call_c() {
+    let dir = TempDir::new("ffi");
+    std::fs::write(dir.path("vow.pkg"), "package t\nversion 0.1.0\nffi\n").expect("write");
+    let src = "extern \"C\" proc c.abs(n: c.int) -> c.int = \"c\" \"abs\";\nproc test.good() -> Bool { c.abs(-7) == 7 }\n\
+               proc test.bad() -> Bool { c.abs(-7) == -7 }\n";
+    std::fs::write(dir.path("t.vow"), src).expect("write");
+    let out = vow(&["test", s(&dir.path("t.vow"))]);
+    assert_eq!(out.status, Some(1), "{}{}", out.stdout, out.stderr);
+    let said = out.stdout + &out.stderr;
+    assert!(said.contains("test.good") && said.contains("test.bad") && said.contains("1 passed"), "{said}");
 }
 
 /// An exception of C++ stops at a proc: the program ends, and the `catch` further out does not run.
@@ -803,19 +830,18 @@ extern "C" void thrower(void) { throw 1; }
 extern "C" int catches(void (*f)(void)) { try { f(); } catch (...) { return 1; } return 0; }
 "#;
     std::fs::write(dir.path("throw.cpp"), throw).expect("write");
-    let library = dir.path("libthrow.so");
-    let out =
-        run_cmd(Command::new("c++").args(["-shared", "-fPIC", "-o"]).arg(&library).arg(dir.path("throw.cpp")), Duration::from_secs(60));
-    assert_eq!(out.status, Some(0), "c++: {}", out.stderr);
+    let library = c::shared(native(), &dir.0, "throw", &dir.path("throw.cpp"), &["-fexceptions"]);
     let src = r#"
 extern "C" proc t.thrower() = "throw" "thrower";
 extern "C" proc t.catches(f: proc(none: c.int) -> Unit) -> c.int = "throw" "catches";
 proc through(none: i64) -> Unit { t.thrower(); }
 proc main() -> i64 { print_line("before"); let n = t.catches(through); print_line("after"); n }
 "#;
-    let out = Project::new(&format!("ffi\nlink throw {SYSTEM} \"{}\"\n", s(&library)), src).run();
-    assert!(out.status.is_none() && !out.stdout.contains("after"), "{:?} {}", out.status, out.stdout);
-    assert!(out.stderr.contains("terminat"), "{}", out.stderr);
+    let out = Project::new(&format!("ffi\nlink throw {SYSTEM} \"{}\"\n", s(&library).replace('\\', "/")), src).run_on(native());
+    let (status, says) =
+        if cfg!(windows) { (Some(133), "an exception or a longjmp of C reached a call of the program\n") } else { (None, "terminat") };
+    assert_eq!((out.status, out.stdout.contains("after")), (status, false), "{}", out.stdout);
+    assert!(out.stderr.contains(says), "{}", out.stderr);
 }
 
 /// The example with the SQLite of the system.
@@ -838,7 +864,7 @@ fn the_example_with_sqlite() {
 #[test]
 fn the_example_with_a_window() {
     let main = root().join("examples/cocoa/main.vow");
-    if SYSTEM == "linux" {
+    if SYSTEM != "macos" {
         let out = vow(&["check", s(&main)]);
         assert_eq!(out.status, Some(0), "{}", out.stderr);
         return;
@@ -887,12 +913,10 @@ fn other_targets() {
     let build = |target: &str| p.vow(&["build", "--target", target, "-o", s(&p.0.path("other"))]);
     let out = build("wasm");
     assert!(out.status == Some(1) && out.stderr.contains("error[E3900]"), "{}", out.stderr);
-    let out = build("windows-x86_64");
-    assert!(out.status == Some(1) && out.stderr.contains("error[E4070]"), "{}", out.stderr);
     let out = build("freebsd-x86_64");
     let said = "error[E3900]: `t.abs` is a function of C, and a program for FreeBSD cannot call C yet";
     assert!(out.status == Some(1) && out.stderr.contains(said), "{}", out.stderr);
-    for target in ["linux-x86_64", "linux-arm64", "macos-arm64", "macos-x86_64"] {
+    for target in ["windows-x86_64", "linux-x86_64", "linux-arm64", "macos-arm64", "macos-x86_64"] {
         let out = build(target);
         assert_eq!(out.status, Some(0), "{target}: {}", out.stderr);
     }
@@ -900,6 +924,7 @@ fn other_targets() {
 
 /// What C holds back is written once: a process that could not become the other program ends without it.
 #[test]
+#[cfg(unix)]
 fn a_program_that_does_not_start_writes_nothing_of_c() {
     let src = r#"
 import "std/process.vow";
@@ -919,7 +944,8 @@ proc main() -> i64 {
 }
 "#;
     // C writes at the end, after all that Vow writes.
-    Project::new("ffi\n", src).gives(Some(0), "2\n2\nheld back\n", "");
+    let out = Project::new("ffi\n", src).run_on(native());
+    assert_eq!((out.status, &out.stdout[..]), (Some(0), "2\n2\nheld back\n"), "{}", out.stderr);
 }
 
 /// A `float` of C is an `f64` in Vow, and an `f32` goes there and comes back as it is.
@@ -934,4 +960,246 @@ proc main() {
 }
 "#;
     assert_eq!(Project::with_library(src).run().stdout, "0.05 8388608.0 -0.0 inf 1.0e-45 true\n");
+}
+
+/// The programs for Windows that run here: all on Windows, and on Linux where `common/c.rs` can.
+fn on_windows() -> bool {
+    c::targets().contains(&"windows-x86_64")
+}
+
+const LONGS: &str = r#"
+extern "C" type t.Around { around(a: c.schar, n: c.long, b: c.schar) }
+extern "C" proc t.same(n: c.long) -> c.long = "test" "same_long";
+extern "C" proc t.usame(n: c.ulong) -> c.long = "test" "same_long";
+extern "C" proc t.largest() -> c.ulong = "test" "largest";
+extern "C" proc t.turn(a: t.Around) -> t.Around = "test" "turn_around";
+extern "C" proc t.size(a: c.in(t.Around)) -> c.int = "test" "size_of_around";
+extern "C" proc t.out(n: c.out(c.long), m: c.out(c.ulong)) = "test" "long_out";
+extern "C" proc t.in(n: c.in(c.long)) -> c.int = "test" "long_in";
+extern "C" proc t.change(n: c.inout(c.long)) = "test" "long_change";
+extern "C" proc t.ask(f: proc(n: c.long) -> c.long) -> c.long = "test" "ask_long";
+"#;
+
+/// The same program has a `long` of 32 bits on Windows and of 64 elsewhere, in structs, too.
+#[test]
+fn a_long_is_as_wide_as_that_of_c() {
+    let src = format!(
+        "{LONGS}proc main() {{
+  let around(a, n, b) = t.turn(t.Around.around(1, 2147483647, 2));
+  print_line($\"{{a}} {{n}} {{b}} {{t.size(t.Around.around(1, -2147483648, 3))}}\");
+  print_line($\"{{t.same(-2147483648)}} {{t.same(2147483647)}} {{t.largest()}} {{t.in(-8)}} {{t.change(-2147483647)}}\");
+  let got(n, m) = t.out();
+  print_line($\"{{n}} {{m}} {{t.ask(proc(n) => n * 2)}}\");
+}}"
+    );
+    let p = Project::with_library(&src);
+    for target in c::targets() {
+        let (size, largest) = if target == "windows-x86_64" { (12403, "4294967295") } else { (24803, "-1") };
+        let out = p.run_on(target);
+        let want = format!("2 -2147483647 1 {size}\n-2147483648 2147483647 {largest} 1 -2147483648\n-7 4000000000 -10\n");
+        assert_eq!((out.status, &out.stdout[..]), (Some(0), &want[..]), "{target}: {}", out.stderr);
+    }
+}
+
+/// A number that does not fit into 32 bits gets to C as it is, or, on Windows, ends the program: never another number.
+#[test]
+fn a_number_that_does_not_fit_into_a_long_ends_the_program() {
+    for (call, value) in [
+        ("t.same(big(2147483648))", "2147483648"),
+        ("t.same(big(-2147483649))", "-2147483649"),
+        ("t.usame(big(4294967296))", "4294967296"),
+        ("t.usame(big(-1))", "-1"),
+        ("t.turn(t.Around.around(1, big(4294967296), 2)).n", "-4294967296"),
+        ("t.size(t.Around.around(1, big(4294967296), 2))", "24802"),
+        ("t.in(big(4294967288))", "0"),
+        ("t.change(big(4294967296))", "4294967295"),
+        ("t.ask(proc(n) => 4294967296)", "4294967296"),
+    ] {
+        let src = format!("{LONGS}proc big(n: i64) -> i64 {{ n }}\nproc main() {{ print_line(\"before\"); print_line({call}); }}");
+        let p = Project::with_library(&src);
+        for target in c::targets() {
+            let out = p.run_on(target);
+            if target == "windows-x86_64" {
+                assert_eq!((out.status, &out.stdout[..]), (Some(133), "before\n"), "{call}: {}", out.stderr);
+                let says = if call.contains("ask") {
+                    "a proc that C called gave a number that does not fit the type in C\n"
+                } else {
+                    "a number does not fit into a `long` of C, which has 32 bits on Windows\n"
+                };
+                assert!(out.stderr.contains(says), "{}", out.stderr);
+            } else {
+                assert_eq!((out.status, out.stdout), (Some(0), format!("before\n{value}\n")), "{call}: {}", out.stderr);
+            }
+        }
+    }
+}
+
+/// `exit` in C ends the process with that status, and what the program had held back is not written (docs/FFI.md).
+#[test]
+fn c_ends_the_process() {
+    let src = "extern \"C\" proc t.leave(status: c.int) = \"test\" \"leave\";\nproc main() { t.leave(3); print_line(\"never\"); }";
+    Project::with_library(src).gives(Some(3), "", "");
+}
+
+/// Where a program for Windows looks for a DLL, and what it says when that or a function in it is not there. `main` does not begin then.
+#[test]
+fn a_dll_is_found_or_the_program_says_what_is_missing() {
+    if !on_windows() {
+        println!("skipped: no program for Windows runs here");
+        return;
+    }
+    let target = "windows-x86_64";
+    let src = "extern \"C\" proc t.same(n: c.long) -> c.long = \"my\" \"same_long\";\nproc main() { print_line(t.same(5)); }";
+    let dll = library().0.join("test.dll");
+    let built = |line: &str, src: &str| {
+        let p = Project::new(&format!("ffi\n{line}"), src);
+        let exe = p.0.path("p.exe");
+        let out = p.vow(&["build", "--target", target, "-o", s(&exe)]);
+        assert_eq!(out.status, Some(0), "{}", out.stderr);
+        (p, exe)
+    };
+    let run = |exe: &Path, path: Option<&Path>| {
+        let mut c = c::command(target, exe);
+        // `host.c` has a name of its own for it, since its own libraries are looked for in `PATH`, too.
+        if let Some(path) = path {
+            // The files of Linux are on the disk `Z:` there.
+            let (name, disk) = if cfg!(windows) { ("PATH", "") } else { ("WINDOWS_PATH", "Z:") };
+            c.env(name, format!("{disk}{}", s(path)));
+        }
+        run_cmd(&mut c, Duration::from_secs(60))
+    };
+    let missing = |out: &Out, says: &str| {
+        assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(127), "", says));
+    };
+    // Without a line `NAME.dll`, and with one another name, also one that ASCII does not have.
+    for (line, name) in
+        [("", "my.dll"), ("link my windows \"mine-1.dll\"\n", "mine-1.dll"), ("link my windows \"żółć 日本.dll\"\n", "żółć 日本.dll")]
+    {
+        let (p, exe) = built(line, src);
+        missing(&run(&exe, None), &format!("the library {name} is not there, or one that it needs\n"));
+        // In `PATH`, and beside the program.
+        let elsewhere = p.0.path("elsewhere ü");
+        std::fs::create_dir(&elsewhere).expect("directory");
+        std::fs::copy(&dll, elsewhere.join(name)).expect("copy");
+        assert_eq!(run(&exe, Some(&elsewhere)).stdout, "5\n", "{name}");
+        missing(&run(&exe, None), &format!("the library {name} is not there, or one that it needs\n"));
+        std::fs::copy(&dll, p.0.path(name)).expect("copy");
+        assert_eq!(run(&exe, None).stdout, "5\n", "{name}");
+    }
+    let (_p, exe) = built("link my windows \"C:/no/such/directory/my.dll\"\n", src);
+    missing(&run(&exe, None), "the library C:/no/such/directory/my.dll is not there, or one that it needs\n");
+    let named = c::linked(target, &dll);
+    let line = format!("link my windows \"{named}\"\n");
+    let (_p, exe) = built(&line, &src.replace("\"same_long\"", "\"no_such_function\""));
+    missing(&run(&exe, None), &format!("the library {named} has no function no_such_function\n"));
+    let (_p, exe) = built("", &src.replace("\"my\"", "\"c\"").replace("same_long", "getpid"));
+    missing(&run(&exe, None), "the library ucrtbase.dll has no function getpid\n");
+}
+
+/// A file in the directory where the program is started is no library of it: anybody may have put it there. Neither an entry of `PATH` that is empty or
+/// relative leads there nor a `link` without a disk, and not what a library needs itself.
+#[test]
+fn no_dll_comes_from_the_current_directory() {
+    if !on_windows() {
+        println!("skipped: no program for Windows runs here");
+        return;
+    }
+    let target = "windows-x86_64";
+    let disk = if cfg!(windows) { "" } else { "Z:" };
+    let src = "extern \"C\" proc t.which() -> c.int = \"my\" \"which\";\nproc main() { print_line(t.which()); }";
+    let made = TempDir::new("dlls");
+    let dll = |name: &str, source: &str| {
+        let file = made.path(&format!("{name}.c"));
+        std::fs::write(&file, source).expect("write");
+        c::shared(target, &made.path(""), name, &file, &["-O1"])
+    };
+    let (good, bad) = (dll("good", "int which(void) { return 1; }\n"), dll("bad", "int which(void) { return 2; }\n"));
+    // Where somebody else can write, with the same names.
+    let here = TempDir::new("here");
+    std::fs::create_dir(here.path("lib")).expect("directory");
+    std::fs::copy(&bad, here.path("my.dll")).expect("copy");
+    std::fs::copy(&bad, here.path("lib/my.dll")).expect("copy");
+    let run = |exe: &Path, path: &str| {
+        let mut c = c::command(target, exe);
+        run_cmd(c.current_dir(&here.0).env(if cfg!(windows) { "PATH" } else { "WINDOWS_PATH" }, path), Duration::from_secs(60))
+    };
+    let missing = |out: &Out, name: &str| {
+        let says = format!("the library {name} is not there, or one that it needs\n");
+        assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(127), "", &says[..]));
+    };
+    let built = |line: &str| {
+        let p = Project::new(&format!("ffi\n{line}"), src);
+        let exe = p.0.path("p.exe");
+        let out = p.vow(&["build", "--target", target, "-o", s(&exe)]);
+        assert_eq!(out.status, Some(0), "{}", out.stderr);
+        (p, exe)
+    };
+
+    let (p, exe) = built("");
+    let elsewhere = p.0.path("elsewhere");
+    std::fs::create_dir(&elsewhere).expect("directory");
+    for path in ["", ";", ";;", ".", "lib", ".;lib;;", "/lib", "\\lib"] {
+        missing(&run(&exe, path), "my.dll");
+    }
+    let last = format!(";.;lib;{disk}{};", s(&elsewhere));
+    missing(&run(&exe, &last), "my.dll");
+    std::fs::create_dir(elsewhere.join("my.dll")).expect("directory");
+    missing(&run(&exe, &last), "my.dll");
+    std::fs::remove_dir(elsewhere.join("my.dll")).expect("remove");
+    std::fs::copy(&good, elsewhere.join("my.dll")).expect("copy");
+    assert_eq!(run(&exe, &last).stdout, "1\n");
+
+    // What a library from `PATH` needs is beside it, and not where the program was started.
+    let part = dll("part", "int part(void) { return 3; }\n");
+    let import = s(&part.with_extension("lib")).replace('\\', "/");
+    let whole =
+        format!("#pragma comment(lib, \"{import}\")\n__declspec(dllimport) int part(void);\nint which(void) {{ return part(); }}\n");
+    std::fs::copy(dll("whole", &whole), elsewhere.join("my.dll")).expect("copy");
+    std::fs::copy(&part, here.path("part.dll")).expect("copy");
+    missing(&run(&exe, &last), "my.dll");
+    std::fs::copy(&part, elsewhere.join("part.dll")).expect("copy");
+    assert_eq!(run(&exe, &last).stdout, "3\n");
+
+    // A `link` with a directory and without a disk.
+    let (p, exe) = built("link my windows \"lib/my.dll\"\n");
+    missing(&run(&exe, ""), "lib/my.dll");
+    std::fs::create_dir(p.0.path("lib")).expect("directory");
+    std::fs::copy(&good, p.0.path("lib/my.dll")).expect("copy");
+    assert_eq!(run(&exe, "").stdout, "1\n");
+}
+
+/// Windows wants the copy of a struct at a multiple of 16: C may read it with an instruction that needs that.
+#[test]
+fn the_copy_of_a_struct_is_at_a_multiple_of_16() {
+    let src = "extern \"C\" type t.Three { three(a: i64, b: i64, c: i64) }\n\
+        extern \"C\" proc t.places(a: t.Three, n: c.int, b: t.Three, c: t.Three) -> i64 = \"test\" \"places\";\n\
+        proc main() { let a = t.Three.three(1, 2, 3); print_line(t.places(a, 1, a, a)); }";
+    Project::with_library(src).gives(Some(0), "18\n", "");
+}
+
+/// What `printf` and the others get is what they get in C, and `sscanf` writes where it is told.
+#[test]
+fn the_functions_with_a_format() {
+    let src = r#"import "std/float.vow";
+extern "C" proc t.printf(ref f: c.string, rest: c.rest, a: c.int, x: c.double, ref s: c.string, n: i64) -> c.int = "c" "printf";
+extern "C" proc t.sprintf(to: c.inout(Bytes(64)), ref f: c.string, rest: c.rest, x: c.double, a: c.int) -> c.int = "c" "sprintf";
+extern "C" proc t.snprintf(to: c.inout(Bytes(4)), n: c.is(4), ref f: c.string, rest: c.rest, a: c.int) -> c.int = "c" "snprintf";
+extern "C" proc t.sscanf(ref s: c.string, ref f: c.string, rest: c.rest, a: c.out(c.int), x: c.out(c.double)) -> c.int = "c" "sscanf";
+proc main() {
+  let got(n, b) = t.sprintf(Bytes.new(64, 0), "%.1f|%d", 2.5, -7);
+  print_line($"{n} {b[0]} {b[3]} {b[5]} {b[6]}");
+  Bytes.drop(b);
+  let got(n, b) = t.snprintf(Bytes.new(4, 9), "%d", 1234567);
+  print_line($"{n} {b[2]} {b[3]}");
+  Bytes.drop(b);
+  let got(n, a, x) = t.sscanf("12 -0.5", "%d %lf");
+  print_line($"{n} {a} {x}");
+  t.printf("%d %.2f %s %lld\n", -3, 1.25, "text", 1234567890123);
+}
+"#;
+    // The order of both outputs is not fixed.
+    let out = Project::new("ffi\n", src).run();
+    let mut lines: Vec<&str> = out.stdout.lines().collect();
+    lines.sort_unstable();
+    assert_eq!(lines, ["-3 1.25 text 1234567890123", "2 12 -0.5", "6 50 124 55 0", "7 51 0"]);
 }
