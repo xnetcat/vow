@@ -2072,12 +2072,12 @@ impl<'g> Checker<'g> {
     /// The facts among the types of the variables in scope, all in normal form in the full context (or in the short form of `folding`).
     pub(crate) fn hypotheses(&self, ctx: &Ctx, atoms: &mut Atoms) -> Facts {
         let mut out = Facts::default();
-        for (l, t) in self.quoted.borrow_mut().types(&self.ev, ctx).iter() {
-            if let Some(f) = auto::fact(t, atoms) {
+        self.quoted.borrow_mut().each(&self.ev, ctx, false, |l, t| {
+            if let Some(f) = auto::whole_fact(t, atoms) {
                 out.facts.push(f);
-                out.levels.push(*l);
+                out.levels.push(l);
             }
-        }
+        });
         out
     }
 

@@ -280,10 +280,15 @@ fn condition(t: &TermRef, holds: bool, under: u32, atoms: &mut Atoms<'_>) -> Opt
 
 /// The fact that `t`, a type in normal form, states, if it is one.
 pub(crate) fn fact(t: &Term, atoms: &mut Atoms<'_>) -> Option<Fact> {
-    let Term::Eq { ty, lhs, rhs, .. } = t else { return None };
-    if has_hole(t) {
+    if !matches!(t, Term::Eq { .. }) || has_hole(t) {
         return None;
     }
+    whole_fact(t, atoms)
+}
+
+/// The same for a type without a hole.
+pub(crate) fn whole_fact(t: &Term, atoms: &mut Atoms<'_>) -> Option<Fact> {
+    let Term::Eq { ty, lhs, rhs, .. } = t else { return None };
     let kind = if is_global(ty, I64) {
         Kind::Int
     } else if is_global(ty, BOOL) {

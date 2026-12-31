@@ -281,9 +281,9 @@ impl Checker<'_> {
                     let _ = auto::expr(&t, &mut atoms);
                 }
             }
-            for (_, t) in self.quoted.borrow_mut().types(&self.ev, ctx).iter().rev() {
-                let _ = auto::fact(t, &mut atoms);
-            }
+            self.quoted.borrow_mut().each(&self.ev, ctx, true, |_, t| {
+                let _ = auto::whole_fact(t, &mut atoms);
+            });
             let known = |law: &str, about: &str| self.is_law(law, about, span);
             let (mut out, mut proofs) = (Vec::new(), Vec::new());
             for t in atoms.terms() {

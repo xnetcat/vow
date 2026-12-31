@@ -1,5 +1,5 @@
 //! What a check takes when nothing is remembered of an earlier one, by both checkers: the blocks of memory that it asks for, which are
-//! about one for every node that is made, the questions to the arithmetic solver, and the certificates that the second checker reads. None of
+//! about one for every node that is made, how much of it is held at once, the questions to the arithmetic solver, and the certificates that the second checker reads. None of
 //! them depends on the machine.
 //!
 //! A check of `std/vec.vow` once became five times as slow in a few months, and one of an `auto` that fails thirty times, and nobody saw it. When a
@@ -15,19 +15,34 @@ use vow_cli::{check_loaded, load, new_checker, FIRST_USER_FILE};
 
 struct Counting;
 
-thread_local!(static BLOCKS: Cell<u64> = const { Cell::new(0) });
+thread_local! {
+    static BLOCKS: Cell<u64> = const { Cell::new(0) };
+    /// The bytes that are held, and the most that were.
+    static HELD: Cell<(i64, i64)> = const { Cell::new((0, 0)) };
+}
+
+/// Another `more` bytes are held, or fewer.
+fn held(more: i64) {
+    HELD.with(|h| {
+        let (now, most) = h.get();
+        h.set((now + more, most.max(now + more)));
+    });
+}
 
 // SAFETY: all of it is done by `System`.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         BLOCKS.with(|b| b.set(b.get() + 1));
+        held(layout.size() as i64);
         unsafe { System.alloc(layout) }
     }
     unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
+        held(-(layout.size() as i64));
         unsafe { System.dealloc(block, layout) }
     }
     unsafe fn realloc(&self, block: *mut u8, layout: Layout, size: usize) -> *mut u8 {
         BLOCKS.with(|b| b.set(b.get() + 1));
+        held(size as i64 - layout.size() as i64);
         unsafe { System.realloc(block, layout, size) }
     }
 }
@@ -38,6 +53,8 @@ static MEMORY: Counting = Counting;
 #[derive(Debug, Clone, Copy)]
 struct Work {
     blocks: u64,
+    /// The most bytes that were held at once.
+    most: i64,
     /// The questions that the solver worked out.
     solved: u64,
     asked: u64,
@@ -51,13 +68,21 @@ fn check(text: &str) -> Work {
     let (root, text) = (root().join("first_check.vow"), text.to_string());
     vow_kernel::with_big_stack(move || {
         BLOCKS.with(|b| b.set(0));
+        HELD.with(|h| h.set((0, 0)));
         // What this thread knows of another check is forgotten with it: each has a thread of its own.
         vow_arith::questions();
         vow_arith::certificates();
         let loaded = load::load(&root.to_string_lossy(), Some(text), FIRST_USER_FILE).unwrap_or_else(|_| panic!("the program is not read"));
         let checked = check_loaded(new_checker(true, true), &loaded);
         let (asked, solved) = vow_arith::questions();
-        Work { blocks: BLOCKS.with(Cell::get), solved, asked, certificates: vow_arith::certificates(), errors: checked.diags.len() }
+        Work {
+            blocks: BLOCKS.with(Cell::get),
+            most: HELD.with(Cell::get).1,
+            solved,
+            asked,
+            certificates: vow_arith::certificates(),
+            errors: checked.diags.len(),
+        }
     })
 }
 
@@ -154,6 +179,23 @@ fn an_auto_that_fails_costs_little() {
         }
     }
     assert!(too_much.is_empty(), "{too_much:#?}");
+}
+
+/// Facts whose normal forms have thousands of nodes each, and goals that need them. To keep all that is written of the facts for one goal
+/// took half as long again as to write them anew for the next question: it was more than the caches of a processor hold.
+#[test]
+fn large_facts_are_not_all_held() {
+    let mut text = "fn d0(b: Bool, n: i64) -> i64 { match b { true => n + 1, false => n } }\n".to_string();
+    for i in 1..8 {
+        text += &format!("fn d{i}(b: Bool, n: i64) -> i64 {{ d{0}(b, n) + d{0}(b, n * 3) }}\n", i - 1);
+    }
+    let facts: String = (0..20).map(|i| format!(", h{i}: d7(b, n + {i}) < {}", 1_000 + i)).collect();
+    let goals: String = (0..20).map(|i| format!("ghost let p{i}: d7(b, n + {i}) < {} = auto;\n", 1_001 + i)).collect();
+    let few = alone(text.clone());
+    let w = alone(format!("{text}fn f(b: Bool, n: i64{facts}) -> i64 {{\n{goals}0 }}\n"));
+    assert_eq!((few.errors, w.errors), (0, 0));
+    let more = (w.most - few.most) >> 10;
+    assert!(more <= 15_000, "{more} KiB are held for large facts");
 }
 
 /// Whoever looks for what a text may leave out reads it many times with all names that are known there. Each of them was copied each time.
