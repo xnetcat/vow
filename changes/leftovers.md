@@ -6,6 +6,8 @@
 
 - `vow check` lists what each `compile fn` replaces: the function, the one that runs, and the lemma, for the program and for each package. `--json` has them in
   `replaced`, and `vow build` says how many there are.
+- The hint "it would follow from .." of a proof that is not found names a fact that is not known yet. For `t[i..j]` it said `0 <= Str.len(t)`, which is always so,
+  where `j <= Str.len(t)` was missing. For a measure it is about the first of the two goals that is not proved.
 - A program for the web that ends itself with a number above 255 or below zero ends with its lowest eight bits, as on Linux. The upper bits were taken for the
   address of a message.
 - A program for the web can read and write with a length of 2 GiB and more in Node: it gets a part, as on Linux, and not an error.

@@ -13,6 +13,7 @@ fn of(hyps: &[Fact], goal: &Fact) -> (Vec<i64>, Vec<Fact>) {
     if !e.missing.is_empty() {
         assert!(prove(&[hyps, &e.missing].concat(), goal), "{:?} do not help {goal:?}", e.missing);
         assert!(!prove(&[hyps, &e.missing].concat(), &lt(c(0), c(0))), "{:?} are absurd", e.missing);
+        assert!(e.missing.iter().all(|f| !prove(hyps, f)), "one of {:?} is known", e.missing);
     }
     (values.into_iter().filter(|(u, _)| matches!(u, Unknown::Atom(_))).map(|(_, x)| x).collect(), e.missing)
 }
@@ -83,6 +84,18 @@ fn what_is_missing_is_likely() {
     let right = add(mul(c(2), i.clone()), c(1));
     let hyps = [le(c(0), i.clone()), lt(i.clone(), n.clone()), lt(right.clone(), n)];
     assert_eq!(of(&hyps, &le(c(0), right)).1, [le(i, c(1_000_000_000))]);
+}
+
+/// The part of a text up to `j`: what is asked for is not what is known, and no more than is needed. Of a goal that is proved nothing is missing.
+#[test]
+fn what_is_known_is_not_missing() {
+    let (i, j, n) = (a(0), a(1), a(2));
+    let known = [le(c(0), i.clone()), lt(i.clone(), j.clone()), le(c(0), n.clone())];
+    assert_eq!(of(&known, &le(c(0), sub(n.clone(), j.clone()))).1, [le(j.clone(), n.clone())]);
+    assert_eq!(of(&known, &le(c(0), sub(n.clone(), add(i.clone(), c(1))))).1, [le(j.clone(), n.clone())]);
+    let next = lt(sub(n.clone(), add(i.clone(), c(1))), sub(n.clone(), i.clone()));
+    assert!(prove(&known, &next) && explain(&known, &next).missing.is_empty());
+    assert_eq!(of(&known[..2], &next).1, [le(c(0), n)]);
 }
 
 /// The place of a cell of a table: the product may wrap, and is small when both sizes are.
@@ -168,6 +181,7 @@ fn one_problem(i: u64) -> (u64, u64, u64) {
         assert!(!proved, "proved although false: {hyps:?} |- {goal:?} at {env:?}");
         return (0, 1, 0);
     }
+    assert!(e.missing.iter().all(|f| !proved && !prove(&hyps, f)), "one of {:?} is known: {hyps:?} |- {goal:?}", e.missing);
     if !proved && !e.missing.is_empty() {
         assert!(prove(&[&hyps[..], &e.missing].concat(), &goal), "{:?} do not help", e.missing);
     }

@@ -19,7 +19,7 @@ pub struct Explanation {
     /// A sum, difference or product in the goal or a hypothesis whose value is not the one of the same
     /// operation on the integers, for these values: it wraps around to the number given.
     pub wraps: Option<(Expr, i64)>,
-    /// Facts, one or two, that the hypotheses do not contradict and with which they prove the
+    /// Facts, one or two, that the hypotheses neither contradict nor prove, and with which they prove the
     /// goal; empty when none were found.
     pub missing: Vec<Fact>,
 }
@@ -525,7 +525,8 @@ fn missing(hyps: &[Fact], goal: &Fact, samples: &[Values]) -> Vec<Fact> {
     if fits || samples.iter().any(|v| v.wraps(goal).is_some()) {
         facts.extend(atoms.iter().map(small));
     }
-    for rel in [Rel::Lt, Rel::Le] {
+    // The one that asks for less comes first.
+    for rel in [Rel::Le, Rel::Lt] {
         for x in &atoms {
             facts.extend(atoms.iter().filter(|y| *y != x).map(|y| fact(rel, x, y, true)));
         }
@@ -585,7 +586,20 @@ fn missing(hyps: &[Fact], goal: &Fact, samples: &[Values]) -> Vec<Fact> {
                 left = left.saturating_sub(steps);
                 proved
             };
-            if !narrow.into_iter().any(&mut proves) {
+            if narrow.into_iter().any(&mut proves) {
+                continue;
+            }
+            // What the hypotheses say already is not missing. Where they prove the goal, nothing is.
+            let mut known = |f: &Fact| {
+                let (proved, steps) = prove_within(hyps, f, left.min(STEPS_PER_FACT));
+                left = left.saturating_sub(steps);
+                proved
+            };
+            if known(goal) {
+                break;
+            }
+            let new: Vec<Fact> = new.into_iter().filter(|f| !known(f)).collect();
+            if !new.is_empty() {
                 return new;
             }
         }
