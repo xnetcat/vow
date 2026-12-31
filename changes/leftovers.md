@@ -1,7 +1,8 @@
 ### What has to be changed in a program from 0.3
 
 - The names `jpeg.has_nothing`, `sort.by_key_len`, `sort.by_key_moves`, `sort.by_key_ordered`, `sort.len_kept`, `sort.stable_len`, `sort.vec_len`,
-  `sorted.u64_len`, `sorted.vec_len`, `sorted.vec_ordered`, `ui.millis` and `watch.look_once` belong to the library now.
+  `sorted.u64_len`, `sorted.vec_len`, `sorted.vec_ordered`, `ui.millis`, `watch.look_once`,
+  `websocket.most_later` and `websocket.put_between` belong to the library now.
 
 ### The compiler and the tools
 
@@ -24,3 +25,5 @@
 - `jpeg.read` passes over restart markers in front of the picture, as other programs do, and reads progressive files in about 12 % less time.
 - `std/laws/sort.vow` says that `sort.vec`, `sort.stable` and `sort.by_key` keep the length (`sort.vec_len` and so on), and of `sort.by_key` that it keeps the
   elements and puts them in order. The new `std/laws/sorted.vow` has the length and the order for `sorted.vec`, and the length for `sorted.u64`.
+- What a `websocket.Sender` sends while the connection sends a message in pieces waits for its last piece. It went out between them, which the protocol
+  forbids, and the other side closed the connection.

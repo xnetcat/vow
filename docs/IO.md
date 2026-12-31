@@ -422,7 +422,7 @@ proc main() -> i64 {
   one from a server, a length that is not in its shortest form, bits that nothing has given a meaning, text that is not UTF-8.
 - **Long messages.** `websocket.start`, `piece` and `done` send one in pieces.
 - **Other threads.** `websocket.sender(c)` gives a connection that reads and a `websocket.Sender` for other threads, which
-  `websocket.clone_sender` copies and `websocket.post_text` sends with. `examples/chat.vow` sends what one writes to all.
+  `websocket.clone_sender` copies and `websocket.post_text` sends with. While the connection sends a message in pieces, up to 16 MiB from them wait for its end. `examples/chat.vow` sends what one writes to all.
 - Each connection keeps a thread of `http.serve`: give it as many as there may be connections.
 - `wss://` works as `https://` does. There is no compression (`permessage-deflate`), and no WebSocket over HTTP/2.
 
