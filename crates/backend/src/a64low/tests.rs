@@ -184,7 +184,7 @@ fn random(rng: &mut Rng) -> Fun {
         f.nv += 1;
     }
     let rets = unused.into_iter().map(Op::V).collect();
-    f.blocks.push(Block { params: vec![], insts, term: Term::Ret(rets), rare: false });
+    f.blocks.push(Block { params: vec![], insts, term: Term::Ret(rets), rare: false, was: crate::passes::Was::Nothing });
     f
 }
 

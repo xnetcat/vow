@@ -828,6 +828,14 @@ fn say_counts(args: &Args) {
     let constants = c.constants + c.unseen;
     say!("compared {} instructions in {} functions with {} of the machine", c.instructions, c.functions, c.steps);
     say!("of {constants} constants in them {} are in the code, and {} were not compared", c.constants, c.unseen);
+    let p = &c.passes;
+    say!(
+        "the passes made {} instructions of {} in {} functions, and {} of these have fewer passes",
+        p.after,
+        p.before,
+        p.functions,
+        p.fewer
+    );
 }
 
 fn mode(target: Target) -> u32 {

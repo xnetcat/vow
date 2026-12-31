@@ -157,7 +157,7 @@ pub(crate) fn program(image: &Image, leaves: HashMap<u64, Kept>, workers: Worker
         let (constants, unseen) = g.seen;
         let (steps, tokens, conditions) = (g.steps, g.most, g.conditions);
         *room = g.room();
-        Some(Ok((kept, Report { functions: 1, instructions: size(f), steps, constants, unseen, tokens, conditions })))
+        Some(Ok((kept, Report { functions: 1, instructions: size(f), steps, constants, unseen, tokens, conditions, ..Report::NOTHING })))
     };
     let called = |k: usize| {
         let blocks = image.functions[k].source.blocks.iter();

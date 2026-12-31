@@ -26,6 +26,7 @@ use crate::a64low::ArmOp;
 use crate::check::prim_signature;
 pub(crate) use crate::layout::Class;
 use crate::layout::Layout;
+use crate::passes::{Before, Was};
 use crate::range::calls::Given;
 use crate::simd::lanewise::{self, Lanewise};
 use crate::single::SingleOp;
@@ -366,6 +367,11 @@ pub(crate) struct Addr {
 impl Addr {
     pub(crate) fn of(base: Op) -> Addr {
         Addr { base, index: Op::I(0), shift: 0, disp: 0 }.normal()
+    }
+
+    /// `disp` bytes behind `base`, which may be a constant.
+    pub(crate) fn behind(base: Op, disp: i64) -> Addr {
+        Addr { base, index: Op::I(0), shift: 0, disp }.normal()
     }
 
     /// Constant parts folded into the displacement; a lone unscaled index is the base.
@@ -1252,6 +1258,8 @@ pub(crate) struct Block {
     /// It runs seldom, next to what is around it (`vector.rs`): nothing moves from here into
     /// what runs more often, and registers go to the others first.
     pub(crate) rare: bool,
+    /// Which one it was before the passes (`passes.rs`).
+    pub(crate) was: Was,
 }
 
 /// What each vreg holds. Those not mentioned are integers.
@@ -1298,6 +1306,8 @@ pub(crate) struct Fun {
     pub(crate) narrow: Vec<V>,
     /// Results of loads of a length, for `lengths.rs`. A copy of a load is not here.
     pub(crate) lengths: Vec<V>,
+    /// What it was, if the validator is to compare it with that (`passes.rs`).
+    pub(crate) before: Option<Box<Before>>,
 }
 
 impl Fun {
@@ -1317,7 +1327,9 @@ impl Fun {
 
     /// A new vreg that holds what `v` does.
     pub(crate) fn fresh_like(&mut self, v: V) -> V {
-        self.fresh_of(self.class(v))
+        let new = self.fresh_of(self.class(v));
+        self.is_like(new, v);
+        new
     }
 
     /// A new vreg of a class.
@@ -1333,7 +1345,7 @@ impl Fun {
     }
 
     pub(crate) fn add_block(&mut self, params: Vec<V>, insts: Vec<Inst>, term: Term) -> B {
-        self.blocks.push(Block { params, insts, term, rare: false });
+        self.blocks.push(Block { params, insts, term, rare: false, was: Was::Nothing });
         self.blocks.len() as B - 1
     }
 
@@ -1773,7 +1785,7 @@ impl Builder<'_> {
     fn put(&mut self, record: Op, disp: i32, mut val: Op) -> Result<(), BackendError> {
         let disp = i64::from(disp);
         if !self.records.wasm {
-            return self.push(Inst::Store { wide: true, addr: Addr { disp, ..Addr::of(record) }, val });
+            return self.push(Inst::Store { wide: true, addr: Addr::behind(record, disp), val });
         }
         match val {
             Op::F(bits) => val = Op::I(bits as i64),
@@ -1792,7 +1804,7 @@ impl Builder<'_> {
     fn get(&mut self, record: Op, disp: i32, dst: V) -> Result<(), BackendError> {
         let disp = i64::from(disp);
         if !self.records.wasm {
-            return self.push(Inst::Load { wide: true, dst, addr: Addr { disp, ..Addr::of(record) } });
+            return self.push(Inst::Load { wide: true, dst, addr: Addr::behind(record, disp) });
         }
         let args = vec![record, Op::I(disp)];
         let f = RtFn::Thread(Routine::Get);

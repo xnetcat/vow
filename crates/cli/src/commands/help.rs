@@ -56,7 +56,7 @@ const OPTIONS: &[(&str, &str)] = &[
     ("--no-opt", "--no-opt      do not optimise the generated code; that for x86-64 is not compared with the program then (E4120)"),
     ("--no-simd", "--no-simd     use no vector instructions: for WebAssembly engines without simd128"),
     ("--no-validate", "--no-validate do not compare the machine code with the program (E4120)"),
-    ("--counts", "--counts      also print how much of the machine code was compared with the program, and what was not"),
+    ("--counts", "--counts      also print how much of the machine code and of the passes was compared, and what was not"),
     (
         "--cpu",
         "--cpu C       for x86-64: use the instructions of processor C everywhere, `native` for this machine's or `avx2`.

@@ -202,16 +202,24 @@ fn rewrite(f: &mut Fun, g: &Found) {
     *dst = as_written;
     // The inner choice stood in front of `first`, and the sum may have.
     let tail = insts.split_off(first - 1 - usize::from(sum < first));
+    let last = insts.iter().rev().find_map(Inst::dst);
     let [b1, old1, near, quick] = [0; 4].map(|_| f.fresh());
     let plus = |dst: V, a: Op| Inst::Bin { op: BinOp::Add, dst, a, b: Op::I(k) };
     insts.extend([plus(b1, b), plus(old1, old)]);
     let fast = vec![choose(more, near, a, Op::V(b1)), choose(more, quick, Op::V(near), Op::V(old1))];
     let term = std::mem::replace(&mut f.blocks[block as usize].term, Term::Exit(Op::I(0)));
     let after = f.add_block(vec![new], tail, term);
+    f.is_behind(after, new);
+    f.is_like(new, new);
     let to = |to: B| Edge { to, args: vec![] };
     let on = |v: V| Term::Jmp(Edge { to: after, args: vec![Op::V(v)] });
     let rare = f.add_block(vec![], slow, on(as_written));
     f.blocks[rare as usize].rare = true;
+    // Two edges lead to it.
+    match last {
+        Some(v) => f.is_behind(rare, v),
+        None => f.blocks[rare as usize].was = f.blocks[block as usize].was,
+    }
     let fast = f.add_block(vec![], fast, on(quick));
     // A sum that wraps around goes the other way.
     let wraps = |sum: V, from: Op| Cond::cmp(if k > 0 { Cc::L } else { Cc::G }, Op::V(sum), from);

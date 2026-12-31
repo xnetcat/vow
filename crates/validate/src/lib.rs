@@ -53,6 +53,7 @@ mod list;
 mod machine;
 pub mod meaning;
 mod origin;
+pub mod passes;
 mod question;
 mod routine;
 #[cfg(test)]
@@ -142,6 +143,24 @@ pub struct Inst {
     pub words: &'static [(u8, u8)],
     /// What it computes: the code runs for some operands.
     pub meaning: Meaning,
+    /// What a call may do to what is no value.
+    pub touches: Touches,
+}
+
+/// What a call may do besides giving results.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Touches {
+    /// Write to the memory.
+    pub memory: bool,
+    /// Change its size.
+    pub size: bool,
+}
+
+impl Touches {
+    /// What two may do together.
+    pub fn and(self, other: Touches) -> Touches {
+        Touches { memory: self.memory | other.memory, size: self.size | other.size }
+    }
 }
 
 /// The most entries in [`Inst::steps`] and [`Stop::steps`].
@@ -310,6 +329,8 @@ pub struct Access {
     pub store: bool,
     /// The value that a store writes as it is, or the lowest bytes of which, if it is one of that kind.
     pub value: Option<Arg>,
+    /// Other threads may use the word meanwhile: it is read or written where the graph says so, and as often.
+    pub shared: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -479,11 +500,22 @@ pub struct Report {
     pub tokens: usize,
     /// The conditions between integers that were compared with the graph.
     pub conditions: usize,
+    /// What was compared of the passes before that. Whoever calls [`passes::settle`] puts it there.
+    pub passes: passes::Compared,
 }
 
 impl Report {
     /// That of no program.
-    pub const NOTHING: Report = Report { functions: 0, instructions: 0, steps: 0, constants: 0, unseen: 0, tokens: 0, conditions: 0 };
+    pub const NOTHING: Report = Report {
+        functions: 0,
+        instructions: 0,
+        steps: 0,
+        constants: 0,
+        unseen: 0,
+        tokens: 0,
+        conditions: 0,
+        passes: passes::Compared::NOTHING,
+    };
 }
 
 /// Why the code is not that of the graph.

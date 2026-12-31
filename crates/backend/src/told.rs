@@ -9,14 +9,15 @@ use crate::a64::{Else, Shift};
 use crate::a64low::{ArmOp, MEMORY};
 use crate::layout::Layout;
 use crate::mir::{Addr, BinOp, Cc, Cfg, Class, Elem, Fun, Inst, Op, RtFn, Term, WideOp, B, V};
+use crate::passes::Compared;
 use crate::ra::{self, Machine};
 use crate::vector::Kernel;
 use crate::x86par::Routine;
 use crate::{BackendError, Counts, ErrorKind, Workers};
 use vow_ir::{Program, Ty, SYS_TABLE};
 use vow_validate::{
-    Access, Arg, Block, Compiled, Does, Edge, End, Extend, From, Function, Hop, Is, List, Memory, Place, Point, Stop, Stub, Test, Value,
-    Word,
+    Access, Arg, Block, Compiled, Does, Edge, End, Extend, From, Function, Hop, Is, List, Memory, Place, Point, Stop, Stub, Test, Touches,
+    Value, Word,
 };
 
 mod meaning;
@@ -150,7 +151,18 @@ fn condition(i: &Inst) -> Option<Test> {
 /// `a` without any access there.
 fn address(a: &Addr) -> Access {
     let (base, index) = (arg(a.base), arg(a.index));
-    Access { base, index, shift: a.shift, disp: a.disp, bytes: 0, extend: Extend::Whole, load: false, store: false, value: None }
+    Access {
+        base,
+        index,
+        shift: a.shift,
+        disp: a.disp,
+        bytes: 0,
+        extend: Extend::Whole,
+        load: false,
+        store: false,
+        value: None,
+        shared: false,
+    }
 }
 
 /// The result of `i`, if the condition that decides it is known.
@@ -188,8 +200,18 @@ fn memory(i: &Inst) -> Memory {
         Inst::Store { val, .. } | Inst::StoreAs { val, .. } => {
             i.access().map_or(Memory::Nothing, |(a, elem)| at(a, elem, false, Some(*val)))
         }
-        Inst::LoadShared { addr, .. } | Inst::BinMem { addr, .. } | Inst::FBinMem { addr, .. } => at(addr, Elem::Word, true, None),
-        Inst::StoreShared { addr, val } => at(addr, Elem::Word, false, Some(*val)),
+        Inst::BinMem { addr, .. } | Inst::FBinMem { addr, .. } => at(addr, Elem::Word, true, None),
+        Inst::LoadShared { .. } | Inst::StoreShared { .. } => {
+            let (addr, val) = match i {
+                Inst::StoreShared { addr, val } => (addr, Some(*val)),
+                Inst::LoadShared { addr, .. } => (addr, None),
+                _ => unreachable!("it is one of the two"),
+            };
+            match at(addr, Elem::Word, val.is_none(), val) {
+                Memory::Access(a) => Memory::Access(Box::new(Access { shared: true, ..*a })),
+                other => other,
+            }
+        }
         Inst::Update { addr, .. } => match at(addr, Elem::Word, true, None) {
             Memory::Access(a) => Memory::Access(Box::new(Access { store: true, ..*a })),
             other => other,
@@ -294,7 +316,15 @@ fn stops(i: &Inst, arm64: bool) -> Option<Stop> {
 }
 
 /// The graph of `f`. `zero`: a division by zero ends the program. Blocks that nothing reaches are there without what is in them.
-fn function(f: &Fun, cfg: &Cfg, m: &Machine, name: String, zero: bool, loops: &dyn Fn(&Kernel) -> u32) -> Function {
+pub(crate) fn function(
+    f: &Fun,
+    cfg: &Cfg,
+    m: &Machine,
+    name: String,
+    zero: bool,
+    loops: &dyn Fn(&Kernel) -> u32,
+    touches: &dyn Fn(&Inst) -> Touches,
+) -> Function {
     let words = |v: V| match f.class(v) {
         Class::Int | Class::Float => 1,
         Class::Pair => 2,
@@ -327,6 +357,7 @@ fn function(f: &Fun, cfg: &Cfg, m: &Machine, name: String, zero: bool, loops: &d
                 steps: steps::of(i, matches!(i, Inst::Set { cond, .. } | Inst::Select { cond, .. } if known(*cond).is_some()), m.arm64),
                 words: steps::words(i),
                 meaning: meaning::of(i, condition(i), zero, !m.arm64 && i.dst().is_some_and(|v| f.narrow.contains(&v))),
+                touches: touches(i),
             }
         });
         blocks[b as usize] = Block { params: from.params.clone(), insts: insts.collect(), end: end(&from.term, known) };
@@ -367,7 +398,7 @@ impl<L: Copy> Told<L> {
             _ => None,
         });
         Told {
-            source: function(f, cfg, m, name, zero, loops),
+            source: function(f, cfg, m, name, zero, loops, &|_| Touches { memory: true, size: true }),
             // At most one for each instruction and for each end of a block.
             parts: Vec::with_capacity(cfg.rpo.iter().map(|b| f.blocks[*b as usize].insts.len() + 1).sum()),
             names: f.nv,
@@ -454,9 +485,15 @@ pub(crate) fn placed<L>(stubs: Vec<(L, Stub)>, at: impl Fn(L) -> Option<u64>) ->
 }
 
 /// Has the validator look at the program with so many threads, and puts into `counts` what it has compared.
-pub(crate) fn check((counts, workers): (Option<&Counts>, Workers), image: &vow_validate::Image) -> Result<(), BackendError> {
+/// `passes` is what was compared before that.
+pub(crate) fn check(
+    (counts, workers): (Option<&Counts>, Workers),
+    image: &vow_validate::Image,
+    passes: Compared,
+) -> Result<(), BackendError> {
     match vow_validate::check_with(image, workers) {
         Ok(report) => {
+            let report = vow_validate::Report { passes, ..report };
             if let Some(mut counts) = counts.and_then(|c| c.lock().ok()) {
                 *counts = report;
             }

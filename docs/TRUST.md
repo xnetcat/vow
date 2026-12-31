@@ -14,7 +14,7 @@ A program that `vow check` accepts is right as far as these parts are right. Lin
 | what writes plans for `apps/vcheck`, in `crates/recheck` too (`PLANS` in `ci/trusted.py`, not trusted) | 1,718 lines | nothing in `vow check`, which does not use it |
 | `crates/linear`, ownership | 1,555 lines | use after free, double free, a leak, if the second ownership checker does too |
 | the second ownership checker, in `crates/recheck` too | 1,331 lines | nothing alone; both have to accept a program |
-| `crates/validate`, the check of the machine code | 9,055 lines | miss a mistake in the allocation of registers; it only ever refuses programs |
+| `crates/validate`, the check of the passes and of the machine code | 14,659 lines | miss a mistake of the optimiser or in the allocation of registers; it only ever refuses programs |
 | the code between a program and C: calls, libraries, the tables of the loader (`TO_C` in `ci/trusted.py`) | 6,233 lines | read or write anywhere, in a program that calls C or in a library |
 | `axiom`s in `std/` | 38 | 6 on what memory does, 7 on strings, 9 on `vec.Vec`, 3 on `i64.ctz`; 13 on vector instructions, in a file that only programs with proofs about them import |
 | trusted `builtin`s in `std/` | 486 functions, 27 types; 295 and 12 of them are vectors, about which only the 13 axioms of `std/laws/simd.vow` say something | a signature that promises more than the code does |
@@ -47,9 +47,11 @@ Also trusted:
   value is not where it is needed, a call destroys a register that is still in use, a jump goes elsewhere, also by a table, a load or store uses another address or fills the register in another way, a comparison of
   64-bit integers asks something else, a word of the runtime is read from another place, the kind of step that an instruction is for, such as a multiplication, is not in its code,
   or its code gives another result than the instruction means for some chosen numbers.
+- Not the passes from the loops on (unrolling, code moved out of loops, loads taken from stores, divisions as products and the others in [this list](internals/validate.md#the-passes)): the same check
+  compares each function in front of them and behind them, for the same targets. A function that it cannot follow is made again with fewer passes. It believes that a length which the program reads from its memory is at most 2^40.
 - What that check does not compare. It tries the code of an instruction with 2 to 14 choices of numbers, so a mistake for other numbers only passes
   ([the whole list](internals/validate.md#what-it-does-not-check)). It believes the program that a `match` without a last arm gets no other number, and it takes any end of the program as that of a bounds check. It does not check that an address is
-  in bounds, what vector loops compute and do with memory, the runtime, nor the passes before the allocation. Tests alone stand behind all of these.
+  in bounds, what vector loops compute and do with memory, the runtime, nor lowering, the inliner and [what else runs before the loop passes](internals/validate.md#what-it-does-not-check). Tests alone stand behind all of these.
 - That nothing writes to a constant or a text of the program: the checkers lend them, and the rest rests on the compiler. The first 16 KiB of them are copied when
   a native program starts and can be written like any other memory. The others are pages of the program file, or a copy on Windows and where the system refuses to map
   them, and a write to one ends the program. The code that maps them (`map_constants` in `crates/backend/src/x86.rs` and `a64rt.rs`) is a part of the runtime.

@@ -42,7 +42,7 @@ fn in_parallel<T: Sync, R: Send>(all: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R
 }
 
 #[test]
-fn real_programs_pass_for_every_target_and_the_check_changes_no_byte() {
+fn real_programs_pass_for_every_target_and_the_check_changes_only_what_it_cannot_follow() {
     let apps = std::fs::read_dir(root().join("bench/apps")).expect("the benchmarks").map(|e| {
         let dir = e.expect("an entry").path();
         dir.join(dir.file_name().expect("a name")).with_extension("vow")
@@ -50,16 +50,23 @@ fn real_programs_pass_for_every_target_and_the_check_changes_no_byte() {
     let mut programs: Vec<PathBuf> = examples().into_iter().chain(apps).collect();
     programs.sort();
     assert!(programs.len() > 50, "{}", programs.len());
+    let (same, all) = (AtomicUsize::new(0), AtomicUsize::new(0));
     in_parallel(&programs, |path| {
         let program = lowered(path);
         for target in vow_backend::Target::NATIVE {
             for (optimize, vectors) in [(true, Vectors::Auto), (false, Vectors::Auto), (true, Vectors::Avx2)] {
+                let counts: &'static vow_backend::Counts = Box::leak(Box::default());
                 let make = |validate| {
-                    let options = vow_backend::Options { optimize, vectors, validate, ..Default::default() };
-                    vow_backend::emit_native(&program, &options, target)
-                        .unwrap_or_else(|e| panic!("{} for {target:?}: {e}", path.display()))
+                    let options = vow_backend::Options { optimize, vectors, validate, counts: Some(counts), ..Default::default() };
+                    let made = vow_backend::emit_native(&program, &options, target);
+                    let fewer = counts.lock().expect("the counts").passes.fewer;
+                    (made.unwrap_or_else(|e| panic!("{} for {target:?}: {e}", path.display())), fewer)
                 };
-                assert!(make(true) == make(false), "{} for {target:?}", path.display());
+                // A function that it cannot follow has fewer passes, and all others are as they would be.
+                let ((with, fewer), (without, _)) = (make(true), make(false));
+                assert!(fewer > 0 || with == without, "{} for {target:?}", path.display());
+                same.fetch_add(usize::from(with == without), Ordering::Relaxed);
+                all.fetch_add(1, Ordering::Relaxed);
             }
         }
         // ARM64 writes branches that go far in another way. No program here is long enough for them.
@@ -69,6 +76,9 @@ fn real_programs_pass_for_every_target_and_the_check_changes_no_byte() {
             made.unwrap_or_else(|e| panic!("{} with long branches: {e}", path.display()));
         }
     });
+    let (same, all) = (same.into_inner(), all.into_inner());
+    println!("{same} of {all} are the same with the check");
+    assert!(2 * same > all, "{same} of {all}");
 }
 
 /// All operations for which it matters more than which operands they have: their order, by how much a number is shifted, which of the
@@ -181,8 +191,43 @@ const LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 #[cfg(all(debug_assertions, unix))]
 #[test]
 fn it_finds_mistakes_of_the_compiler() {
-    let most = std::env::var("VOW_FAULTS").map_or(8, |n| n.parse().expect("a number"));
-    let dir = TempDir::new("mistakes");
+    count_mistakes("mistakes", &vow_backend::faults::ALL, &[], (8, 50));
+}
+
+/// A pass of the optimiser has a wrong rule, or leaves something else than what it was given. No program with that comes out. The programs of the
+/// benchmarks have the loops for it, and print what they have computed.
+#[cfg(all(debug_assertions, unix))]
+#[test]
+fn it_finds_mistakes_of_the_passes() {
+    let all: Vec<_> = vow_backend::faults::SLIPS.into_iter().map(vow_backend::faults::Fault::Pass).collect();
+    let more = [
+        "blur/blur",
+        "life/life",
+        "matmul/matmul",
+        "sieve/sieve",
+        "editdist/editdist.tuned",
+        "vm/vm",
+        "sorting/sorting",
+        "saxpy/saxpy",
+        "base64/base64",
+    ];
+    let more = more.map(|p| root().join(format!("bench/apps/{p}.vow")));
+    let mut never = count_mistakes("passes", &all, &more, (2, 55));
+    // `a_wrong_rule_is_found_where_no_program_needs_it` in `faults/passes.rs` has the others.
+    never.retain(|k| !vow_backend::faults::RARE.into_iter().any(|rare| *k == vow_backend::faults::Fault::Pass(rare)));
+    assert!(never.is_empty(), "none of these was found: {never:?}");
+}
+
+/// Makes `most` of each kind that change what a program does, or `$VOW_FAULTS`. At least `least` do, and the validator finds 95 of 100. Gives the kinds of which it found none.
+#[cfg(all(debug_assertions, unix))]
+fn count_mistakes(
+    name: &str,
+    all: &[vow_backend::faults::Fault],
+    more: &[PathBuf],
+    (most, least): (usize, usize),
+) -> Vec<vow_backend::faults::Fault> {
+    let most = std::env::var("VOW_FAULTS").map_or(most, |n| n.parse().expect("a number"));
+    let dir = TempDir::new(name);
     let files = AtomicUsize::new(0);
     // What it prints goes to a file: a mistake can print without end.
     let limits = "ulimit -c 0; ulimit -t 2; ulimit -f 20000; exec \"$0\" > \"$0.out\" 2>&1";
@@ -202,7 +247,7 @@ fn it_finds_mistakes_of_the_compiler() {
         (!out.timed_out).then(|| (stdout, out.status.unwrap_or(-1)))
     };
     let host = vow_backend::Target::host().expect("a native target");
-    let programs: Vec<PathBuf> = examples().into_iter().chain(more_programs(&dir)).collect();
+    let programs: Vec<PathBuf> = more.iter().cloned().chain(examples()).chain(more_programs(&dir)).collect();
     let cases = in_parallel(&programs, |path| {
         let program = lowered(path);
         let code = vow_backend::emit_native(&program, &vow_backend::Options::default(), host).expect("a right program");
@@ -213,12 +258,15 @@ fn it_finds_mistakes_of_the_compiler() {
             let status: i64 = status.trim_end().parse().expect("a number");
             assert_eq!(right, (output.into(), (status & 0xff) as i32), "{}", path.display());
         }
-        vow_backend::faults::Case { name: path.display().to_string(), program, right }
+        // The name chooses the places of the mistakes, so it says nothing about where the directories are.
+        let name = path.file_name().expect("a file").to_string_lossy().into_owned();
+        vow_backend::faults::Case { name, program, right }
     });
-    let count = vow_backend::faults::count(&cases, host, most, &run);
+    let count = vow_backend::faults::count(all, &cases, host, most, &run);
     println!("{}{} of {} found", count.report, count.found, count.wrong);
-    assert!(count.wrong >= 50, "too few faults change something: {}", count.wrong);
+    assert!(count.wrong >= least, "too few faults change something: {}", count.wrong);
     assert!(100 * count.found >= 95 * count.wrong, "{}", count.report);
+    count.never
 }
 
 /// Mistakes in the code of single instructions, for processors and systems that may not be here: the programs are not run,
@@ -366,12 +414,15 @@ fn counted(
             };
             let (right, places) = build(usize::MAX, false);
             let right = right.expect("a program without a mistake");
+            let checked = build(usize::MAX, true).0.expect("a program without a mistake");
             for at in (0..places).step_by((places / most).max(1)).take(most) {
                 match build(at, false).0 {
                     Ok(code) if code != right => made += 1,
                     _ => continue,
                 }
                 match build(at, true).0 {
+                    // It was in a function that was made again, as the passes had changed it too much to follow.
+                    Ok(code) if code == checked => made -= 1,
                     Ok(_) => println!("not found: {}, {fault:?} {at} of {places} for {target:?}", path.display()),
                     Err(_) => found += 1,
                 }
@@ -568,6 +619,18 @@ fn a_mistake_of_the_compiler_is_an_error_and_not_a_program() {
             assert_eq!(usage.contains(option), options.contains(&option), "{command}: {usage}");
         }
     }
+    // The same for a mistake of a pass that no function can do without: one that is there each time a function is made.
+    let refused = vow_backend::faults::SLIPS.into_iter().find_map(|slip| {
+        let made = || {
+            let loaded = vow_cli::load::load(s(&path), None, vow_cli::FIRST_USER_FILE).expect("read");
+            let checked = vow_cli::check_loaded(vow_cli::new_checker(true, false), &loaded);
+            vow_cli::build(&checked, vow_cli::Target::LinuxX86_64, &vow_backend::Options::default())
+        };
+        with(Fault::Pass(slip), vow_backend::faults::EVERYWHERE, made).0.err()
+    });
+    let refused = refused.expect("one that is in the last way to make a function, too");
+    let [d] = &refused[..] else { panic!("{refused:?}") };
+    assert!(d.code == "E4120" && format!("{d:?}").contains("the passes changed what a function does"), "{d:?}");
     // `vow check --stack` makes machine code, too, and leaves the check out if it is told so.
     let stack = |at, validate| {
         with(Fault::Destroyed, at, || {
@@ -580,6 +643,30 @@ fn a_mistake_of_the_compiler_is_an_error_and_not_a_program() {
     let (at, refused) = (0..places).find_map(|at| Some((at, stack(at, true).err()?))).expect("a mistake that matters");
     assert_eq!(refused.iter().map(|d| d.code).collect::<Vec<_>>(), ["E4120"]);
     stack(at, false).expect("a program that nobody has compared");
+}
+
+/// A function that the check cannot follow is made with fewer passes, and is slower. None of these is: a pass that does something new, or a
+/// check that knows less, shows here before somebody measures it.
+#[test]
+fn hot_programs_keep_all_their_passes() {
+    let dir = TempDir::new("fewer");
+    let all: Vec<(&str, &str)> = ["linux-x86_64", "linux-arm64"]
+        .into_iter()
+        .flat_map(|target| {
+            ["matmul/matmul", "matmul/matmul.tuned", "wordcount/wordcount", "sorting/sorting", "editdist/editdist", "nbody/nbody", "vm/vm"]
+                .map(|p| (target, p))
+        })
+        .collect();
+    in_parallel(&all, |(target, program)| {
+        let out = dir.path(&format!("{target}{}", program.replace('/', ".")));
+        let file = root().join(format!("bench/apps/{program}.vow"));
+        let made = vow(&["build", s(&file), "--target", target, "--counts", "-o", s(&out)]);
+        assert_eq!(made.status, Some(0), "{}", made.stderr);
+        let said = made.stdout.lines().find(|l| l.starts_with("the passes made ")).unwrap_or_else(|| panic!("{}", made.stdout));
+        // `the passes made N instructions of N in N functions, and N of these have fewer passes`
+        let numbers: Vec<usize> = said.split_whitespace().filter_map(|w| w.parse().ok()).collect();
+        assert!(numbers[2] > 0 && numbers[3] == 0, "{program} for {target}: {said}");
+    });
 }
 
 /// What the cache has was compared when it was made: a mistake is refused each time, whatever else the cache has, and a

@@ -73,6 +73,17 @@ macro_rules! planted {
     }};
 }
 
+/// The same for a mistake of a pass ([`faults::Slip`]).
+macro_rules! slip {
+    ($kind:ident) => {{
+        #[cfg(debug_assertions)]
+        let planted = crate::faults::here(crate::faults::Fault::Pass(crate::faults::Slip::$kind));
+        #[cfg(not(debug_assertions))]
+        let planted = false;
+        planted
+    }};
+}
+
 mod a64;
 mod a64c;
 mod a64low;
@@ -110,6 +121,7 @@ mod object;
 mod opt;
 mod overflow;
 mod par;
+mod passes;
 mod ra;
 mod range;
 mod recent;

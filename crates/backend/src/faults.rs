@@ -13,6 +13,10 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use vow_ir::{Program, SimdOp};
 
+mod passes;
+pub(crate) use passes::left;
+pub use passes::{Slip, RARE, SLIPS};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {
     /// A value is in another register than the allocator chose.
@@ -115,6 +119,11 @@ pub enum Fault {
     Unasked,
     /// An operation on floats of 32 bits is the one on 64.
     Width,
+    /// A mistake of a pass of the optimiser.
+    Pass(Slip),
+    /// No mistake: the validator says of every function with more passes than this level of [`crate::mopt::Traits::fewer`] leaves that it
+    /// cannot follow them.
+    Fewer(u8),
     /// No mistake of the compiler: the system refuses to map the pages of the constants, because the program asks for something that
     /// there is not. It has to run as always.
     Refused,
@@ -178,6 +187,16 @@ thread_local! {
     static PLAN: Cell<(Option<Fault>, usize, usize)> = const { Cell::new((None, 0, 0)) };
 }
 
+thread_local! {
+    /// Whether the passes that are compared are running: one that runs before them, too, makes no mistake there.
+    static COMPARED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// From here on the passes are compared, or no longer.
+pub(crate) fn compared(now: bool) {
+    COMPARED.set(now);
+}
+
 /// The place that is all of them.
 pub const EVERYWHERE: usize = usize::MAX - 1;
 
@@ -190,6 +209,7 @@ pub fn with<R: Send>(fault: Fault, at: usize, make: impl FnOnce() -> R + Send) -
         impl Drop for Back {
             fn drop(&mut self) {
                 PLAN.set((None, 0, 0));
+                COMPARED.set(false);
             }
         }
         let _back = Back;
@@ -199,14 +219,32 @@ pub fn with<R: Send>(fault: Fault, at: usize, make: impl FnOnce() -> R + Send) -
     })
 }
 
+/// What `make` compiles once more has no fault of a pass, unless it is everywhere: those behind it keep their places. One in the machine
+/// code was not made yet, as the passes are compared first.
+pub(crate) fn once_more<R>(make: impl FnOnce() -> R) -> R {
+    let plan = PLAN.get();
+    if plan.1 == EVERYWHERE || !matches!(plan.0, Some(Fault::Pass(_))) {
+        return make();
+    }
+    PLAN.set((None, 0, 0));
+    let made = make();
+    PLAN.set(plan);
+    made
+}
+
 /// Whether this is the place.
 pub(crate) fn here(fault: Fault) -> bool {
     let (plan, at, seen) = PLAN.get();
-    if plan != Some(fault) {
+    if plan != Some(fault) || matches!(fault, Fault::Pass(_)) && !COMPARED.get() {
         return false;
     }
     PLAN.set((plan, at, seen + 1));
     at == seen || at == EVERYWHERE
+}
+
+/// Whether what has these passes is refused, whatever it is.
+pub(crate) fn unfollowed(fewer: u8) -> bool {
+    matches!(PLAN.get().0, Some(Fault::Fewer(level)) if fewer < level)
 }
 
 fn next(of: &[u8], r: u8) -> u8 {
@@ -490,21 +528,23 @@ pub struct Count {
     /// Those with which a program does something else, and how many of them the validator found.
     pub wrong: usize,
     pub found: usize,
+    /// The kinds of which it found none, not even one that changes nothing in what the program does.
+    pub never: Vec<Fault>,
     /// One line for each kind, and for each that was not found.
     pub report: String,
 }
 
-/// Makes faults of each kind at a few places of each program, until `most` of the kind changed what a program does.
+/// Makes faults of `all` kinds at a few places of each program, until `most` of the kind changed what a program does.
 /// `run` starts an executable for `target`, and the programs come with what they do without a fault.
-pub fn count(programs: &[Case], target: Target, most: usize, run: &(dyn Fn(&[u8]) -> Ran + Sync)) -> Count {
+pub fn count(all: &[Fault], programs: &[Case], target: Target, most: usize, run: &(dyn Fn(&[u8]) -> Ran + Sync)) -> Count {
     let next = AtomicUsize::new(0);
-    let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(ALL.len());
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(all.len());
     let mut kinds: Vec<(usize, Count)> = std::thread::scope(|scope| {
         let work = || {
             let mut mine = Vec::new();
             loop {
                 let k = next.fetch_add(1, Ordering::Relaxed);
-                match ALL.get(k) {
+                match all.get(k) {
                     Some(fault) => mine.push((k, count_of(*fault, programs, target, most, run))),
                     None => return mine,
                 }
@@ -514,17 +554,19 @@ pub fn count(programs: &[Case], target: Target, most: usize, run: &(dyn Fn(&[u8]
         all.into_iter().flat_map(|w| w.join().expect("a worker of the count")).collect()
     });
     kinds.sort_by_key(|k| k.0);
-    kinds.into_iter().fold(Count { wrong: 0, found: 0, report: String::new() }, |sum, (_, k)| Count {
+    kinds.into_iter().fold(Count { wrong: 0, found: 0, never: Vec::new(), report: String::new() }, |sum, (_, k)| Count {
         wrong: sum.wrong + k.wrong,
         found: sum.found + k.found,
+        never: [sum.never, k.never].concat(),
         report: sum.report + &k.report,
     })
 }
 
 /// The same for one kind of them.
 pub fn count_of(fault: Fault, programs: &[Case], target: Target, most: usize, run: &(dyn Fn(&[u8]) -> Ran + Sync)) -> Count {
-    /// For each program.
-    const PLACES: usize = 4;
+    // For each program. Many places of a pass come to nothing.
+    let pass = matches!(fault, Fault::Pass(_));
+    let tried = if pass { 16 } else { 4 };
     let emit = |p: &Program, validate| {
         let options = Options { validate, most_memory: Some(1 << 30), ..Options::default() };
         crate::emit_native(p, &options, target)
@@ -534,23 +576,33 @@ pub fn count_of(fault: Fault, programs: &[Case], target: Target, most: usize, ru
     for Case { name, program: p, right } in programs {
         let (whole, places) = with(fault, usize::MAX, || emit(p, false).expect("a program without a fault"));
         // The places are taken in another order for each program, evenly spread.
-        let step = (places / PLACES).max(1);
-        let first = name.bytes().fold(fault as usize, |h, b| h.wrapping_mul(31).wrapping_add(b.into())) % step;
-        for at in (first..places).step_by(step).take(PLACES) {
+        let step = (places / tried).max(1);
+        let first = name.bytes().fold(format!("{fault:?}").len(), |h, b| h.wrapping_mul(31).wrapping_add(b.into())) % step;
+        for at in (first..places).step_by(step).take(tried) {
             // An emitter may stop, or panic, at what no allocator does.
             let made = std::panic::catch_unwind(|| with(fault, at, || emit(p, false)).0);
             let Ok(Ok(code)) = made else { continue };
             if code == whole {
                 continue;
             }
+            let same = run(&code).as_ref() == Some(right);
+            // Of those of a pass there are many, and one that is seen says that the kind is.
+            if pass && same && found + refused > 0 {
+                harmless += 1;
+                continue;
+            }
             let seen = match with(fault, at, || emit(p, true)).0 {
+                // A function with a mistake of a pass is made once more, without that pass.
+                Ok(again) if pass => again != code && run(&again).as_ref() == Some(right),
+                // With other passes there are fewer places, and this one is not among them.
+                Ok(again) if again != code && run(&again).as_ref() == Some(right) => continue,
                 Ok(_) => false,
                 Err(e) => {
                     assert_eq!(e.kind, ErrorKind::Miscompiled, "{e}");
                     true
                 }
             };
-            if run(&code).as_ref() == Some(right) {
+            if same {
                 harmless += 1;
                 refused += usize::from(seen);
                 continue;
@@ -560,13 +612,17 @@ pub fn count_of(fault: Fault, programs: &[Case], target: Target, most: usize, ru
             if !seen {
                 missed += &format!("  not found: {name}, {fault:?} {at} of {places}\n");
             }
+            if pass && wrong >= most {
+                break;
+            }
         }
         if wrong >= most {
             break;
         }
     }
     let report = format!("{fault:?}: {found} of {wrong} found; {refused} of {harmless} that change nothing refused\n{missed}");
-    Count { wrong, found, report }
+    let never = if found + refused == 0 { vec![fault] } else { Vec::new() };
+    Count { wrong, found, never, report }
 }
 
 #[cfg(test)]

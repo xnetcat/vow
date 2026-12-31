@@ -1245,8 +1245,8 @@ fn many_numbers_at_once() {
     for target in [Target::X86_64Linux, Target::Arm64Linux] {
         vow_backend::emit_native(&program, &Options::default(), target).expect("emit");
     }
-    // It takes less than a second.
-    assert!(start.elapsed().as_secs() < 12, "{:?}", start.elapsed());
+    // It takes a second and a half, and up to thirteen times as long next to the other tests of this file, which use all processors.
+    assert!(start.elapsed().as_secs() < 40, "{:?}", start.elapsed());
 }
 
 /// Runs all programs with pairs and without. Returns how many have some.

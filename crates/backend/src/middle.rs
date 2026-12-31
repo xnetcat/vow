@@ -157,7 +157,7 @@ pub(crate) fn middle(
         order = opt::sccs(&succ).into_iter().flatten().filter(|i| *i < first_stub).collect();
     }
     // C calls some of them, and nothing is known about what it gives back.
-    range::calls::find(&mut funs, &roots, &order);
+    range::calls::find(&mut funs, &roots, &order, traits.untold);
     without_checks(&mut funs, &mut effects, traits, threads)?;
     funs[first_stub..].fill(None);
     let imports = (0..n - first_stub).filter(|k| kept[first_stub + k]).collect();

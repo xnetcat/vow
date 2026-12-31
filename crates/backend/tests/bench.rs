@@ -432,17 +432,17 @@ fn compile_time_of_a_few_thousand_functions() {
         within(format!("wasm optimize {opt}"), wasm, Duration::from_secs(2));
         within(format!("native optimize {opt}"), native(opt, false), Duration::from_secs(2));
     }
-    // Following the code costs a part of what making it does, on every machine. It is about a third here. The two are
+    // Following the code and the passes costs about as much as making the code, on every machine: the code a third of it. The two are
     // measured in turn, and again if it seems too much: a machine that gets slower in between makes one of them longer.
     let (mut made, mut checked) = (Duration::MAX, Duration::MAX);
     for _ in 0..4 {
         made = made.min(native(true, false));
         checked = checked.min(native(true, true));
-        if checked < made * 7 / 4 {
+        if checked < made * 5 / 2 {
             break;
         }
     }
-    within("native with the check".into(), checked, made * 7 / 4);
+    within("native with the check".into(), checked, made * 5 / 2);
     eprintln!("compile time for {} functions: {}", p.funcs.len(), report.join(", "));
 }
 

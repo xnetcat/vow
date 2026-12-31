@@ -570,3 +570,9 @@ fn chosen_loop_seeds() {
     let programs: Vec<(String, Program)> = seeds().map(|s| (format!("loop seed {}", s), print_result(program(s)))).collect();
     programs.chunks(500).for_each(|c| drop(check_all(c)));
 }
+
+#[cfg(debug_assertions)]
+#[test]
+fn loops_with_fewer_passes_do_the_same() {
+    fewer_passes(&(0..60).map(|s| (format!("loop seed {s}"), print_result(program(s)))).collect::<Vec<_>>());
+}

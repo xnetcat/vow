@@ -15,7 +15,9 @@ links. The order within a part is not a schedule. Times compared with other lang
   the types fit it (LANGUAGE.md 9.6).
 - **Lowering and the optimiser are tested, not proved.** They are tested against a reference interpreter
   with random programs; optimised code has no bounds checks, so a mistake can corrupt memory. The allocation of registers, the addresses in memory and the conditions are
-  [checked in nearly all builds](internals/validate.md#the-check-of-the-machine-code), and the code of each instruction is tried with some numbers. The passes before it, what the code computes for all numbers, what vector loops compute, and that each load and store is in bounds are not yet.
+  [checked in nearly all builds](internals/validate.md#the-check-of-the-machine-code), and the code of each instruction is tried with some numbers. So are [the passes of the optimiser from the loops on](internals/validate.md#the-passes). Lowering, the inliner and what runs with it, the passes for WebAssembly, what the code computes for all numbers, what vector loops compute, and that each load and store is in bounds are not yet.
+- **The check of the passes takes time.** `vow build --no-cache` needs 10% more processor time with it for `examples/word_index.vow`, 24% for `apps/vgrep` and 17% for `apps/vjq` (x86-64, the least of three
+  runs, on a machine that did other work, too).
 - **What a load, a store and a vector instruction do is taken as true**: 38 axioms. Tests evaluate them in a model or run both sides.
 - **Some properties of the library are only tested**: that a regex finds the leftmost match, that base64, hex and JSON read back what was
   written, that unpacking gives back what was packed (`gzip.checked` proves it for one text, by unpacking it), that `encoding.is_utf8` accepts what

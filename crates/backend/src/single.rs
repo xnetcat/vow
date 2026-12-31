@@ -342,7 +342,10 @@ fn rewrite(f: &mut Fun, values: &Values) {
                 long.whole(f, b, &mut insts, o);
             }
         });
-        f.blocks.push(Block { params: block.params.clone(), insts, term, rare: block.rare });
+        f.blocks.push(Block { params: block.params.clone(), insts, term, rare: block.rare, was: block.was });
+    }
+    for p in before.iter().flat_map(|b| &b.params).filter(|p| values.keeps(Op::V(**p))) {
+        f.is_short(*p);
     }
     // Behind the definitions, now that all uses are known.
     for block in &mut f.blocks {

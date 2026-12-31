@@ -237,8 +237,18 @@ fn the_code_of_an_instruction_does_not_go_back() {
 #[test]
 fn a_narrow_number_is_extended_as_the_graph_says() {
     let load = |bytes, extend, text| {
-        let at =
-            Access { base: Arg::Value(0), index: Arg::Const(0), shift: 0, disp: 0, bytes, extend, load: true, store: false, value: None };
+        let at = Access {
+            base: Arg::Value(0),
+            index: Arg::Const(0),
+            shift: 0,
+            disp: 0,
+            bytes,
+            extend,
+            load: true,
+            store: false,
+            value: None,
+            shared: false,
+        };
         one(Arch::X86_64, Inst { memory: Memory::Access(Box::new(at)), ..inst(Does::Compute, &[0], &[1]) }, text, |_| {})
     };
     // movzx eax, word [rdi]; movsx rax, word [rdi]; movsx eax, word [rdi], which leaves zeros above 32 bits.
@@ -270,7 +280,18 @@ fn a_narrow_number_is_extended_as_the_graph_says() {
 fn what_is_loaded_or_stored_is_not_changed_on_the_way() {
     let access = |bytes, load, value| {
         let extend = if bytes == 8 { Extend::Whole } else { Extend::Zero };
-        let at = Access { base: Arg::Value(0), index: Arg::Const(0), shift: 0, disp: 0, bytes, extend, load, store: !load, value };
+        let at = Access {
+            base: Arg::Value(0),
+            index: Arg::Const(0),
+            shift: 0,
+            disp: 0,
+            bytes,
+            extend,
+            load,
+            store: !load,
+            value,
+            shared: false,
+        };
         Memory::Access(Box::new(at))
     };
     let load =
@@ -316,6 +337,7 @@ fn an_address_is_that_of_the_graph() {
             load: false,
             store: false,
             value: None,
+            shared: false,
         };
         one(arch, Inst { memory: Memory::Address(Box::new(at)), ..inst(Does::Compute, &[0, 1], &[2]) }, text, |_| {})
     };

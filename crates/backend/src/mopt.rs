@@ -52,6 +52,7 @@ use crate::mir::{
     min_max, verify, Addr, BinOp, Block, Cc, Cfg, Class, Classes, Cond, ConvOp, Edge, Elem, FBinOp, FUnOp, Fun, Inst, Lists, Map, Op, RtFn,
     Term, WideOp, B, NONE, V,
 };
+use crate::passes::{self, Was};
 use crate::range::{dividends, fits, Range, ALL};
 use crate::simd::lanewise::{self, Has, Known as Folded};
 use crate::unroll;
@@ -60,7 +61,7 @@ use std::sync::Arc;
 
 /// What the passes have to know about the target.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Traits {
+pub(crate) struct Traits<'a> {
     /// Each access has a check of its own in front of it, and stays behind it.
     pub(crate) bounds_checks: bool,
     /// There is an instruction for the high half of a product. Without it, a division by a
@@ -90,10 +91,17 @@ pub(crate) struct Traits {
     pub(crate) pairs: bool,
     /// The instructions for vectors that a program writes itself.
     pub(crate) has: Has,
+    /// The validator compares what comes out with what goes in (`passes.rs`).
+    pub(crate) told: bool,
+    /// Which passes are left out for a function that the validator could not follow (`passes.rs`): none, those that copy or replace whole loops
+    /// and blocks, or those that move instructions, too.
+    pub(crate) fewer: u8,
+    /// See [`passes::with_promises`].
+    pub(crate) untold: passes::Untold<'a>,
 }
 
-impl Traits {
-    pub(crate) const fn x86(bounds_checks: bool, registers: usize) -> Traits {
+impl Traits<'static> {
+    pub(crate) const fn x86(bounds_checks: bool, registers: usize) -> Traits<'static> {
         Traits {
             bounds_checks,
             mul_high: true,
@@ -107,23 +115,26 @@ impl Traits {
             inline_in_loop: 160,
             pairs: false,
             has: Has::Sse2,
+            told: false,
+            fewer: 0,
+            untold: passes::Untold::These(&[]),
         }
     }
 
     /// The same choices as on x86-64, with 8 registers of each kind for arguments and results.
-    pub(crate) const fn arm64(bounds_checks: bool) -> Traits {
+    pub(crate) const fn arm64(bounds_checks: bool) -> Traits<'static> {
         Traits { x86_forms: false, arm64_forms: true, has: Has::Neon, ..Traits::x86(bounds_checks, 8) }
     }
 
     /// For the smallest module (`Options::small`). A call is about as long as four instructions.
-    pub(crate) const fn wasm_small() -> Traits {
+    pub(crate) const fn wasm_small() -> Traits<'static> {
         Traits { small: true, inline_small: 4, inline_in_loop: 4, ..Traits::wasm() }
     }
 
     /// The engine checks accesses, picks instructions and lays out frames. Code is downloaded
     /// and compiled before it runs, so less of it is copied: with 160 as above the modules of
     /// `bench/apps` are half as large again and no faster.
-    pub(crate) const fn wasm() -> Traits {
+    pub(crate) const fn wasm() -> Traits<'static> {
         Traits {
             bounds_checks: false,
             mul_high: false,
@@ -137,6 +148,9 @@ impl Traits {
             inline_in_loop: 60,
             pairs: false,
             has: Has::Wasm,
+            told: false,
+            fewer: 0,
+            untold: passes::Untold::These(&[]),
         }
     }
 }
@@ -302,7 +316,7 @@ impl Rep {
 fn clear_unreachable(f: &mut Fun, cfg: &Cfg) {
     for (b, block) in f.blocks.iter_mut().enumerate() {
         if !cfg.reachable(b as B) && !(block.insts.is_empty() && matches!(block.term, Term::Exit(Op::I(0)))) {
-            *block = Block { params: vec![], insts: vec![], term: Term::Exit(Op::I(0)), rare: false };
+            *block = Block { params: vec![], insts: vec![], term: Term::Exit(Op::I(0)), rare: false, was: Was::Nothing };
         }
     }
 }
@@ -496,7 +510,7 @@ fn canonical(mut c: Cond) -> Cond {
         return c;
     }
     match (c.cc, c.b) {
-        (Cc::Le, Op::I(k)) if k < i64::MAX => Cond::cmp(Cc::L, c.a, Op::I(k + 1)),
+        (Cc::Le, Op::I(k)) if k < i64::MAX => Cond::cmp(Cc::L, c.a, Op::I(if slip!(Next) { k } else { k + 1 })),
         (Cc::G, Op::I(k)) if k < i64::MAX => Cond::cmp(Cc::Ge, c.a, Op::I(k + 1)),
         (Cc::G | Cc::Ge, Op::V(_)) => Cond::cmp(c.cc.swap(), c.b, c.a),
         (Cc::E | Cc::Ne, Op::V(y)) => match c.a {
@@ -545,7 +559,7 @@ pub(crate) fn apart(a: &Addr, a_elem: Elem, b: &Addr, b_elem: Elem) -> bool {
     a.base == b.base && a.index == b.index && a.shift == b.shift && {
         let d = b.disp.wrapping_sub(a.disp);
         // Far enough apart in both directions, modulo 2^64.
-        d >= a_elem.bytes() || d <= -b_elem.bytes() && d != i64::MIN
+        d >= a_elem.bytes() || d <= -b_elem.bytes() && d != i64::MIN || slip!(Apart)
     }
 }
 
@@ -664,7 +678,7 @@ impl Numberer<'_> {
             return Some(c.cc.eval(0, 0));
         }
         match self.find(&Inst::Set { dst: KEY, cond: canonical(c) }) {
-            Some(Op::I(k)) => Some(k != 0),
+            Some(Op::I(k)) => Some((k != 0) != slip!(Decided)),
             _ => None,
         }
     }
@@ -1214,7 +1228,9 @@ impl Numberer<'_> {
 
     /// Forgets what a store of `elem` at `addr` may have changed.
     fn wrote(&mut self, elem: Elem, addr: &Addr) {
-        Rc::make_mut(&mut self.known).retain(|k| apart(&k.addr, k.elem, addr, elem));
+        if !slip!(Forward) {
+            Rc::make_mut(&mut self.known).retain(|k| apart(&k.addr, k.elem, addr, elem));
+        }
         self.writes = self.new_state();
     }
 
@@ -1327,7 +1343,7 @@ impl Numberer<'_> {
                 Inst::Check { .. } | Inst::Fits { .. } => self.insert(key(&inst), Op::I(0)),
                 Inst::Call { .. } | Inst::Rt { .. } | Inst::Vector { .. } => {
                     let e = effects(&inst, self.funcs);
-                    if e.writes {
+                    if e.writes && !slip!(Called) {
                         self.known = Rc::default();
                         self.writes = self.new_state();
                     }
@@ -1465,7 +1481,7 @@ fn number_values(f: &mut Fun, funcs: &[Effects], late: bool) -> bool {
             }
             let mut block = std::mem::replace(
                 &mut f.blocks[b as usize],
-                Block { params: vec![], insts: vec![], term: Term::Exit(Op::I(0)), rare: false },
+                Block { params: vec![], insts: vec![], term: Term::Exit(Op::I(0)), rare: false, was: Was::Nothing },
             );
             nb.block(&mut block);
             f.blocks[b as usize] = block;
@@ -1565,7 +1581,7 @@ pub(crate) fn clean_blocks(f: &mut Fun) -> bool {
                 let Term::Jmp(e) = std::mem::replace(&mut f.blocks[b as usize].term, Term::Exit(Op::I(0))) else { unreachable!() };
                 let target = std::mem::replace(
                     &mut f.blocks[t as usize],
-                    Block { params: vec![], insts: vec![], term: Term::Exit(Op::I(0)), rare: false },
+                    Block { params: vec![], insts: vec![], term: Term::Exit(Op::I(0)), rare: false, was: Was::Nothing },
                 );
                 for (p, a) in target.params.iter().zip(e.args) {
                     rep.set(*p, a);
@@ -1634,7 +1650,8 @@ fn subst1(o: Op, params: &[V], args: &[Op]) -> Op {
 struct Repair<'a> {
     f: &'a mut Fun,
     cfg: Arc<Cfg>,
-    /// What the value being looked at is.
+    /// The value being looked at, and what it is.
+    value: V,
     class: Class,
     at_start: Map<B, Op>,
     at_end: Map<B, Op>,
@@ -1666,6 +1683,7 @@ impl Repair<'_> {
             }
             // Several paths meet: a parameter.
             let p = self.f.fresh_of(self.class);
+            self.f.is_like(p, self.value);
             self.f.blocks[at as usize].params.push(p);
             self.pending.push(at);
             break Op::V(p);
@@ -1714,9 +1732,9 @@ pub(crate) fn repair(f: &mut Fun, values: Vec<Redefined>) {
         f.blocks[b as usize].insts.iter().for_each(|i| i.uses(&mut note));
         f.blocks[b as usize].term.uses(&mut note);
     }
-    let mut r = Repair { f, cfg, class: Class::Int, at_start: Map::default(), at_end: Map::default(), pending: Vec::new() };
+    let mut r = Repair { f, cfg, value: NONE, class: Class::Int, at_start: Map::default(), at_end: Map::default(), pending: Vec::new() };
     for ((v, home, others), uses) in values.into_iter().zip(uses) {
-        r.class = r.f.class(v);
+        (r.value, r.class) = (v, r.f.class(v));
         r.at_start.clear();
         r.at_end.clear();
         r.at_end.insert(home, Op::V(v));
@@ -1786,7 +1804,9 @@ fn thread(f: &mut Fun) -> bool {
                 let args = e.args.clone();
                 let Some(target) = known_edge(&block.term, &block.params, &args) else { continue };
                 let to = Edge { to: target.to, args: subst(&target.args, &block.params, &args) };
+                let next = to.to;
                 let copy = f.add_block(vec![], vec![], Term::Jmp(to));
+                f.is_before(copy, next);
                 *edge_mut(&mut f.blocks[p as usize].term, i) = Edge { to: copy, args: vec![] };
                 copies.push((copy, args));
                 budget -= 1;
@@ -1832,7 +1852,7 @@ fn merge_args(f: &mut Fun) -> bool {
                     Op::V(v) => def[v as usize].map(|(b, n)| key(&f.blocks[b as usize].insts[n as usize])),
                     Op::I(_) | Op::F(_) => None,
                 };
-                same &= i.is_some() && common.as_ref().is_none_or(|c| Some(c) == i.as_ref());
+                same &= i.is_some() && (common.as_ref().is_none_or(|c| Some(c) == i.as_ref()) || slip!(Merge));
                 if !same {
                     break;
                 }
@@ -1933,6 +1953,9 @@ fn switches(f: &mut Fun) {
         for (k, to) in cases.into_iter().rev() {
             edges[k as usize] = to;
         }
+        if slip!(Table) {
+            edges.rotate_left(1);
+        }
         f.blocks[b].term = Term::Switch { v, edges, exact: false };
     }
 }
@@ -1965,7 +1988,8 @@ fn ranges(f: &mut Fun) -> bool {
         let sum = f.fresh();
         let block = &mut f.blocks[b as usize];
         block.insts.push(Inst::Bin { op: BinOp::Add, dst: sum, a: x, b: Op::I(-lo) });
-        block.term = Term::Br { cond: Cond::cmp(Cc::UL, Op::V(sum), Op::I(width)), t: inside, f: other };
+        block.term =
+            Term::Br { cond: Cond::cmp(if slip!(Unsigned) { Cc::L } else { Cc::UL }, Op::V(sum), Op::I(width)), t: inside, f: other };
         f.blocks[next as usize].term = Term::Exit(Op::I(0));
         changed = true;
     }
@@ -2271,6 +2295,7 @@ fn convert_branches(f: &mut Fun) -> bool {
                         Inst::Select { dst, cond, t: Op::V(c), f: *b }
                     }
                     (Op::I(_), Op::V(_)) => Inst::Select { dst, cond: cond.negate(), t: *b, f: *a },
+                    _ if slip!(Convert) => Inst::Select { dst, cond, t: *b, f: *a },
                     _ => Inst::Select { dst, cond, t: *a, f: *b },
                 };
                 insts.push(select);
@@ -2426,7 +2451,7 @@ fn known_edge<'a>(t: &'a Term, params: &[V], args: &[Op]) -> Option<&'a Edge> {
     match t {
         Term::Br { cond, t, f } => {
             let c = Cond { a: subst1(cond.a, params, args), b: subst1(cond.b, params, args), ..*cond };
-            c.known().map(|b| if b { t } else { f })
+            c.known().map(|b| if b != slip!(Thread) { t } else { f })
         }
         Term::Switch { v, edges, .. } => match subst1(*v, params, args) {
             Op::I(k) => Some(&edges[switch_edge(k, edges.len())]),
@@ -2476,7 +2501,9 @@ fn past_dispatch(f: &mut Fun) -> bool {
                 let names: Vec<V> = block.params.iter().map(|v| f.fresh_like(*v)).collect();
                 let ops: Vec<Op> = names.iter().map(|v| Op::V(*v)).collect();
                 let to = Edge { to: on.to, args: subst(&on.args, &block.params, &ops) };
+                let next = to.to;
                 let copy = f.add_block(names.clone(), vec![], Term::Jmp(to));
+                f.is_before(copy, next);
                 edge_mut(&mut f.blocks[p as usize].term, i).to = copy;
                 copies.push((copy, names));
                 budget -= 1;
@@ -2611,6 +2638,7 @@ fn preheader(f: &mut Fun, cfg: &Cfg, l: u32) -> B {
     let args = params.iter().map(|p| Op::V(*p)).collect();
     let pre = f.add_block(params, vec![], Term::Jmp(Edge { to: h, args }));
     f.blocks[pre as usize].rare = f.blocks[h as usize].rare;
+    f.is_before(pre, h);
     for p in entries {
         for e in f.blocks[p as usize].term.edges_mut() {
             if e.to == h {
@@ -2650,7 +2678,9 @@ fn hoist(f: &mut Fun, funcs: &[Effects], loads: bool) {
             kept.reserve(insts.len());
             for i in insts.drain(..) {
                 let kind = match &i {
-                    Inst::Load { .. } | Inst::LoadAs { .. } => loads && !e.writes && b == lp.header && !called,
+                    Inst::Load { .. } | Inst::LoadAs { .. } => {
+                        loads && (!e.writes || slip!(HoistWrites)) && (b == lp.header || slip!(HoistTest)) && !called
+                    }
                     Inst::MemSize { .. } => !e.grows,
                     // It ends the program only where that is the first thing that anybody sees.
                     Inst::Fits { .. } => b == lp.header && !acted,
@@ -2722,7 +2752,8 @@ fn magic(d: i64) -> (i64, u8) {
             break;
         }
     }
-    let m = q2.wrapping_add(1) as i64;
+    let m = q2.wrapping_add(if slip!(Magic) { 2 } else { 1 }) as i64;
+    p += i32::from(slip!(MagicShift));
     (if d < 0 { m.wrapping_neg() } else { m }, (p - 64) as u8)
 }
 
@@ -2862,11 +2893,12 @@ impl Lower<'_> {
     fn divide(&mut self, rem: bool, dst: V, n: Op, d: i64) {
         use BinOp::*;
         let range = self.dividends.get(&dst).copied().unwrap_or(ALL);
+        let range = if range.lo < 0 && slip!(Range) { Range { lo: 0, hi: i64::MAX } } else { range };
         let nonneg = range.lo >= 0;
         let ad = d.unsigned_abs();
         if ad.is_power_of_two() {
             let k = i64::from(ad.trailing_zeros());
-            if nonneg {
+            if nonneg || slip!(Bias) {
                 let i = match rem {
                     // `MIN` as a mask is every bit but the sign, which is clear.
                     true => Inst::Bin { op: And, dst, a: n, b: Op::I((ad - 1) as i64) },
@@ -2923,6 +2955,7 @@ impl Lower<'_> {
                     return quotient(self, q);
                 }
                 Some((m, s)) => {
+                    let m = m + i64::from(slip!(UnsignedMagic));
                     let p = self.bin(Mul, n, Op::I(m));
                     let q = self.bin(ShrU, p, Op::I(i64::from(s)));
                     return quotient(self, q);
@@ -2944,7 +2977,7 @@ impl Lower<'_> {
             q = self.bin(ShrS, q, Op::I(i64::from(s)));
         }
         // One more for a negative quotient.
-        if !(nonneg && d > 0) {
+        if !(nonneg && d > 0) && !slip!(Sign) {
             let sign = self.bin(ShrU, q, Op::I(63));
             q = self.add(q, sign);
         }
@@ -2966,7 +2999,7 @@ impl Lower<'_> {
         let tz = u.trailing_zeros();
         let odd = u >> tz;
         if k > 0 && matches!(odd, 3 | 5 | 9) {
-            let shift = (odd - 1).trailing_zeros() as u8;
+            let shift = (odd - 1).trailing_zeros() as u8 ^ u8::from(slip!(Multiply));
             let t = self.emit(|dst| Inst::Lea { dst, addr: Addr { base: x, index: x, shift, disp: 0 } });
             return if tz == 0 { t } else { self.bin(BinOp::Shl, t, Op::I(i64::from(tz))) };
         }
@@ -3135,17 +3168,19 @@ fn lower(f: &mut Fun, traits: &Traits) {
             def.set(d, i);
         }
     }
+    let mut ranges = Vec::new();
     let mut lo = Lower {
         def,
         def_block: crate::mir::def_blocks(f),
         cfg: &cfg,
         needed: needed_values(f, &cfg),
-        dividends: dividends(f, &cfg, traits.x86_forms),
+        dividends: dividends(f, &cfg, traits.x86_forms, &mut ranges),
         here: NONE,
         out: Vec::new(),
         mul_high: traits.mul_high,
         half_registers: traits.x86_forms || traits.arm64_forms,
     };
+    f.lie_between(ranges);
     let mut narrow = Vec::new();
     for &b in &cfg.rpo {
         lo.here = cfg.loop_of[b as usize];
@@ -3283,6 +3318,8 @@ fn legalize(f: &mut Fun) {
                 Inst::Bin { op, a, b, .. } => {
                     if op.commutes() && matches!(a, Op::I(_)) {
                         std::mem::swap(a, b);
+                        // Of two constants, which nobody has added up without the passes.
+                        x.immediate(a);
                     }
                     x.immediate(b);
                 }
@@ -3293,6 +3330,7 @@ fn legalize(f: &mut Fun) {
                     if *op == BinOp::Sub {
                         x.register(a);
                     }
+                    x.immediate(a);
                     x.immediate(b);
                 }
                 // A constant divisor is zero here, in code that never runs, or 1 or -1.
@@ -3543,7 +3581,7 @@ fn sink_updates(f: &mut Fun) {
 ///
 /// Measured on Zen: an update of a place that changes in a loop takes up to 1.5 times as
 /// long as the three instructions, and so does multiplication with a memory operand.
-fn fold_memory(f: &mut Fun) {
+pub(crate) fn fold_memory(f: &mut Fun) {
     let cfg = Cfg::new(f);
     let home = crate::mir::def_blocks(f);
     let uses = count_uses(f);
@@ -3578,7 +3616,9 @@ fn fold_memory(f: &mut Fun) {
                 // The address `o` is loaded from, if that may as well happen here.
                 let loaded = |o: Op| match o {
                     Op::V(v) if uses[v as usize] == 1 && def[v as usize].0 == b => match insts[def[v as usize].1 as usize] {
-                        Inst::Load { wide: true, addr, .. } if def[v as usize].1 >= last_write => Some((addr, def[v as usize].1)),
+                        Inst::Load { wide: true, addr, .. } if def[v as usize].1 >= last_write || slip!(Fold) => {
+                            Some((addr, def[v as usize].1))
+                        }
                         _ => None,
                     },
                     _ => None,
@@ -3807,7 +3847,9 @@ fn split_some(f: &mut Fun, which: impl Fn(B, usize) -> bool) {
             }
             let on = e.clone();
             let rare = f.blocks[b].rare || f.blocks[on.to as usize].rare;
+            let next = on.to;
             let via = f.add_block(vec![], vec![], Term::Jmp(on));
+            f.is_before(via, next);
             f.blocks[via as usize].rare = rare;
             *edge_mut(&mut f.blocks[b].term, i) = Edge { to: via, args: vec![] };
         }
@@ -3824,44 +3866,55 @@ pub(crate) fn finish(f: &mut Fun, funcs: &[Effects], traits: &Traits) -> Option<
 /// The first half of [`finish`], up to numbers in pairs.
 pub(crate) fn begin(f: &mut Fun, funcs: &[Effects], traits: &Traits) {
     let bounds_checks = traits.bounds_checks;
+    let (copies, moves) = (traits.fewer < 1, traits.fewer < 2);
     if lanewise::any(f) {
         lanewise::lower(f, traits.has);
         check(f, "lanewise::lower");
         simplify_as(f, funcs, false, 1);
     }
-    if !bounds_checks && !traits.small && unroll::run(f) {
+    if traits.told {
+        passes::start(f, funcs, traits.fewer);
+    }
+    #[cfg(debug_assertions)]
+    crate::faults::compared(true);
+    if traits.fewer >= passes::FEWEST {
+        return;
+    }
+    if copies && !bounds_checks && !traits.small && unroll::run(f) {
         check(f, "unroll");
         // Once is enough: more rounds changed next to nothing, and most of these functions are large.
         simplify_as(f, funcs, false, 1);
         unroll::overwritten(f);
         check(f, "overwritten");
     }
-    if !traits.small && rotate(f) {
+    if copies && !traits.small && rotate(f) {
         check(f, "rotate");
         simplify_as(f, funcs, true, ROUNDS);
     }
-    if !traits.small && crate::lengths::run(f, funcs) {
+    if copies && !traits.small && crate::lengths::run(f, funcs) {
         check(f, "lengths");
         simplify_as(f, funcs, true, 1);
     }
-    if crate::strength::run(f) {
+    if copies && crate::strength::run(f) {
         check(f, "strength");
         simplify_as(f, funcs, true, ROUNDS);
     }
-    if traits.free_jumps && past_dispatch(f) {
+    if copies && traits.free_jumps && past_dispatch(f) {
         check(f, "past_dispatch");
         simplify_as(f, funcs, true, ROUNDS);
     }
-    if traits.free_jumps && spread_dispatch(f) {
+    if copies && traits.free_jumps && spread_dispatch(f) {
         check(f, "spread_dispatch");
         simplify_as(f, funcs, true, ROUNDS);
     }
     // Behind the last pass that makes choices of branches.
-    if !traits.small && (traits.x86_forms || traits.arm64_forms) && crate::chain::run(f) {
+    if copies && !traits.small && (traits.x86_forms || traits.arm64_forms) && crate::chain::run(f) {
         check(f, "chain");
     }
-    hoist(f, funcs, !bounds_checks);
-    check(f, "hoist");
+    if moves {
+        hoist(f, funcs, !bounds_checks);
+        check(f, "hoist");
+    }
     // Before a product by a constant becomes shifts and sums.
     join_checks(f);
     lower(f, traits);
@@ -3869,7 +3922,7 @@ pub(crate) fn begin(f: &mut Fun, funcs: &[Effects], traits: &Traits) {
     drop_params(f);
     number_values(f, funcs, true);
     check(f, "number_values after lowering");
-    if traits.pairs {
+    if copies && traits.pairs {
         if crate::slp::run(f, funcs.len(), traits.arm64_forms) {
             // Numbers taken out of a pair that nothing needs, which `slp/four.rs` would count.
             remove_dead(f);
@@ -3878,9 +3931,44 @@ pub(crate) fn begin(f: &mut Fun, funcs: &[Effects], traits: &Traits) {
     }
 }
 
+/// What code generation cannot do without, for a function whose passes the checker cannot follow.
+fn only_needed(f: &mut Fun, traits: &Traits) {
+    if traits.x86_forms {
+        for b in 0..f.blocks.len() {
+            let mut insts = Vec::with_capacity(f.blocks[b].insts.len());
+            for i in std::mem::take(&mut f.blocks[b].insts) {
+                // As in [`lower`].
+                let Inst::Ctz { dst, a, zero: true } = i else {
+                    insts.push(i);
+                    continue;
+                };
+                let some = f.fresh_of(Class::Int);
+                insts.push(Inst::Ctz { dst: some, a, zero: false });
+                insts.push(Inst::Select { dst, cond: Cond::cmp(Cc::E, a, Op::I(0)), t: Op::I(64), f: Op::V(some) });
+            }
+            f.blocks[b].insts = insts;
+        }
+        legalize(f);
+    }
+    if traits.arm64_forms {
+        a64low::pointers(f);
+        a64low::legalize(f);
+    }
+    split_edges(f);
+    compact(f);
+    check(f, "only_needed");
+}
+
 /// The second half of [`finish`].
 pub(crate) fn complete(f: &mut Fun, funcs: &[Effects], traits: &Traits) -> Option<B> {
     let bounds_checks = traits.bounds_checks;
+    let (copies, moves) = (traits.fewer < 1, traits.fewer < 2);
+    if traits.fewer >= passes::FEWEST {
+        only_needed(f, traits);
+        #[cfg(debug_assertions)]
+        crate::faults::left(f);
+        return None;
+    }
     if traits.x86_forms {
         legalize(f);
     }
@@ -3891,7 +3979,7 @@ pub(crate) fn complete(f: &mut Fun, funcs: &[Effects], traits: &Traits) -> Optio
         // Accesses to one object share a pointer.
         number_values(f, funcs, true);
     }
-    if !Cfg::new(f).loops.is_empty() {
+    if moves && !Cfg::new(f).loops.is_empty() {
         hoist(f, funcs, !bounds_checks);
         check(f, "second hoist");
         clean_blocks(f);
@@ -3913,7 +4001,7 @@ pub(crate) fn complete(f: &mut Fun, funcs: &[Effects], traits: &Traits) -> Optio
     if traits.arm64_forms {
         a64low::legalize(f);
     }
-    if (traits.x86_forms || traits.arm64_forms) && crate::single::run(f) {
+    if copies && (traits.x86_forms || traits.arm64_forms) && crate::single::run(f) {
         // A number that is written and also used is rounded for each of these.
         number_values(f, funcs, true);
         remove_dead(f);
@@ -3923,15 +4011,17 @@ pub(crate) fn complete(f: &mut Fun, funcs: &[Effects], traits: &Traits) -> Optio
             check(f, "four floats");
         }
     }
-    split_exits(f);
-    sink(f);
-    check(f, "sink");
-    sink_updates(f);
-    check(f, "sink_updates");
+    if moves {
+        split_exits(f);
+        sink(f);
+        check(f, "sink");
+        sink_updates(f);
+        check(f, "sink_updates");
+    }
     if traits.x86_forms {
         fold_memory(f);
         check(f, "fold_memory");
-        if crate::x86opt::tails::run(f) {
+        if copies && crate::x86opt::tails::run(f) {
             // It merges blocks, too, and a choice between two constants cannot be an instruction.
             legalize(f);
             check(f, "tails");
@@ -3946,6 +4036,8 @@ pub(crate) fn complete(f: &mut Fun, funcs: &[Effects], traits: &Traits) -> Optio
     compact(f);
     let frame = traits.frame.and_then(|_| split_frame(f));
     check(f, "finish");
+    #[cfg(debug_assertions)]
+    crate::faults::left(f);
     frame
 }
 

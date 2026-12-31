@@ -3609,7 +3609,7 @@ code is missing here):
 | `E4108` | Second ownership checker: a thread is given a borrow |
 | `E4109` | The statement of a declaration that was checked is not the one in the file |
 | `E4110` | A declaration that was checked is not in the file, or one in the file was not checked |
-| `E4120` | A mistake of the compiler: the machine code it made is not that of the program. Nothing is written |
+| `E4120` | A mistake of the compiler: what the optimiser made of a function, or the machine code of it, does not do what the program says. Nothing is written |
 | `E5050` | A package reaches a part of the system that a `vow.pkg` does not allow (4.4) |
 | `E5070` | A test with threads reaches the outside world, so it cannot run in many orders (chapter 10, `vow test`) |
 | `E5100` | The name of a `bench` block that is empty, too long, or has a control character, a quote, a backslash or a backquote |

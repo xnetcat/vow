@@ -1072,7 +1072,8 @@ impl Writer {
         } else if pair[0] == pair[1] {
             (WideOp::Splat(class), pair[0], none)
         } else {
-            (WideOp::Join(class), pair[0], pair[1])
+            let (a, b) = if slip!(Pair) { (pair[1], pair[0]) } else { (pair[0], pair[1]) };
+            (WideOp::Join(class), a, b)
         };
         let dst = Writer::fresh(f, false);
         self.out.push(Inst::Wide { op, dst, a, b });
@@ -1180,5 +1181,8 @@ pub(crate) fn apply(f: &mut Fun, plan: Plan) {
         let params = &mut f.blocks[b as usize].params;
         params.retain(|p| !gone.contains(p));
         params.extend(groups.iter().map(|g| w.pair[*g]));
+        for g in groups {
+            f.is_pair(w.pair[g], w.groups[g].lanes);
+        }
     }
 }

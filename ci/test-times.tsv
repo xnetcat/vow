@@ -1,7 +1,7 @@
 # Seconds per test target, for the shares of ci/test.py: on Linux on x86-64, and the mean of the other
 # three systems. From the summaries of a run of CI (29 December 2026).
 vow-cli:test:light	1359	198
-vow-cli:test:validate	458	363
+vow-cli:test:validate	650	520
 vow-cli:test:stdlib	457	405
 vow-cli:test:statements	359	281
 vow-cli:test:wasm_threads	345	386
@@ -14,10 +14,10 @@ vow-lower:lib:vow_lower	227	177
 vow-cli:test:units	208	230
 vow-syntax:test:robust	199	225
 vow-backend:test:vector_shapes	207	145
-vow-backend:test:random	195	220
+vow-backend:test:random	420	470
 vow-cli:test:db	193	93
 vow-cli:test:lint	169	145
-vow-backend:test:loops	163	120
+vow-backend:test:loops	330	250
 vow-cli:lib:vow_cli	162	146
 vow-backend:test:simd	108	73
 vow-recheck:test:agreement	96	107
