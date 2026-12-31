@@ -23,6 +23,8 @@ use crate::rt::{add, call, eq, if_, int, load, lt, store, sub, EMPTY_STR, STR_BY
 use crate::wasi::{load32, rewrite, store32, word, Steps};
 use vow_backend::abi::canonical;
 
+pub use crate::wasi::two::{FUNCTIONS, LISTS};
+
 /// A type of a function of a component. A resource has its number in [`World::resources`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Wit {
@@ -32,6 +34,8 @@ pub enum Wit {
     String,
     Own(usize),
     Borrow(usize),
+    /// `result`: 0 if it is well, and 1 if it is not.
+    Outcome,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,20 +51,20 @@ pub struct WitFunc {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct World {
     pub name: String,
-    /// The interface with the resources and all functions, if there is a resource.
+    /// The interface with the resources and all functions, if there is a resource. That of a program is one of WASI, with its whole name.
     pub interface: Option<String>,
     pub resources: Vec<String>,
     pub functions: Vec<WitFunc>,
     /// The functions that it has from its host, by their interfaces.
     pub imports: Vec<(String, Vec<WitFunc>)>,
-    /// It has hash maps, whose secret comes from [`RANDOM`].
-    pub random: bool,
+    /// It has a `main`, which its host runs, and nothing else.
+    pub command: bool,
 }
 
 impl World {
     /// The interface as others name it.
     pub fn path(&self) -> Option<String> {
-        self.interface.as_ref().map(|i| format!("vow:{}/{i}", self.name))
+        self.interface.as_ref().map(|i| if self.command { i.clone() } else { format!("vow:{}/{i}", self.name) })
     }
 }
 
@@ -87,9 +91,6 @@ pub fn resources(env: &Env) -> Vec<Resource> {
         out
     })
 }
-
-/// Where random numbers come from: the interface and its function.
-pub const RANDOM: (&str, &str) = ("wasi:random/random@0.2.0", "get-random-u64");
 
 /// The most numbers that a function takes without another way to pass them.
 const MOST: usize = 16;
@@ -150,7 +151,7 @@ impl Lowerer<'_> {
         let made: Vec<(ExportSig, FuncId)> = self.interface.exports.iter().cloned().zip(self.exports.iter().map(|e| e.func)).collect();
         if made.is_empty() {
             return Err(
-                "a component is there for its exports, and the program has none; --target wasi makes a module that runs `main`".into()
+                "a component is there for its exports, and the program has none; --target wasi2 makes a component that runs `main`".into(),
             );
         }
         self.exports.clear();
@@ -178,11 +179,10 @@ impl Lowerer<'_> {
             world.functions.push(f);
         }
         if made.iter().any(|(e, _)| e.params.iter().any(|(t, _)| *t == HostType::Str)) {
-            let func = self.realloc();
-            self.exports.push(Export { name: canonical("4444", "4", "cabi_realloc"), func });
+            self.exports.push(realloc(&mut self.fns));
         }
         self.canonical_imports(&mut world)?;
-        self.no_outside_world(&mut world)?;
+        self.outside_world();
 
         if world.interface.is_none() && world.functions.iter().any(|f| f.name == "memory") {
             return Err("an export is `memory` in a component, which is the name that its memory has".into());
@@ -202,22 +202,6 @@ impl Lowerer<'_> {
             }
         }
         Ok(world)
-    }
-
-    /// The import with these kinds, by which the program calls its host.
-    fn canonical_import(&mut self, module: &str, name: &str, params: &str, ret: &str) -> ImportId {
-        let import = Import {
-            module: canonical(params, ret, module),
-            name: name.into(),
-            params: vec![Ty::I64; params.len()],
-            ret: if ret.is_empty() { Ty::Unit } else { Ty::I64 },
-            c: None,
-        };
-        let at = self.imports.iter().position(|i| *i == import).unwrap_or_else(|| {
-            self.imports.push(import);
-            self.imports.len() - 1
-        });
-        ImportId(at as u32)
     }
 
     /// What the host calls when a handle of the resource `name` ends, with the value: `free`, unless the word at `taking` says that an
@@ -267,7 +251,7 @@ impl Lowerer<'_> {
             for (_, t) in &f.params {
                 let given = p(b);
                 args.push(match t {
-                    Wit::S64 | Wit::F64 | Wit::Borrow(_) => given,
+                    Wit::S64 | Wit::F64 | Wit::Borrow(_) | Wit::Outcome => given,
                     Wit::Bool => lt(int(0), given),
                     Wit::String => {
                         let n = p(b);
@@ -278,8 +262,8 @@ impl Lowerer<'_> {
                     Wit::Own(r) => {
                         // The program has the value from now on. The handle ends, which calls the destructor before it returns.
                         let name = &world.resources[*r];
-                        let rep = self.canonical_import(&module, &format!("[resource-rep]{name}"), "4", "4");
-                        let drop = self.canonical_import(&module, &format!("[resource-drop]{name}"), "4", "");
+                        let rep = canonical_import(&mut self.imports, &module, &format!("[resource-rep]{name}"), "4", "4");
+                        let drop = canonical_import(&mut self.imports, &module, &format!("[resource-drop]{name}"), "4", "");
                         let value = b.set(Expr::CallImport { import: rep, args: vec![given.clone()] });
                         let mark = |n: i64| taking.map_or(Expr::Unit, |at| store(int(at), int(n)));
                         b.run(mark(1));
@@ -291,10 +275,11 @@ impl Lowerer<'_> {
             }
             let result = call(target, args);
             match f.ret {
-                None | Some(Wit::S64 | Wit::F64 | Wit::Borrow(_)) => result,
+                None | Some(Wit::S64 | Wit::F64 | Wit::Borrow(_) | Wit::Outcome) => result,
                 Some(Wit::Bool) => if_(result, int(1), int(0), Ty::I64),
                 Some(Wit::Own(r)) => {
-                    let new = self.canonical_import(&module, &format!("[resource-new]{}", world.resources[r]), "4", "4");
+                    let name = format!("[resource-new]{}", world.resources[r]);
+                    let new = canonical_import(&mut self.imports, &module, &name, "4", "4");
                     Expr::CallImport { import: new, args: vec![result] }
                 }
                 Some(Wit::String) => {
@@ -325,36 +310,6 @@ impl Lowerer<'_> {
             self.exports.push(Export { name: canonical("4", "", &format!("cabi_post_{name}")), func });
         }
         Ok(())
-    }
-
-    /// `cabi_realloc(old, old_size, align, size)`: the inside of a string with room for `size` bytes. A host makes a string longer when it
-    /// has it in another encoding.
-    fn realloc(&mut self) -> FuncId {
-        let (new, drop, copy) = (self.fns.str_with_cap(), self.fns.str_drop(), self.fns.copy_bytes());
-        self.fns.memo("component.realloc", |_, _| {
-            let mut steps = Steps::new(&[Ty::I64; 4]);
-            let (old, had, size) = (steps.p(0), steps.p(1), steps.p(3));
-            let body = steps.branch(|b| {
-                let some = b.branch(|b| {
-                    let to = b.set(add(call(new, vec![size.clone()]), int(STR_BYTES)));
-                    let n = b.set(word(lt(had.clone(), size.clone()), had.clone(), size.clone()));
-                    let move_ = b.branch(|b| {
-                        b.run(call(copy, vec![to.clone(), old.clone(), add(old.clone(), n)]));
-                        call(drop, vec![sub(old.clone(), int(STR_BYTES))])
-                    });
-                    b.run(if_(eq(had.clone(), int(0)), Expr::Unit, move_, Ty::Unit));
-                    to
-                });
-                // Nothing is written there.
-                let empty = b.branch(|b| {
-                    let free = call(drop, vec![sub(old.clone(), int(STR_BYTES))]);
-                    b.run(if_(eq(had.clone(), int(0)), Expr::Unit, free, Ty::Unit));
-                    int(EMPTY_STR + STR_BYTES)
-                });
-                word(eq(size.clone(), int(0)), empty, some)
-            });
-            steps.fb.finish("component.realloc", Ty::I64, body)
-        })
     }
 
     /// Names the imports of the program as the component does.
@@ -419,57 +374,115 @@ impl Lowerer<'_> {
         Ok(())
     }
 
-    /// Takes the secret from the host, and refuses everything else that is outside.
-    fn no_outside_world(&mut self, world: &mut World) -> Result<(), String> {
-        let mut uses = None;
-        let mut secret = None;
-        let mut i = 0;
-        while i < self.fns.funcs.len() {
-            if let Some(mut f) = self.fns.funcs[i].take() {
-                rewrite(&mut f.body, &mut |op, args| match op {
+    /// What the exports do with what is outside of the component becomes calls of WASI 0.2.
+    fn outside_world(&mut self) {
+        let (mut outside, mut secret) = (false, false);
+        for f in self.fns.funcs.iter_mut().flatten() {
+            rewrite(&mut f.body, &mut |op, _| {
+                match op {
+                    PrimOp::Secret(_) => secret = true,
                     // The processor is not outside.
-                    PrimOp::Sys(op) if op.is_instruction() => None,
-                    PrimOp::Sys(_) | PrimOp::PrintI64 | PrimOp::PrintBytes => {
-                        uses = Some(());
-                        None
-                    }
-                    PrimOp::Secret(k) => {
-                        args.push(int(i64::from(k)));
-                        Some(*secret.get_or_insert_with(|| self.component_secret()))
-                    }
+                    PrimOp::Sys(op) => outside |= !op.is_instruction(),
+                    PrimOp::PrintI64 | PrimOp::PrintBytes => outside = true,
+                    _ => outside |= wasi::two::is_for_threads(op),
+                }
+                None
+            });
+        }
+        if outside {
+            let two = wasi::two::Two::new(&mut self.fns, false);
+            let exports = wasi::adapt(&mut self.fns, &mut self.imports, None, self.concurrency.opens, Some(two), &mut self.exports);
+            for e in exports {
+                if self.exports.iter().all(|other| other.name != e.name) {
+                    self.exports.push(e);
+                }
+            }
+        } else if secret {
+            let secret = self::secret(&mut self.fns, &mut self.imports);
+            for f in self.fns.funcs.iter_mut().flatten() {
+                rewrite(&mut f.body, &mut |op, _| match op {
+                    PrimOp::Secret(k) => Some(call(secret, vec![int(i64::from(k))])),
                     _ => None,
                 });
-                self.fns.funcs[i] = Some(f);
             }
-            i += 1;
-        }
-        world.random = secret.is_some();
-        match uses {
-            Some(()) => Err("its exports, or what frees their values, reach the outside world (output, files, clocks), which a component of Vow has not"
-                .into()),
-            None => Ok(()),
         }
     }
 
-    /// `component.secret(k)`: this word of the secret of the hash maps, which are drawn when the first is needed.
-    fn component_secret(&mut self) -> FuncId {
-        let at = self.fns.static_block(&[0; 8 + 8 * SECRET_WORDS as usize]);
-        let random = self.canonical_import(RANDOM.0, RANDOM.1, "", "8");
-        self.fns.memo("component.secret", |_, _| {
-            let mut steps = Steps::new(&[Ty::I64]);
-            let body = steps.branch(|b| {
-                let draw = b.branch(|b| {
-                    for k in 1..=i64::from(SECRET_WORDS) {
-                        b.run(store(int(at + 8 * k), Expr::CallImport { import: random, args: vec![] }));
-                    }
-                    store(int(at), int(1))
-                });
-                b.run(if_(eq(load(int(at)), int(0)), draw, Expr::Unit, Ty::Unit));
-                load(add(int(at + 8), rt::mul(b.p(0), int(8))))
-            });
-            steps.fb.finish("component.secret", Ty::I64, body)
-        })
+    /// What a program with a `main` is as a component, once it is adapted.
+    pub(crate) fn command(&mut self, name: &str) -> Result<World, String> {
+        let run = WitFunc { conditions: Vec::new(), name: "run".into(), params: Vec::new(), ret: Some(Wit::Outcome) };
+        let interface = Some(wasi::two::interface(wasi::two::RUN));
+        let mut world = World { name: kebab(name), command: true, interface, functions: vec![run], ..World::default() };
+        self.canonical_imports(&mut world)?;
+        Ok(world)
     }
+}
+
+/// The import with these kinds, by which the program calls its host.
+pub(crate) fn canonical_import(imports: &mut Vec<Import>, module: &str, name: &str, params: &str, ret: &str) -> ImportId {
+    let import = Import {
+        module: canonical(params, ret, module),
+        name: name.into(),
+        params: vec![Ty::I64; params.len()],
+        ret: if ret.is_empty() { Ty::Unit } else { Ty::I64 },
+        c: None,
+    };
+    let at = imports.iter().position(|i| *i == import).unwrap_or_else(|| {
+        imports.push(import);
+        imports.len() - 1
+    });
+    ImportId(at as u32)
+}
+
+/// `cabi_realloc(old, old_size, align, size)`: the inside of a string with room for `size` bytes. A host makes a string longer when it
+/// has it in another encoding.
+pub(crate) fn realloc(fns: &mut FnTable) -> Export {
+    let (new, drop, copy) = (fns.str_with_cap(), fns.str_drop(), fns.copy_bytes());
+    let func = fns.memo("component.realloc", |_, _| {
+        let mut steps = Steps::new(&[Ty::I64; 4]);
+        let (old, had, size) = (steps.p(0), steps.p(1), steps.p(3));
+        let body = steps.branch(|b| {
+            let some = b.branch(|b| {
+                let to = b.set(add(call(new, vec![size.clone()]), int(STR_BYTES)));
+                let n = b.set(word(lt(had.clone(), size.clone()), had.clone(), size.clone()));
+                let move_ = b.branch(|b| {
+                    b.run(call(copy, vec![to.clone(), old.clone(), add(old.clone(), n)]));
+                    call(drop, vec![sub(old.clone(), int(STR_BYTES))])
+                });
+                b.run(if_(eq(had.clone(), int(0)), Expr::Unit, move_, Ty::Unit));
+                to
+            });
+            // Nothing is written there.
+            let empty = b.branch(|b| {
+                let free = call(drop, vec![sub(old.clone(), int(STR_BYTES))]);
+                b.run(if_(eq(had.clone(), int(0)), Expr::Unit, free, Ty::Unit));
+                int(EMPTY_STR + STR_BYTES)
+            });
+            word(eq(size.clone(), int(0)), empty, some)
+        });
+        steps.fb.finish("component.realloc", Ty::I64, body)
+    });
+    Export { name: canonical("4444", "4", "cabi_realloc"), func }
+}
+
+/// `component.secret(k)`: this word of the secret of the hash maps, which are drawn when the first is needed.
+pub(crate) fn secret(fns: &mut FnTable, imports: &mut Vec<Import>) -> FuncId {
+    let at = fns.static_block(&[0; 8 + 8 * SECRET_WORDS as usize]);
+    let random = canonical_import(imports, &wasi::two::interface("random/random"), "get-random-u64", "", "8");
+    fns.memo("component.secret", |_, _| {
+        let mut steps = Steps::new(&[Ty::I64]);
+        let body = steps.branch(|b| {
+            let draw = b.branch(|b| {
+                for k in 1..=i64::from(SECRET_WORDS) {
+                    b.run(store(int(at + 8 * k), Expr::CallImport { import: random, args: vec![] }));
+                }
+                store(int(at), int(1))
+            });
+            b.run(if_(eq(load(int(at)), int(0)), draw, Expr::Unit, Ty::Unit));
+            load(add(int(at + 8), rt::mul(b.p(0), int(8))))
+        });
+        steps.fb.finish("component.secret", Ty::I64, body)
+    })
 }
 
 /// The export of the module that is the destructor of the resource `name`, without the interface before it.
@@ -493,7 +506,7 @@ fn kind(t: Wit) -> &'static str {
     match t {
         Wit::S64 => "8",
         Wit::F64 => "d",
-        Wit::Bool | Wit::Own(_) | Wit::Borrow(_) => "4",
+        Wit::Bool | Wit::Own(_) | Wit::Borrow(_) | Wit::Outcome => "4",
         Wit::String => "44",
     }
 }

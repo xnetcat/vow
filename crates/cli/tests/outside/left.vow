@@ -1,0 +1,95 @@
+// Connections that are closed while the other side does not read yet: nothing is lost, and closing does not wait.
+import "std/http.vow";
+import "std/task.vow";
+
+proc s.big(n: i64, s: Str) -> Str {
+  loop (i: i64 = 0, s: Str = s) -> Str {
+    if i < n {
+      let t = $"{s}{s}";
+      Str.drop(s);
+      continue(i + 1, t)
+    } else {
+      break(s)
+    }
+  }
+}
+proc s.fill(ref h: io.Handle, ref t: Str) -> i64 {
+  let n = Str.len(t);
+  loop (sum: i64 = 0, rounds: i64 = 0) -> i64 {
+    match io.write_text_once(h, t, 0, n) {
+      ok(k) => continue(sum + k, rounds + 1),
+      error(code) => break(sum),
+    }
+  }
+}
+proc s.count(h: io.Handle) -> i64 {
+  loop (r: io.Reader = io.reader(h), sum: i64 = 0, rounds: i64 = 0) -> i64 {
+    match io.fill(r) {
+      some(r) => {
+        let mk(r, t) = io.take(r, "", 100000);
+        let n = Str.len(t);
+        Str.drop(t);
+        continue(r, sum + n, rounds + 1)
+      },
+      end(r) => {
+        io.close_reader(r);
+        break(sum)
+      },
+      error(r, code) => {
+        io.close_reader(r);
+        break(0 - code)
+      },
+    }
+  }
+}
+// How many of `n` connections were whole, and for how long all the closing took: only that, since a busy machine makes the rest slow.
+type s.Seen { mk(whole: i64, closing: i64) }
+proc s.one(ref l: net.Listener, a: net.Address, ref t: Str, n: i64) -> s.Seen {
+  if n == 0 {
+    s.Seen.mk(0, 0)
+  } else {
+    let ok(c) = net.connect(a, 1000000000) else {
+      error(code) => {
+        print_line($"connect: {code}");
+        s.Seen.mk(0, 0)
+      },
+    };
+    let ok(s) = net.accept(l) else {
+      error(code) => {
+        io.close(c);
+        print_line($"accept: {code}");
+        s.Seen.mk(0, 0)
+      },
+    };
+    net.set_timeouts(s, 0, 20000000);
+    let sent = s.fill(s, t);
+    let from = time.monotonic();
+    io.close(s);
+    let took = time.monotonic() - from;
+    let mk(whole, closing) = s.one(l, a, t, n - 1);
+    let got = s.count(c);
+    if 0 < sent && got == sent {
+      s.Seen.mk(whole + 1, closing + took)
+    } else {
+      print_line($"{n}: {sent} sent, {got} came");
+      s.Seen.mk(whole, closing + took)
+    }
+  }
+}
+proc main() -> i64 {
+  let ok(l) = net.listen(net.local(0)) else { error(code) => code };
+  let ok(a) = net.listener_address(l) else {
+    error(code) => {
+      net.close_listener(l);
+      code
+    },
+  };
+  let t = s.big(17, "x");
+  let mk(n, closing) = s.one(l, a, t, 20);
+  print_line(
+    if closing < 5000000000 { $"{n} whole" } else { $"{n} whole, {i64.div(closing, 1000000)} ms" }
+  );
+  Str.drop(t);
+  net.close_listener(l);
+  0
+}

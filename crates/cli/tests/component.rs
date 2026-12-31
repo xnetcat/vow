@@ -2,7 +2,7 @@
 
 mod outside;
 
-use outside::{run, Dir};
+use outside::{run, slow_server, Dir};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use vow_backend::Options;
@@ -264,9 +264,8 @@ fn words_of_wit() {
 fn refusals() {
     let many: String = (0..9).map(|i| format!("s{i}: Str, ")).collect();
     let cases = [
-        ("proc main() -> i64 { 0 }\n".to_owned(), "has none"),
-        ("export proc f() { io.print_i64(1); }\n".into(), "outside world"),
-        ("import \"std/time.vow\";\nexport proc f() -> i64 { time.now() }\n".into(), "outside world"),
+        ("proc main() -> i64 { 0 }\n".to_owned(), "--target wasi2 makes a component that runs `main`"),
+        ("proc hello(n: i64) -> Unit { io.print_i64(n); }\nexport proc f() { spawn hello(1); }\n".into(), "WASI 0.2 cannot start a thread"),
         (format!("export proc f({}) {{ }}\n", many.replace("s", "ref s").trim_end_matches(", ")), "more than 16"),
         ("extern proc say(ref s: Str) = \"a\" \"b\";\nexport proc f(ref s: Str) { say(s); }\n".into(), "takes a string"),
         ("export fn a.b(n: i64) -> i64 { n }\nexport fn a_b(n: i64) -> i64 { n }\n".into(), "two names of the program are `a-b`"),
@@ -285,11 +284,6 @@ fn refusals() {
             "the hosts \"x/y\" and \"x:y\" are both `x-y`",
         ),
         ("export fn Memory(n: i64) -> i64 { n }\n".into(), "which is the name that its memory has"),
-        (
-            "type Log : Own { log(n: i64) }\nproc Log.free(l: Log) { match l { log(n) => io.print_i64(n) } }\nexport fn log.new() -> Log { Log.log(1) }\n"
-                .into(),
-            "what frees their values, reach the outside world",
-        ),
     ];
     for (text, want) in cases {
         let mut checked = vow_cli::check_program(vow_cli::new_checker(true, false), "p.vow", &text);
@@ -297,6 +291,26 @@ fn refusals() {
         let Err(d) = build(&mut checked, "p", &Options::default()) else { panic!("built: {text}") };
         assert!(d[0].code == "E3900" && d[0].message.contains(want), "{text}{d:?}");
     }
+}
+
+/// Both targets write a `.wit` file, and one may take the place of the other's. A program without a `main` is told which of them is for it.
+#[test]
+fn two_targets_in_turn() {
+    let dir = Dir::new("turns");
+    std::fs::write(dir.path("p.vow"), "export fn f(n: i64) -> i64 { n }\nproc main() -> i64 { 0 }\n").expect("write");
+    std::fs::write(dir.path("only.vow"), "export fn f(n: i64) -> i64 { n }\n").expect("write");
+    let vow = |file: &str, target: &str| {
+        let ran = run(Command::new(env!("CARGO_BIN_EXE_vow")).args(["build", file, "--target", target]).current_dir(&dir.0), b"");
+        (ran.status, String::from_utf8_lossy(&ran.stderr).into_owned() + ran.text())
+    };
+    for target in ["component", "wasi2", "component"] {
+        let (status, said) = vow("p.vow", target);
+        assert_eq!(status, Some(0), "{target}: {said}");
+        let wit = std::fs::read_to_string(dir.path("p.wit")).expect("read");
+        assert!(wit.contains(&format!("`vow build --target {target}`")), "{wit}");
+    }
+    let (status, said) = vow("only.vow", "wasi2");
+    assert!(status == Some(1) && said.contains("E3001") && said.contains("--target component"), "{said}");
 }
 
 /// The command writes the `.wit` file beside the component, under its name, and not over somebody's own.
@@ -606,4 +620,239 @@ fn no_resources_no_destructors() {
     let has = |c: &Component| [&b"[dtor]"[..], b"$imports", b"resource"].map(|w| c.bytes.windows(w.len()).any(|b| b == w));
     assert_eq!(has(&made("numbers", PROGRAMS[0].1)), [false; 3]);
     assert_eq!(has(&made("tallies", PROGRAMS[2].1)), [true; 3]);
+}
+
+/// What the exports of these reach of the outside world is what the component imports, and nothing else.
+const OUTSIDE: [(&str, &str, &[&str]); 11] = [
+    ("now", "import \"std/time.vow\";\nexport proc f() -> i64 { time.now() }\n", &["clocks/wall-clock"]),
+    ("steady", "import \"std/time.vow\";\nexport proc f() -> i64 { time.monotonic() }\n", &["clocks/monotonic-clock"]),
+    ("sleep", "import \"std/time.vow\";\nexport proc f(ns: i64) { time.sleep(ns); }\n", &["io/poll", "clocks/monotonic-clock"]),
+    ("random", "import \"std/random.vow\";\nexport proc f() -> i64 { match random.seed() { ok(n) => n, error(code) => code } }\n", &["random/random"]),
+    ("say", "export proc f(ref s: Str) { print_line(s); }\n", &["io/error", "io/streams", "cli/stdout"]),
+    ("warn", "import \"std/io.vow\";\nexport proc f(ref s: Str) { io.eprint_str(s); }\n", &["io/error", "io/streams", "cli/stderr"]),
+    ("environment", "import \"std/env.vow\";\nexport proc f(ref s: Str) -> Str { match env.var(s) { value(v) => v, missing => \"none\", error(code) => \"error\" } }\n", &["cli/environment"]),
+    (
+        "files",
+        "import \"std/fs.vow\";\n\
+         export proc put(ref path: Str, ref s: Str) -> i64 { match fs.write(path, s) { ok => 0, error(code) => code } }\n\
+         export proc add(ref path: Str, ref s: Str) -> i64 { match fs.append(path) { error(code) => code, ok(h) => {\n\
+         \x20 let r = match io.write_all(h, s) { ok => 0, error(code) => code };\n  io.close(h);\n  r\n} } }\n\
+         export proc get(ref path: Str) -> Str { match fs.read(path) { ok(s) => s, error(code) => $\"error {code}\" } }\n",
+        // A time of a file has the type of the clock.
+        &["io/error", "io/streams", "clocks/wall-clock", "filesystem/types", "filesystem/preopens"],
+    ),
+    (
+        "talk",
+        "import \"std/net.vow\";\n\
+         export proc f(ref s: Str) -> i64 {\n\
+         \x20 let ok(l) = net.listen(net.local(0)) else { error(code) => 0 - code };\n\
+         \x20 let ok(a) = net.listener_address(l) else { error(code) => { net.close_listener(l); 0 - code } };\n\
+         \x20 let ok(c) = net.connect(a, 0) else { error(code) => { net.close_listener(l); 0 - code } };\n\
+         \x20 let r = match net.accept(l) { error(code) => 0 - code, ok(h) => {\n\
+         \x20   io.write_all(h, s);\n    io.close(h);\n\
+         \x20   match io.read_all(c) { ok(t) => { let n = Str.len(t); Str.drop(t); n }, error(code) => 0 - code }\n  } };\n\
+         \x20 io.close(c);\n  net.close_listener(l);\n  r\n}\n",
+        &[
+            "io/error",
+            "io/poll",
+            "io/streams",
+            "clocks/monotonic-clock",
+            "sockets/network",
+            "sockets/instance-network",
+            "sockets/tcp",
+            "sockets/tcp-create-socket",
+        ],
+    ),
+    // It opens nothing, and uses the directories of the host all the same.
+    (
+        "names",
+        "import \"std/fs.vow\";\n\
+         proc code(d: io.Done) -> i64 { match d { ok => 0, error(code) => code } }\n\
+         export proc f() -> i64 {\n\
+         \x20 let a = if fs.exists(\"dir\") { 1 } else { 0 };\n\
+         \x20 let b = code(fs.create_dir(\"dir\"));\n  let c = code(fs.rename(\"dir\", \"other\"));\n\
+         \x20 let d = if fs.exists(\"other\") { 0 } else { 1 };\n\
+         \x20 let e = code(fs.remove_dir(\"other\"));\n  let g = code(fs.remove(\"other\"));\n\
+         \x20 a * 100000 + b * 10000 + c * 1000 + d * 100 + e * 50 + g\n}\n",
+        &["clocks/wall-clock", "filesystem/types", "filesystem/preopens"],
+    ),
+    (
+        "datagrams",
+        "import \"std/net.vow\";\n\
+         export proc f(ref s: Str) -> i64 {\n\
+         \x20 let ok(u) = net.udp(net.local(0)) else { error(code) => 0 - code };\n\
+         \x20 let ok(a) = net.udp_address(u) else { error(code) => { net.close_udp(u); 0 - code } };\n\
+         \x20 net.send_to(u, a, s);\n\
+         \x20 let r = match net.receive_from(u) { error(code) => 0 - code, ok(from, t) => { let n = Str.len(t); Str.drop(t); n } };\n\
+         \x20 net.close_udp(u);\n  r\n}\n",
+        &[
+            "io/poll",
+            "clocks/monotonic-clock",
+            "sockets/network",
+            "sockets/instance-network",
+            "sockets/udp",
+            "sockets/udp-create-socket",
+        ],
+    ),
+];
+
+/// The interfaces that a `.wit` file imports.
+fn imports(wit: &str) -> std::collections::BTreeSet<String> {
+    let name = |l: &str| Some(l.strip_prefix("  import wasi:")?.strip_suffix("@0.2.0;")?.to_owned());
+    wit.lines().filter_map(name).collect()
+}
+
+#[test]
+fn a_component_imports_what_it_needs() {
+    for (name, text, want) in OUTSIDE {
+        let c = made(name, text);
+        assert_eq!(imports(&c.wit), want.iter().map(|w| w.to_string()).collect(), "{name}: {}", c.wit);
+        assert_eq!(c.wit.matches("  import ").count(), want.len(), "{name}: {}", c.wit);
+    }
+}
+
+/// What frees a value may reach the outside world, too, when the host drops the value.
+#[test]
+fn a_destructor_that_prints() {
+    let text = "type Log : Own { log(n: i64) }\nproc Log.free(l: Log) { match l { log(n) => io.print_i64(n) } }\nexport fn make() -> Log { Log.log(7) }\n";
+    let Some(jco) = std::env::var_os("VOW_JCO") else {
+        println!("skipped: VOW_JCO is not set");
+        return;
+    };
+    let dir = Dir::new("destructor");
+    std::fs::write(dir.path("log.wasm"), made("log", text).bytes).expect("write");
+    let ran = run(Command::new(&jco).args(["transpile", "log.wasm", "--name", "prog", "-q", "-o", "."]).current_dir(&dir.0), b"");
+    assert_eq!(ran.status, Some(0), "{}", String::from_utf8_lossy(&ran.stderr));
+    let modules = Path::new(&jco).parent().and_then(Path::parent).expect("a directory");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(modules, dir.path("node_modules")).expect("link");
+    let script = "import { api } from './prog.js';\nconst t = api.make();\nconsole.log('made');\nt[Symbol.dispose]();\n";
+    std::fs::write(dir.path("test.mjs"), script).expect("write");
+    let ran = run(Command::new("node").arg("test.mjs").current_dir(&dir.0), b"");
+    assert_eq!((ran.status, ran.text()), (Some(0), "made\n7\n"), "{}", String::from_utf8_lossy(&ran.stderr));
+}
+
+/// A whole program is a component that another tool makes in the same way, too.
+#[test]
+fn programs_are_those_of_another_tool() {
+    let Some(tool) = tool() else { return };
+    let least = "proc main() -> i64 { 0 }\n";
+    let read = |p: &str| std::fs::read_to_string(outside::root().join(p)).expect("read");
+    let cases = [
+        ("least".to_owned(), least.to_owned()),
+        ("prints".into(), "proc main() -> i64 { print_line(\"hello\"); 3 }\n".into()),
+        ("run".into(), "extern proc next(n: i64) -> i64 = \"cli\" \"run\";\nproc main() -> i64 { next(1) }\n".into()),
+        ("wc".into(), read("examples/wc.vow")),
+        ("files".into(), read("crates/cli/tests/outside/files.vow")),
+        ("net".into(), read("crates/cli/tests/outside/net.vow")),
+        ("serve".into(), read("crates/cli/tests/outside/serve.vow")),
+    ];
+    for (name, text) in cases {
+        for small in [false, true] {
+            let checked = vow_cli::check_program(vow_cli::new_checker(true, false), "p.vow", &text);
+            assert!(checked.ok(), "{name}: {:?}", checked.diags);
+            let c = vow_cli::component::build_program(&checked, &name, &Options { small, ..Options::default() }).expect("build");
+            same_as_theirs(&tool, &name, &c);
+            if name == "least" {
+                assert!(!c.wit.contains("import "), "{}", c.wit);
+            }
+        }
+    }
+}
+
+/// Exports with files, streams, clocks and random numbers in both hosts.
+#[test]
+fn exports_that_reach_the_outside() {
+    let dir = Dir::new("exports");
+    let build = |name: &str| {
+        let (_, text, _) = OUTSIDE.iter().find(|(n, ..)| *n == name).expect("a program");
+        std::fs::write(dir.path(&format!("{name}.wasm")), made(name, text).bytes).expect("write");
+    };
+    OUTSIDE.iter().for_each(|(name, ..)| build(name));
+    if let Some(wasmtime) = std::env::var_os("VOW_WASMTIME") {
+        let invoke = |name: &str, call: &str| {
+            let mut c = Command::new(&wasmtime);
+            c.args(["run", "--dir", ".", "-S", "inherit-network", "--env", "WHO=me", "--invoke", call]).arg(format!("{name}.wasm"));
+            let ran = run(c.current_dir(&dir.0), b"");
+            let said = String::from_utf8_lossy(&ran.stderr).into_owned();
+            assert_eq!(ran.status, Some(0), "{call}: {said}");
+            (ran.text().trim_end().to_owned(), said)
+        };
+        let number = |name: &str| invoke(name, "f()").0.parse::<i64>().expect("a number");
+        assert!(number("now") > 1_600_000_000_000_000_000 && number("steady") >= 0 && number("random") != number("random"));
+        assert_eq!(invoke("say", "f(\"hello\")").0, "hello\n()");
+        assert_eq!(invoke("warn", "f(\"hello\")"), ("()".into(), "hello".into()));
+        assert_eq!(invoke("sleep", "f(1000000)").0, "()");
+        assert_eq!((invoke("environment", "f(\"WHO\")").0, invoke("environment", "f(\"NOBODY\")").0), ("\"me\"".into(), "\"none\"".into()));
+        assert_eq!(invoke("files", "put(\"a\", \"one\")").0, "0");
+        assert_eq!(invoke("files", "add(\"a\", \" two\")").0, "0");
+        assert_eq!((invoke("files", "get(\"a\")").0, invoke("files", "get(\"b\")").0), ("\"one two\"".into(), "\"error 2\"".into()));
+        assert_ne!(invoke("files", "put(\"../a\", \"one\")").0, "0");
+        assert_eq!(invoke("talk", "f(\"twelve bytes\")").0, "12");
+        assert_eq!((invoke("names", "f()").0, invoke("datagrams", "f(\"twelve bytes\")").0), ("2".into(), "12".into()));
+    }
+    let Some(jco) = std::env::var_os("VOW_JCO") else {
+        println!("skipped: VOW_JCO is not set");
+        return;
+    };
+    for (name, ..) in OUTSIDE {
+        let args = ["transpile", &format!("{name}.wasm"), "--name", "prog", "--instantiation", "sync", "-q", "-o", name];
+        let ran = run(Command::new(&jco).args(args).current_dir(&dir.0), b"");
+        assert_eq!(ran.status, Some(0), "{name}: {}", String::from_utf8_lossy(&ran.stderr));
+    }
+    std::fs::write(dir.path("test.mjs"), include_str!("component_outside.mjs")).expect("write");
+    let shim = Path::new(&jco).parent().and_then(Path::parent).expect("a directory").join("@bytecodealliance/preview2-shim");
+    let ran = run(Command::new("node").arg("test.mjs").arg(shim).env("WHO", "me").current_dir(&dir.0), b"");
+    let want = "true true true\nhello\ntrue\nme none\n0 0 one two error 2 true\n2000 rounds\n12 12\n2 12\n";
+    let said = String::from_utf8_lossy(&ran.stderr);
+    assert_eq!((ran.status, ran.text(), &*said), (Some(0), want, "hello\n"));
+}
+
+/// An export that closes a connection returns when the other side has everything and its end, although nobody calls the component again. So does the
+/// destructor of a value that has a connection.
+#[test]
+fn an_export_that_leaves_a_connection() {
+    let dir = Dir::new("leaves");
+    std::fs::write(dir.path("leaves.wasm"), made("leaves", include_str!("outside/leaves.vow")).bytes).expect("write");
+    let wait = std::time::Duration::from_secs(60);
+    if let Some(wasmtime) = std::env::var_os("VOW_WASMTIME") {
+        let (port, came) = slow_server();
+        let mut c = Command::new(wasmtime);
+        c.args(["run", "-S", "inherit-network", "--env", "WHO=me", "--invoke", &format!("send({port}, \"WHO\")"), "leaves.wasm"]);
+        let ran = run(c.current_dir(&dir.0), b"");
+        let came = came.recv_timeout(wait).expect("a connection").expect("the end");
+        let said = String::from_utf8_lossy(&ran.stderr);
+        assert!(0 < came && ran.status == Some(0), "{came} came, {:?} {said}", ran.status);
+        assert_eq!(ran.text().trim(), format!("\"{came} me\""), "{said}");
+    }
+    let Some(jco) = std::env::var_os("VOW_JCO") else {
+        println!("skipped: VOW_JCO is not set");
+        return;
+    };
+    let args = ["transpile", "leaves.wasm", "--name", "prog", "--instantiation", "sync", "-q", "-o", "leaves"];
+    let ran = run(Command::new(&jco).args(args).current_dir(&dir.0), b"");
+    assert_eq!(ran.status, Some(0), "{}", String::from_utf8_lossy(&ran.stderr));
+    let test = include_str!("component_outside.mjs").split("const [now,").next().expect("how to load one");
+    let last = "const c = await load(\"leaves\");\nconst port = BigInt(process.argv[3]);\nlet n;\n\
+                if (process.argv[4] === \"drop\") {\n  const t = c.open(port);\n  n = `${c.sent(t)} me`;\n  t[Symbol.dispose]();\n} else {\n  n = c.send(port, \"WHO\");\n}\n\
+                console.log(n);\n// Whoever started this has seen the end of the connection when this ends.\nreadFileSync(0);\n";
+    std::fs::write(dir.path("test.mjs"), format!("{test}{last}")).expect("write");
+    let shim = Path::new(&jco).parent().and_then(Path::parent).expect("a directory").join("@bytecodealliance/preview2-shim");
+    for how in ["send", "drop"] {
+        let (port, came) = slow_server();
+        let pipe = std::process::Stdio::piped;
+        let mut node = Command::new("node");
+        node.arg("test.mjs").arg(&shim).args([&port.to_string(), how]).env("WHO", "me").current_dir(&dir.0);
+        let mut child = node.stdin(pipe()).stdout(pipe()).stderr(pipe()).spawn().expect("start");
+        let input = child.stdin.take();
+        let came = came.recv_timeout(wait);
+        drop(input);
+        if came.is_err() {
+            child.kill().expect("end it");
+        }
+        let ran = child.wait_with_output().expect("wait");
+        let (sent, said) = (String::from_utf8_lossy(&ran.stdout), String::from_utf8_lossy(&ran.stderr));
+        let came = came.expect("a connection").unwrap_or_else(|e| panic!("{how}: no end: {e}; {sent} {said}"));
+        assert!(0 < came && sent.trim() == format!("{came} me"), "{how}: {came} came, {sent} {said}");
+    }
 }

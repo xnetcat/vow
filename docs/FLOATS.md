@@ -133,7 +133,8 @@ functions of `std/math.vow`: `f32.of(math.sin(f32.to_f64(a)))` can be the neighb
 rounded, which can differ from the nearest `f32` when it has more than 16 digits. `f32.parse` does not have this.
 
 **Time.** Loops over an `Array(f32, n)` become vector loops with 4 or 8 floats at once, like those over `F32s(n)` ([`VECTORS.md`](VECTORS.md)). Everywhere else
-`+.`, `-.`, `*.`, `/.`, `f32.sqrt`, `f32.min` and `f32.max` are one instruction for 32 bits on x86-64 and ARM64, and take as long as those of `f64`. A parameter and a result of a function that stays
+`+.`, `-.`, `*.`, `/.` and `f32.sqrt` are one instruction for 32 bits on x86-64 and ARM64, as `f32.min` and `f32.max` are on ARM64; x86-64 needs three and five for these two.
+All take as long as those of `f64`. A parameter and a result of a function that stays
 a function of its own, and a comparison, are converted to 64 bits. In WebAssembly each operation is one on 64 bits with a conversion on both sides.
 
 `f32` is a data type of the library, `{ exact(value: f64, ghost rounded: Eq(f64, F32s.round(value), value)) }`, and nothing is trusted for it but `F32s.round`, which was there before.
