@@ -109,6 +109,11 @@ impl Lin {
     }
 
     pub fn scale(&self, m: i128) -> Option<Lin> {
+        if m == -1 {
+            let minus = |a: i128| a.checked_neg().filter(|a| (MAX_COEF.saturating_neg()..=MAX_COEF).contains(a));
+            let terms = self.terms.iter().map(|&(v, a)| Some((v, minus(a)?))).collect::<Option<_>>()?;
+            return Some(Lin { terms, k: self.k.checked_neg()? });
+        }
         Lin::constant(0).add_scaled(self, m)
     }
 
@@ -125,11 +130,28 @@ impl Lin {
 
     /// The greatest common divisor of the coefficients; 0 for a constant.
     pub fn gcd(&self) -> u128 {
-        self.terms.iter().fold(0, |g, t| gcd(g, t.1.unsigned_abs()))
+        let mut g = 0;
+        for t in &self.terms {
+            g = gcd(g, t.1.unsigned_abs());
+            if g == 1 {
+                break;
+            }
+        }
+        g
     }
 }
 
 pub(crate) fn gcd(mut a: u128, mut b: u128) -> u128 {
+    // Nearly all numbers are small, and dividing larger ones takes long.
+    if a == 1 || b == 1 {
+        return 1;
+    }
+    if let (Ok(mut a), Ok(mut b)) = (u64::try_from(a), u64::try_from(b)) {
+        while let Some(r) = a.checked_rem(b) {
+            (a, b) = (b, r);
+        }
+        return a.into();
+    }
     while let Some(r) = a.checked_rem(b) {
         (a, b) = (b, r);
     }
@@ -198,8 +220,13 @@ impl Poly {
 
     /// `self + m * other`.
     pub fn add_scaled(&self, other: &Poly, m: u64, mask: u64) -> Option<Poly> {
+        self.clone().and_scaled(other, m, mask)
+    }
+
+    /// The same, and `self` is not needed any more.
+    pub fn and_scaled(self, other: &Poly, m: u64, mask: u64) -> Option<Poly> {
         let mut terms = Vec::with_capacity(self.terms.len().saturating_add(other.terms.len()));
-        let (mut a, mut b) = (self.terms.iter().peekable(), other.terms.iter().peekable());
+        let (mut a, mut b) = (self.terms.into_iter().peekable(), other.terms.iter().peekable());
         loop {
             let order = match (a.peek(), b.peek()) {
                 (Some(x), Some(y)) => x.0.cmp(&y.0),
@@ -209,9 +236,9 @@ impl Poly {
             };
             let left = if order.is_le() { a.next() } else { None };
             let right = if order.is_ge() { b.next() } else { None };
-            let c = left.map_or(0, |t| t.1).wrapping_add(right.map_or(0, |t| t.1).wrapping_mul(m)) & mask;
-            if let (true, Some(t)) = (c != 0, left.or(right)) {
-                terms.push((t.0.clone(), c));
+            let c = left.as_ref().map_or(0, |t| t.1).wrapping_add(right.map_or(0, |t| t.1).wrapping_mul(m)) & mask;
+            if c != 0 {
+                terms.extend(left.map(|t| t.0).or_else(|| right.map(|t| t.0.clone())).map(|of| (of, c)));
             }
         }
         (terms.len() <= MAX_POLY).then_some(Poly { terms })
@@ -234,7 +261,7 @@ impl Poly {
             }
             row.retain(|t| t.1 != 0);
             row.sort_unstable();
-            sum = sum.add_scaled(&Poly { terms: row }, 1, mask)?;
+            sum = sum.and_scaled(&Poly { terms: row }, 1, mask)?;
         }
         Some(sum)
     }
@@ -247,7 +274,7 @@ impl Poly {
             for _ in m.iter().filter(|x| **x == v) {
                 rest = rest.mul(by, mask)?;
             }
-            out = out.add_scaled(&rest, 1, mask)?;
+            out = out.and_scaled(&rest, 1, mask)?;
         }
         Some(out)
     }
@@ -318,5 +345,50 @@ impl std::hash::Hasher for FastHasher {
     }
     fn write_usize(&mut self, n: usize) {
         self.write_u64(n as u64);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Numbers of all sizes, the same ones each time.
+    fn numbers() -> impl Iterator<Item = u128> {
+        let mut n = 1_u64;
+        std::iter::repeat_with(move || {
+            n = n.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            let wide = u128::from(n) << 64 | u128::from(n.rotate_left(29));
+            wide >> (n >> 57)
+        })
+    }
+
+    /// The short ways to a divisor and to `-l` give what the long ones do, and nothing where those give nothing.
+    #[test]
+    fn short_ways_lead_to_the_same_numbers() {
+        fn slow(mut a: u128, mut b: u128) -> u128 {
+            while let Some(r) = a.checked_rem(b) {
+                (a, b) = (b, r);
+            }
+            a
+        }
+        let few: Vec<u128> = [0, 1, 2, 3, 6, u64::MAX.into(), 1 << 64, u128::MAX].into_iter().chain(numbers().take(200)).collect();
+        for a in &few {
+            for b in &few {
+                assert_eq!(gcd(*a, *b), slow(*a, *b), "{a} and {b}");
+            }
+        }
+        let signed = |a: u128| if a & 1 == 0 { a as i128 } else { (a as i128).wrapping_neg() };
+        for l in few.chunks(3) {
+            let terms: Vec<(usize, i128)> = l.iter().map(|a| signed(*a)).filter(|a| *a != 0).enumerate().collect();
+            let l = Lin { terms, k: signed(l[0]) };
+            assert_eq!(l.scale(-1), Lin::constant(0).add_scaled(&l, -1), "{l:?}");
+            assert_eq!(l.gcd(), l.terms.iter().fold(0, |g, t| slow(g, t.1.unsigned_abs())), "{l:?}");
+        }
+        for k in [i128::MIN, i128::MAX] {
+            assert_eq!(Lin::constant(k).scale(-1), k.checked_neg().map(Lin::constant));
+        }
+        for a in [MAX_COEF, -MAX_COEF, MAX_COEF + 1, -MAX_COEF - 1] {
+            assert_eq!(Lin { terms: vec![(0, a)], k: 0 }.scale(-1).is_some(), a.abs() <= MAX_COEF, "{a}");
+        }
     }
 }

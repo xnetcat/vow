@@ -71,6 +71,27 @@ proc leave(c: websocket.Conn(true)) {{
     assert!(!ok && said.contains("E2002") && said.contains("websocket.Conn(true)") && said.contains("websocket.Conn(false)"), "{said}");
 }
 
+/// A sender sends messages. A goodbye that waited for the end of a message in pieces would let more go out after it.
+#[test]
+fn a_sender_sends_only_messages() {
+    let dir = Dir::new("kinds");
+    let file = dir.0.join("kinds.vow");
+    for (kind, fine) in [
+        ("websocket.text_frame()", true),
+        ("websocket.binary_frame()", true),
+        ("websocket.close_frame()", false),
+        ("9", false),
+        ("0", false),
+    ] {
+        let source = format!(
+            "import \"std/websocket.vow\";\nproc say(ref s: websocket.Sender) -> io.Done {{ websocket.post_as(s, {kind}, \"\") }}\n"
+        );
+        std::fs::write(&file, source).expect("write");
+        let out = Command::new(env!("CARGO_BIN_EXE_vow")).arg("check").arg(&file).output().expect("vow");
+        assert_eq!(out.status.success(), fine, "{kind}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+}
+
 /// What another thread has sent while the connection was sending a message in pieces is dropped when the connection ends in the middle, and not
 /// only when that thread drops its sender.
 #[test]

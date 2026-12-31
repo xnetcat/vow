@@ -28,4 +28,4 @@
 - `std/laws/sort.vow` says that `sort.vec`, `sort.stable` and `sort.by_key` keep the length (`sort.vec_len` and so on), and of `sort.by_key` that it keeps the
   elements and puts them in order. The new `std/laws/sorted.vow` has the length and the order for `sorted.vec`, and the length for `sorted.u64`.
 - What a `websocket.Sender` sends while the connection sends a message in pieces waits for its last piece. It went out between them, which the protocol
-  forbids, and the other side closed the connection.
+  forbids, and the other side closed the connection. `websocket.post_as` takes only messages now, of text or of bytes.

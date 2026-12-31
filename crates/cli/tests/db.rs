@@ -2524,7 +2524,11 @@ fn waits_that_end_inside_a_record() {
             "heard c: six".into(),
         ];
         assert!(
-            4 <= heard.len() && want.starts_with(&heard.iter().map(|l| l.to_string()).collect::<Vec<_>>()) && 3 <= nothing.len(),
+            ran.status == Some(0)
+                && nothing.len() + heard.len() == 16
+                && 4 <= heard.len()
+                && want.starts_with(&heard.iter().map(|l| l.to_string()).collect::<Vec<_>>())
+                && 3 <= nothing.len(),
             "{size}: {} times nothing\n{}",
             nothing.len(),
             all.replace(&long, "LONG")

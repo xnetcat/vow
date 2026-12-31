@@ -2,22 +2,20 @@
 //!
 //! Elaborated declarations of the real programs are mutated (deterministic seeds) and
 //! each mutant is given to both checkers, in an environment holding exactly the
-//! declarations before it. Every disagreement is classified:
+//! declarations before it. When the kernel accepts one, the rechecker has to accept what the kernel
+//! writes for it, as in `vow check`, with the same statement. When the rechecker refuses the mutant itself then,
+//! that has a class too:
 //!
-//! - `kernel-recomputes`: the kernel accepts, the rechecker rejects, and the rechecker
-//!   accepts the kernel's re-elaboration of the mutant. The mutation corrupted an
+//! - `kernel-recomputes`: the mutation corrupted an
 //!   annotation (a binder or arm multiplicity, a recorded scrutinee type) that the kernel,
-//!   being an elaborator, recomputes and the rechecker, being a checker, verifies. This
-//!   is the documented, justified difference.
-//! - `kernel-proves`: the mutation put an `auto` where the kernel searches for a proof (LANGUAGE.md
-//!   8.3). The rechecker does not search, so it rejects the `auto` itself, and accepts the
-//!   proof that the kernel wrote in its place.
+//!   being an elaborator, recomputes and the rechecker, being a checker, verifies.
 //! - `kernel-other-proof`: the mutation left a proof of the right equation, but for the proofs in its calls. The kernel writes
-//!   `{ ghost let _ = proof; auto }` there (LANGUAGE.md 5.4), or a proof that it found instead of the `auto`, and the rechecker accepts
-//!   that. Nothing else may differ.
+//!   `{ ghost let _ = proof; auto }` there (LANGUAGE.md 5.4), or a proof that it found instead of the `auto`.
+//! - `kernel-fills-in`: the body needs something else that the kernel writes: a proof for an `auto` (8.3), laws in front of one, or a
+//!   `let` for an argument that has to be computed before another one is moved.
 //! - `ownership-only`: the kernel rejects only with ownership errors (E25xx, 7.2), which
 //!   the rechecker does not re-check by design.
-//! - `kernel-accepts-only` (unexplained) and `rechecker-accepts-only`: real
+//! - `kernel-accepts-only`, `kernel-says-other` (the statement is another one) and `rechecker-accepts-only`: real
 //!   disagreements, listed with samples for investigation.
 //!
 //! `cargo test` runs a short deterministic campaign; the long one (100,000 mutants) is
@@ -44,7 +42,8 @@ use vow_recheck::Rechecker;
 /// refinement type and what it refines: `x.self` for `x`, and `T.of(x, proof)`.
 ///
 /// With `proofs` the proof `a` of an equation may be `{ ghost let _ = a; .. }`: with another proof behind it, which the kernel writes
-/// where `a` proves the same only with other proofs in its calls. The rechecker has to accept that one, so it is not compared.
+/// where `a` proves the same only with other proofs in its calls. And any proof may stand for an `auto`. The rechecker has to accept
+/// those, so they are not compared.
 fn same(a: &TermRef, b: &TermRef, proofs: bool) -> bool {
     same_shape(a, b, proofs)
         || converted(b).is_some_and(|x| same(a, x, proofs))
@@ -95,6 +94,7 @@ fn same_shape(a: &TermRef, b: &TermRef, proofs: bool) -> bool {
             x.is_some() == y.is_some() && x.zip(y).is_none_or(|(x, y)| same(x, y, proofs))
         }
         (Term::Auto { .. }, Term::Refl { .. }) => true,
+        (Term::Auto { .. }, _) if proofs => true,
         (Term::Auto { .. }, Term::Let { mult: Mult::Ghost, body, .. }) => same(a, body, proofs),
         (
             Term::Match { scrut: s1, eq_name: q1, motive: m1, arms: a1, .. },
@@ -190,17 +190,37 @@ fn codes(r: &Result<(), Vec<vow_core::Diag>>) -> String {
     }
 }
 
-/// The class of the mutant `m` by `op` that the kernel accepts as `elab`, and the rechecker not, as `mine` says.
-fn only_the_kernel(m: &Decl, elab: &Decl, op: &str, mine: &Result<(), Vec<vow_core::Diag>>, rc: &mut Rechecker) -> &'static str {
-    if same_modulo_annotations(m, elab) && rc.add(elab).is_ok() {
+/// Whether `b`, which the kernel wrote for `a`, says the same: all of it but for proofs, and for a function its parameters and its result.
+fn same_statement(a: &Decl, b: &Decl) -> bool {
+    let said = |d: &Decl| {
+        let mut d = d.clone();
+        let done = |f: &mut FnDecl| (f.body, f.decreases) = (mk(Term::Auto { span: Span::NONE }), None);
+        match &mut d {
+            Decl::Fn(f) => done(f),
+            Decl::Rec(r) => std::iter::once(&mut r.first).chain(&mut r.rest).for_each(done),
+            _ => {}
+        }
+        d
+    };
+    same_decl(&said(a), &said(b), true)
+}
+
+/// The class of the mutant `m` that the kernel accepts as `elab`, where `mine` is what the rechecker says of `m` itself. `None` when both
+/// accept it. The rechecker keeps `elab` under the name `name`.
+fn accepted(m: &Decl, elab: &Decl, name: &str, mine: &Result<(), Vec<vow_core::Diag>>, rc: &mut Rechecker) -> Option<&'static str> {
+    Some(if rc.add(&rename(elab, name)).is_err() {
+        "kernel-accepts-only"
+    } else if !same_statement(m, elab) {
+        "kernel-says-other"
+    } else if mine.is_ok() {
+        return None;
+    } else if same_modulo_annotations(m, elab) {
         "kernel-recomputes"
-    } else if op == "proof-to-auto" && ["E2630", "E2631"].contains(&&*codes(mine)) && rc.add(elab).is_ok() {
-        "kernel-proves"
-    } else if codes(mine) == "E2602" && same_decl(m, elab, true) && rc.add(elab).is_ok() {
+    } else if codes(mine) == "E2602" && same_decl(m, elab, true) {
         "kernel-other-proof"
     } else {
-        "kernel-accepts-only"
-    }
+        "kernel-fills-in"
+    })
 }
 
 /// Runs `n` mutants (spread over the corpus) with `seed`.
@@ -256,15 +276,18 @@ fn campaign_of(programs: Vec<Program>, ops: &'static [&'static str], n: usize, s
                     let mine = rc.add(&m);
                     let sample = || format!("{name} / `{}` / {op}", d.name());
                     match (&kernel, &mine) {
-                        (Ok(_), Ok(())) => rep.both_accept += 1,
-                        (Err(_), Err(_)) => rep.both_reject += 1,
-                        (Ok(elab), Err(_)) => {
-                            // Justified only when the kernel changed nothing but annotations
-                            // and the rechecker accepts the kernel's version. It keeps that by
-                            // the same name, which the kernel may use in a later proof.
-                            let class = only_the_kernel(&m, elab, op, &mine, &mut rc);
-                            rep.note(format!("{class} [{op}] rechecker:{}", codes(&mine)), format!("{} {:?}", sample(), mine));
+                        (Ok(elab), _) => {
+                            // One that the rechecker refuses is kept as the kernel wrote it by the same name, which the kernel may use in a
+                            // later proof.
+                            let as_written = if mine.is_ok() { format!("{}~e{id}", d.name()) } else { m.name().to_string() };
+                            match accepted(&m, elab, &as_written, &mine, &mut rc) {
+                                None => rep.both_accept += 1,
+                                Some(class) => {
+                                    rep.note(format!("{class} [{op}] rechecker:{}", codes(&mine)), format!("{} {:?}", sample(), mine));
+                                }
+                            }
                         }
+                        (Err(_), Err(_)) => rep.both_reject += 1,
                         (Err(k), Ok(())) => {
                             let mut kc: Vec<&str> = k.iter().map(|d| d.code).collect();
                             kc.sort();
@@ -319,10 +342,43 @@ fn type_for_own(d: &vow_core::Diag) -> bool {
     d.code == "E2002" && d.notes.iter().map(|n| &**n).eq(["expected: Own", "actual: Type"])
 }
 
-/// Unexplained disagreements: everything except the kernel recomputing an annotation or writing a proof, and `Type` for `Own`.
+/// Unexplained disagreements: everything except what the kernel writes for a mutant, and `Type` for `Own`.
 fn unexplained(rep: &Report) -> Vec<String> {
-    let known = ["kernel-recomputes", "kernel-proves", "kernel-other-proof", "ownership-only", "type-for-own"];
+    let known = ["kernel-recomputes", "kernel-other-proof", "kernel-fills-in", "ownership-only", "type-for-own"];
     rep.classes.keys().filter(|c| !known.iter().any(|k| c.starts_with(k))).cloned().collect()
+}
+
+/// The kernel may write another body and another proof, and no other parameter, result or field.
+#[test]
+fn a_statement_stays_the_same() {
+    let number = |value: i64| mk(Term::Int { value, span: Span::NONE });
+    let auto = || mk(Term::Auto { span: Span::NONE });
+    let equal = |lhs: TermRef, rhs: TermRef| {
+        let ty = mk(Term::Global { name: "i64".into(), span: Span::NONE });
+        mk(Term::Eq { ty, lhs, rhs, span: Span::NONE })
+    };
+    let f = |param: TermRef, ret: TermRef, body: TermRef| {
+        Decl::Fn(FnDecl {
+            member: None,
+            kind: FnKind::Total,
+            name: "f".into(),
+            params: vec![vow_core::Param { name: "x".into(), mult: Mult::Many, ty: param, span: Span::NONE }],
+            ret,
+            body,
+            export: false,
+            compile: false,
+            constant: false,
+            lends: None,
+            decreases: None,
+            ends: vow_core::Ends::Unsaid,
+            span: Span::NONE,
+        })
+    };
+    let said = f(equal(number(1), number(2)), equal(number(3), auto()), number(4));
+    let with = |param: i64, ret: i64, body: i64| f(equal(number(1), number(param)), equal(number(ret), number(7)), number(body));
+    assert!(same_statement(&said, &said) && same_statement(&said, &with(2, 3, 4)) && same_statement(&said, &with(2, 3, 5)));
+    assert!(!same_statement(&said, &with(5, 3, 4)) && !same_statement(&said, &with(2, 5, 4)));
+    assert!(!same_statement(&with(2, 3, 4), &said), "the kernel writes no `auto` for something else");
 }
 
 /// Another variable in a type can be a value of a refinement where a number was. The kernel takes
@@ -429,8 +485,12 @@ fn auto_for_each_part_of_the_laws_of_arrays() {
                     let (kernel, mine) = (env.check_decl(&m), rc.add(&m));
                     match kernel {
                         Ok(elab) if mine.is_err() => {
-                            let class = only_the_kernel(&m, &elab, "proof-to-auto", &mine, &mut rc);
-                            assert_ne!(class, "kernel-accepts-only", "part {nth} of `{}`: {mine:?}", d.name());
+                            let class = accepted(&m, &elab, m.name(), &mine, &mut rc).expect("the rechecker refuses it");
+                            assert!(
+                                ["kernel-recomputes", "kernel-other-proof", "kernel-fills-in"].contains(&class),
+                                "part {nth} of `{}`: {class} {mine:?}",
+                                d.name()
+                            );
                             other_proofs += usize::from(class == "kernel-other-proof");
                         }
                         Ok(_) => {}

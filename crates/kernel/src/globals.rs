@@ -146,6 +146,8 @@ pub(crate) struct Constant {
 struct Constants {
     known: RefCell<HashMap<Name, Constant, Fast>>,
     parts: Cell<u32>,
+    /// Which parameters of a function are proofs that two truth values are equal (auto.rs). It takes no steps to find out.
+    proofs: RefCell<HashMap<Name, Rc<[bool]>, Fast>>,
 }
 
 impl Clone for Constants {
@@ -269,6 +271,17 @@ impl Globals {
         }
     }
 
+    /// Which parameters of the global `name` are proofs, as `find` says the first time.
+    pub fn proofs(&self, name: &str, find: impl FnOnce(&Global) -> Rc<[bool]>) -> Rc<[bool]> {
+        if let Some(known) = self.constants.proofs.borrow().get(name) {
+            return known.clone();
+        }
+        let Some(g) = self.get(name) else { return Rc::from([]) };
+        let found = find(g);
+        self.constants.proofs.borrow_mut().insert(name.into(), found.clone());
+        found
+    }
+
     pub fn insert(&mut self, name: Name, g: Global) {
         if self.here.contains_key(&name) {
             self.constants = Constants::default();
@@ -284,6 +297,7 @@ impl Globals {
 
     /// One that was declared here, to say what was left open. What has a value already is not made another one.
     pub fn get_mut(&mut self, name: &str) -> Option<&mut Global> {
+        self.constants.proofs.take();
         Rc::make_mut(&mut self.here).get_mut(name)
     }
 

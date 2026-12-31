@@ -59,9 +59,7 @@ pub(crate) fn untold() -> bool {
 /// Whether `goal` holds whenever `hyps` do. What the unknowns are called does not matter, so they are numbered in the order in which they
 /// come, first in the goal: then more questions are the same.
 pub(crate) fn follows<'a>(hyps: impl IntoIterator<Item = &'a Fact>, goal: &Fact) -> bool {
-    let mut names = Names::default();
-    let goal = names.fact(goal);
-    let hyps: Box<[Fact]> = hyps.into_iter().map(|h| names.fact(h)).collect();
+    let (hyps, goal) = numbered(hyps, goal);
     let key = Fast.hash_one((&hyps, &goal));
     let known = DECIDED.with(|d| {
         let mut d = d.borrow_mut();
@@ -90,6 +88,13 @@ pub(crate) fn follows<'a>(hyps: impl IntoIterator<Item = &'a Fact>, goal: &Fact)
         d.answers.entry(key).or_default().push(Answer { hyps, goal, said });
     });
     said == Said::Yes
+}
+
+/// The question with its unknowns, and its truth values, numbered in the order in which they come.
+pub(crate) fn numbered<'a>(hyps: impl IntoIterator<Item = &'a Fact>, goal: &Fact) -> (Box<[Fact]>, Fact) {
+    let mut names = Names::default();
+    let goal = names.fact(goal);
+    (hyps.into_iter().map(|h| names.fact(h)).collect(), goal)
 }
 
 /// New numbers for unknowns and, apart from them, for truth values. Two of them never get the same.

@@ -22,6 +22,7 @@ use crate::passing::{is_try, Passing};
 use crate::place::{bind_before, bind_lent, Lent};
 use crate::pretty::{mult_prefix, render as pretty, unique_names};
 use crate::procs::proc_result;
+use crate::quoted::Quoted;
 use crate::ran::{Facts, Ran};
 use crate::rest::Named;
 use crate::returned::{borrows_around, Given};
@@ -341,6 +342,8 @@ pub(crate) struct Checker<'g> {
     pub(crate) told: Option<Rc<Told>>,
     /// See `Env::with_ownership_aside`.
     pub(crate) aside: Option<Rc<RefCell<Vec<Diag>>>>,
+    /// The types in scope that can be facts, as terms.
+    pub(crate) quoted: RefCell<Quoted>,
 }
 
 /// The variables of a pattern for `c` in a text for the user: the names of its fields, and a number after a name that a pattern may
@@ -442,6 +445,7 @@ impl<'g> Checker<'g> {
             aside: None,
             laws: Laws::default(),
             converted: Vec::new(),
+            quoted: RefCell::default(),
         }
     }
 
@@ -2067,21 +2071,13 @@ impl<'g> Checker<'g> {
 
     /// The facts among the types of the variables in scope, all in normal form in the full context (or in the short form of `folding`).
     pub(crate) fn hypotheses(&self, ctx: &Ctx, atoms: &mut Atoms) -> Facts {
-        let d = ctx.depth();
         let mut out = Facts::default();
-        for (l, ty) in ctx.tys.iter().enumerate() {
-            // Only an equation of numbers or truth values can be a fact; skip everything else
-            // without quoting it.
-            let arith = |a: &V| matches!(&**a, Val::Neu(Head::Global(n), args) if args.is_empty() && matches!(&**n, I64 | BOOL));
-            if !matches!(&**ty, Val::Eq(a, ..) if arith(a)) {
-                continue;
-            }
-            let Some(t) = self.ev.quote(d, ty) else { continue };
-            if let Some(f) = auto::fact(&t, atoms) {
+        self.quoted.borrow_mut().each(&self.ev, ctx, false, |l, t| {
+            if let Some(f) = auto::whole_fact(t, atoms) {
                 out.facts.push(f);
                 out.levels.push(l);
             }
-        }
+        });
         out
     }
 
