@@ -401,21 +401,41 @@ fn tt.Env.copied_is(
     _ => auto,
   }
 }
-fn tt.Env.lent_alike(ref e: tt.Env, ref a: tt.Tree, ref b: tt.Tree) -> Bool {
+fn tt.Tree.until_case(ref t: tt.Tree) -> i64 {
+  match t {
+    lam(_, _, b) => 1 +% tt.Tree.until_case(b),
+    def(_, _, _, b) => tt.Tree.until_case(b),
+    case(_, _, _, _, _, _) => 0,
+    _ => 1000000000,
+  }
+}
+fn tt.Tree.until_case_is(ref t: tt.Tree) -> Eq(
+  i64, tt.Tree.until_case(t), tt.until_case(tt.of(t))
+) {
+  match t {
+    lam(_, _, b) => {
+      ghost let _ = tt.Tree.until_case_is(b);
+      auto
+    },
+    def(_, _, _, b) => {
+      ghost let _ = tt.Tree.until_case_is(b);
+      auto
+    },
+    _ => auto,
+  }
+}
+fn tt.Env.lent_alike(ref e: tt.Env, proof: Bool, n: i64, ref a: tt.Tree, ref b: tt.Tree) -> Bool {
   match a {
     pi(k, x, y) => match b {
-      pi(j, _, w) => (
-        k == j
-          || k != tt.Mark.kept && j != tt.Mark.kept
-            && tt.Env.copied(e, tt.Near.empty, x) == tt.Sure.yes
-      ) && tt.Env.lent_alike(e, y, w),
+      pi(j, _, w) => tt.mark_alike(0 < n, proof, k, j, tt.Env.copied(e, tt.Near.empty, x))
+        && tt.Env.lent_alike(e, proof, n -% 1, y, w),
       _ => true,
     },
     _ => true,
   }
 }
-fn tt.Env.lent_alike_is(ref e: tt.Env, ref a: tt.Tree, ref b: tt.Tree) -> Eq(
-  Bool, tt.Env.lent_alike(e, a, b), tt.lent_alike(e.l, tt.of(a), tt.of(b))
+fn tt.Env.lent_alike_is(ref e: tt.Env, proof: Bool, n: i64, ref a: tt.Tree, ref b: tt.Tree) -> Eq(
+  Bool, tt.Env.lent_alike(e, proof, n, a, b), tt.lent_alike(e.l, proof, n, tt.of(a), tt.of(b))
 ) {
   match a {
     pi(k, x, y) => match b {
@@ -424,13 +444,14 @@ fn tt.Env.lent_alike_is(ref e: tt.Env, ref a: tt.Tree, ref b: tt.Tree) -> Eq(
         ghost let d: Eq(tt.Sure, tt.Env.copied(e, tt.Near.empty, x), c) = tt.Env.copied_is(
           e, tt.Near.empty, x, tt.Around.empty, auto
         );
-        ghost let r = tt.Env.lent_alike(e, y, w);
-        ghost let _ = tt.Env.lent_alike_is(e, y, w);
+        ghost let r = tt.Env.lent_alike(e, proof, n -% 1, y, w);
+        ghost let _ = tt.Env.lent_alike_is(e, proof, n -% 1, y, w);
         Eq.elim(
           tt.Sure, tt.Env.copied(e, tt.Near.empty, x), c,
           fn(z: tt.Sure, ghost _: Eq(tt.Sure, tt.Env.copied(e, tt.Near.empty, x), z)) => Eq(
-            Bool, tt.mark_alike(k, j, tt.Env.copied(e, tt.Near.empty, x)) && r,
-            tt.mark_alike(k, j, z) && tt.lent_alike(e.l, tt.of(y), tt.of(w))
+            Bool, tt.mark_alike(0 < n, proof, k, j, tt.Env.copied(e, tt.Near.empty, x)) && r,
+            tt.mark_alike(0 < n, proof, k, j, z)
+              && tt.lent_alike(e.l, proof, n -% 1, tt.of(y), tt.of(w)),
           ),
           d, auto
         )
@@ -1987,18 +2008,51 @@ fn tt.Env.comes_out(
 fn tt.kind_of(param: Bool, k: tt.Mark, a: tt.Term) -> tt.Term {
   if param { tt.of_param(a) } else { tt.of_let(k, a) }
 }
+fn tt.not_as(ghost u: tt.Sure, ghost u2: tt.Sure, ghost a: Eq(tt.Sure, u, u2)) -> Eq(
+  tt.Sure, tt.not(u), tt.not(u2)
+) {
+  Eq.elim(
+    tt.Sure, u, u2, fn(z: tt.Sure, ghost _: Eq(tt.Sure, u, z)) => Eq(tt.Sure, tt.not(u), tt.not(z)),
+    a, auto
+  )
+}
 fn tt.Env.owed(
   ref e: tt.Env, ref g: tt.Near, k: tt.Mark, ref a: tt.Tree, ghost s: tt.Around,
   ghost is: Eq(tt.Around, tt.around(g), s)
-) -> tt.Truly(tt.owed(e.l, s, k, tt.of(a))) {
+) -> tt.Surely(tt.owed(e.l, s, k, tt.of(a))) {
   match k {
-    erased => tt.Truly.is(false, auto),
-    many => tt.Truly.is(false, auto),
-    owned => tt.Truly.is(true, auto),
+    erased => tt.Surely.is(tt.Sure.no, auto),
+    many => tt.Surely.is(tt.Sure.no, auto),
+    owned => tt.Surely.is(tt.Sure.yes, auto),
     _ => match tt.Env.copied_of(e, g, a, s, tt.of(a), is, auto) {
-      is(v, ok) => tt.Truly.is(!(v == tt.Sure.yes), auto),
+      is(v, ok) => tt.Surely.is(tt.not(v), tt.not_as(ok)),
     },
   }
+}
+fn tt.if_owed_as(
+  ghost o: tt.Sure, ghost p: tt.Sure, ghost v: tt.Sure, ghost w: tt.Sure,
+  ghost ok: Eq(tt.Sure, o, p), ghost same: Eq(tt.Sure, v, w)
+) -> Eq(tt.Sure, tt.if_owed(o, v), tt.if_owed(p, w)) {
+  Eq.elim(
+    tt.Sure, o, p,
+    fn(z: tt.Sure, ghost _: Eq(tt.Sure, o, z)) => Eq(tt.Sure, tt.if_owed(o, v), tt.if_owed(z, w)),
+    ok,
+    Eq.elim(
+      tt.Sure, v, w,
+      fn(z: tt.Sure, ghost _: Eq(tt.Sure, v, z)) => Eq(tt.Sure, tt.if_owed(o, v), tt.if_owed(o, z)),
+      same, auto
+    ),
+  )
+}
+fn tt.nothing_owed(
+  o: tt.Sure, ghost p: tt.Sure, ghost v: tt.Sure, ghost ok: Eq(tt.Sure, o, p),
+  ghost no: o == tt.Sure.no
+) -> Eq(tt.Sure, tt.Sure.yes, tt.if_owed(p, v)) {
+  Eq.elim(
+    tt.Sure, o, p,
+    fn(z: tt.Sure, ghost _: Eq(tt.Sure, o, z)) => Eq(tt.Sure, tt.Sure.yes, tt.if_owed(z, v)), ok,
+    match o with j { _ => auto }
+  )
 }
 // `param`: the variable is a parameter, and not that of a `let`.
 fn tt.Env.kept_well(
@@ -2008,7 +2062,13 @@ fn tt.Env.kept_well(
   tt.kept_well(e.l, s, k, tt.of(a), tt.kind_of(param, k, tt.of(a)), tt.of(b), at, out)
 ) {
   match tt.Env.owed(e, g, k, a, s, is) {
-    is(owed, oko) => if owed {
+    is(owed, oko) => if owed == tt.Sure.no {
+      ghost let s2 = tt.Around.more(tt.role_of(k), tt.kind_of(param, k, tt.of(a)), s);
+      ghost let v = tt.settled(
+        k, tt.use(e.l, s2, tt.of(b), at, tt.Term.done), out && tt.is_part_of(e.l, s2, tt.of(b))
+      );
+      tt.Surely.is(tt.Sure.yes, tt.nothing_owed(owed, tt.owed(e.l, s, k, tt.of(a)), v, oko))
+    } else {
       ghost let s2 = tt.Around.more(tt.role_of(k), tt.kind_of(param, k, tt.of(a)), s);
       ghost let _ = tt.Tree.of_param_is(a);
       ghost let _ = tt.Tree.of_let_is(k, a);
@@ -2027,12 +2087,10 @@ fn tt.Env.kept_well(
           is(v, ok3) => {
             tt.Near.free(h);
             ghost let same = tt.settled_as(ok2, ok3, k);
-            tt.Surely.is(tt.settled(k, u, v), auto)
+            tt.Surely.is(tt.if_owed(owed, tt.settled(k, u, v)), tt.if_owed_as(oko, same))
           },
         },
       }
-    } else {
-      tt.Surely.is(tt.Sure.yes, auto)
     },
   }
 }
@@ -2526,14 +2584,6 @@ fn tt.Env.elim_well(
       },
     }
   }
-}
-fn tt.not_as(ghost u: tt.Sure, ghost u2: tt.Sure, ghost a: Eq(tt.Sure, u, u2)) -> Eq(
-  tt.Sure, tt.not(u), tt.not(u2)
-) {
-  Eq.elim(
-    tt.Sure, u, u2, fn(z: tt.Sure, ghost _: Eq(tt.Sure, u, z)) => Eq(tt.Sure, tt.not(u), tt.not(z)),
-    a, auto
-  )
 }
 fn tt.Env.lends_well(
   ref e: tt.Env, ref g: tt.Near, k: tt.Mark, ref a: tt.Tree, at: tt.At, ghost s: tt.Around,

@@ -16,11 +16,11 @@ proved three
 out triangle: a proc
 proved gauss
 out main: a proc
-39 proved
-12 proved, using axioms and functions without a body
-3 proved, using what was not judged
-80 believed: axioms, and functions and types without a body
-83 not judged beyond their types
+58 proved
+34 proved, using axioms and functions without a body
+10 proved, using what was not judged
+82 believed: axioms, and functions and types without a body
+36 not judged beyond their types
 8 not judged at all
 0 refused
 ```
@@ -32,10 +32,11 @@ No part of `vow check` or `vow build` uses this checker. It is a first step, and
 ## What it knows
 
 Universes, `Pi`, `fn`, calls, `let`, variables, declarations, numbers and the arithmetic of `i64` on them, `Eq`, `refl`, `Eq.elim`, data
-types, `match` with and without `with h`, `fn`s that recurse on parts of a parameter or have [a measure that falls](#recursion-on-a-measure), equality by evaluation, and `auto` where both sides of the goal are
+types, `match` with and without `with h`, [linear values, `ref` and views](#ownership), `fn`s that recurse on parts of a parameter or have [a measure that falls](#recursion-on-a-measure), equality by evaluation, and `auto` where both sides of the goal are
 equal by definition or the file has a [plan](#plans) for it.
 
-The language also has [`f` equal to `fn(x) => f(x)`](../LANGUAGE.md#54-equality). The rules here do not, and nothing in `examples/` or `std/` that was tried asks for it.
+The language also has [`f` equal to `fn(x) => f(x)`](../LANGUAGE.md#54-equality). The rules here have it for the name of a function that does not recurse, which is equal to its body with its parameters as `fn`s (`tt.spelled`). They do not have it for
+other terms, and nothing in `examples/` or `std/` that was tried asks for it.
 
 It says of each declaration one of five things:
 
@@ -47,29 +48,32 @@ It says of each declaration one of five things:
 | `out` | it is not judged at all, and what mentions it is not either |
 | `refused` | it breaks a rule, or cannot be read. What mentions it is `out` |
 
-Not judged are linear values and `ref`, an `auto` with neither equal sides nor a plan, functions that call each other and have a measure, procs, loops, texts, floating-point numbers, and data types
+Not judged are an `auto` with neither equal sides nor a plan, functions that call each other and have a measure, procs, loops, texts, floating-point numbers, and data types
 that have themselves inside another type, such as a tree with a list of trees. The reason stands behind the name.
 
 On the 61 programs of `examples/`, each with all that it imports, together:
 
 | | Declarations |
 |---|---:|
-| proved | 16,059 |
-| proved, using axioms and functions without a body | 3,771 |
-| proved, using what was not judged | 1,034 |
-| believed | 9,251 |
-| not judged beyond their types | 14,539 |
-| not judged at all | 14,772 |
+| proved | 16,625 |
+| proved, using axioms and functions without a body | 11,646 |
+| proved, using what was not judged | 2,950 |
+| believed | 9,418 |
+| not judged beyond their types | 5,424 |
+| not judged at all | 13,363 |
 | refused | 0 |
 
-Of the 14,539 there are 10,946 with linear values, 2,795 that use something which was not judged, 306 with `auto`, 210 members of instances, 190 with texts, 65 with floating-point numbers, 25 types inside another type and 2 functions that run at compile time. The library counts once for each
-program that imports it. Before the checker knew that a sum fits, types that are computed first, and measures, it proved 15,159 of the same declarations outright, and the first reason was linear values for 7,955, `decreases` for
-3,111 and `auto` for 2,167. Most functions with `decreases` have a linear value too, and that is the reason that is left.
+Of the 5,424 there are 1,900 that use something which was not judged, 1,761 with `auto`, 1,320 with texts, 210 members of instances, 123 with linear values, 83 with floating-point numbers, 25 types inside another type and 2 functions that run at compile time.
+The library counts once for each program that imports it.
+
+Before the checker knew linear values it proved 16,059, 3,771 and 1,034 of the same declarations, and did not judge 14,539: 10,946 for linear values, 2,795 that used something, 306 with `auto` and 190 with texts. Functions that own something mostly use
+functions of the library without a body, such as `std.mem.load`, so most of what is new uses axioms. More wait for `auto` and texts now because linear values were the first reason that was found before. The 123 are `std.mem.load` and `std.mem.store`, once for each
+program, and one more: they have a type under `ref` that has to be computed first.
 
 A function that is not judged has its `f.unfold` left out, and what uses that is not judged either.
 
-The file with the checker itself has 2,086 declarations, which are 2,525 with each constructor and each `f.unfold` counted. It proves 1,381 of them: 1,202 outright, 66 with axioms and 113 with something that was not judged. 112 are believed,
-725 are not judged beyond their types, 609 of these for linear values, and 307 are not judged at all.
+The file with the checker itself has 2,428 declarations, which are 2,922 with each constructor and each `f.unfold` counted. It proves 2,362 of them: 1,792 outright, 329 with axioms and 241 with something that was not judged. 116 are believed,
+249 are not judged beyond their types, 112 of these for `auto` and 56 for texts, and 195 are not judged at all, 191 of them procs.
 
 ## What is proved
 
@@ -77,6 +81,9 @@ The file with the checker itself has 2,086 declarations, which are 2,525 with ea
 |---|---|
 | `term.vow` | terms, with numbers for variables; shifting and substitution |
 | `rules.vow` | the rules: `tt.steps`, `tt.equal` (equality by definition), `tt.holds` (typing), `tt.ends` (recursion), `tt.makes` (constructors), `tt.stands` (a declaration), `tt.right` (a program). None of it runs |
+| `uses.vow` | the rules of [ownership](#ownership): `tt.use` (what a term does with a variable) and `tt.owns` (whether it may). None of it runs |
+| `once.vow` | what these rules promise. None of it runs |
+| `owner.vow` | the program that decides them, with its proof |
 | `tree.vow`, `env.vow`, `parts.vow` | terms and declarations as the program has them in memory, and that each helper computes what the rules say |
 | `reduce.vow`, `same.vow`, `infer.vow`, `program.vow` | the checker, with its proofs |
 | `facts.vow`, `defs.vow` | what a type says about numbers: a comparison, or an equation of numbers |
@@ -88,7 +95,7 @@ The file with the checker itself has 2,086 declarations, which are 2,525 with ea
 | `laws.vow` | laws about the rules |
 | `read.vow`, `run.vow` | the reader of the format and the program |
 
-To see what the claim is, read `term.vow` and `rules.vow` beside [Language](../LANGUAGE.md). Each rule names its section.
+To see what the claim is, read `term.vow`, `rules.vow` and `uses.vow` beside [Language](../LANGUAGE.md). Each rule names its section.
 
 A derivation is a value of the type `tt.Why`: which rule, and the derivations of its premises. `tt.holds(l, w, proof, g, c)` says that `w` is a derivation
 of the claim `c` in the scope `g` after the declarations `l`. The checker returns a derivation with each yes, as a `ghost` value that takes no room when it runs:
@@ -107,6 +114,7 @@ Proved, without an axiom of its own:
 
 - **What it accepts follows the rules.** `tt.Env.infer` and `tt.Env.check` give a derivation of the type, `tt.Env.same` one of the equality. `tt.Env.judge` adds a declaration
   only with a proof of `tt.stands`. So the declarations that the program holds always satisfy `tt.right`.
+- **What a declaration does with what it owns follows the rules**: `tt.stands` asks for `tt.owned_well`, and `tt.Env.owns` says yes only if it holds. [Below](#ownership) stands what that promises.
 - **What that means for one declaration**: `tt.each_stands` in `laws.vow`. Each declaration of a right program that is not left out stands after those before it.
 - **A goal with a plan holds for all numbers**: `tt.follows_true` in `follow.vow`. Give each term that is not arithmetic any `i64`, and each condition that is not a comparison any truth value. If the facts
   hold for them, so does the goal, with arithmetic that wraps as in `i64`. `&`, shifts, `i64.div` and `i64.rem` have their own meaning there if the right side is a number in the program. A quotient by 0 counts as 0: the program needs a proof
@@ -144,6 +152,54 @@ A function with a measure never unfolds by evaluation, as in the language. Inste
 Why this is right: the numbers that are at least 0 have no chain that falls for ever, so the body gives one value for each `x`, by induction on `m(x)`, and this value satisfies the equation. If `m(x)` is not above 0 there is no `y` to call `rec` with. The body cannot
 see which proof it hands over, because proofs are `ghost`. This is an argument in words; the rules are written, and not proved consistent.
 
+### Ownership
+
+The rules of [chapter 7](../LANGUAGE.md#7-ownership) stand in `uses.vow`, beside the rules of typing. Those only ask whether a variable is there when the program runs. A type stays what it is, and nothing splits a scope between the parts of a term.
+
+`tt.use` looks at one variable at a time and says what a term does with it on all of its paths: `none`, `lent`, `held` until the call that is being put together has run, `taken`, `never` for a term that no path leaves, `wrong`, or `open` if these rules do not
+say. `tt.settled` says which of these the mark of the variable allows. `tt.owns` asks that for each variable of a term, and for each call whether it may stand where it does. An `open` ends as `not judged`.
+
+What it says of a type without computing it is `yes`, `no` or `unknown`: whether its values may be copied, and whether it may be a function type. `unknown` is `not judged`, too.
+
+| Rule | Here |
+|---|---|
+| 7.2, 1 and 10: consumed exactly once on every path | `tt.stood`: where a variable stands to be consumed. `tt.settled`: an owned one is `taken` |
+| 7.2, 2: borrowed as a `ref` argument, or by a `match` on what is borrowed | `tt.placed`, `tt.stood` |
+| 7.2, 3: nothing after it was consumed | `tt.then` |
+| 7.2, 4: not consumed by the call that borrows it | `held`, in `tt.passed` and `tt.then` |
+| 7.2, 5: what is borrowed is never consumed | `tt.stood` for the role `part`, `tt.settled` |
+| 7.2, 6: the fields of an owned value are owned, those of a borrowed one borrowed | `tt.fields_well`, `tt.among` |
+| 7.2, 7: all arms consume the same | `tt.either` |
+| 7.2, 8: loops | left out, with loops |
+| 7.2, 9: what a function value borrows | `tt.closure` and the role `holds`: only where it is named or passed on. `tt.whole`: a call without all its arguments holds nothing. `tt.may_lend`, `tt.gives_bare`, `tt.stays`: what comes back has no function in it. `tt.arg_well`, `tt.arm_well`, `tt.elim_well`: no function type for a type variable that could hide one. `par let` and `spawn` are left out, with procs |
+| 7.3, 1: the root is borrowed for the whole call | `tt.passed` at a `view` |
+| 7.3, 2: no part of a value after its owner is gone | `tt.is_part_of`, `tt.looked`, `tt.among`, and rule 7.2, 3 for the parts |
+| 7.3, 3: a copy is nobody's | `tt.may_copy`, `tt.part_if` |
+| 7.5, 1: `-> ref(a)` | the mark `kept` of a parameter |
+| 7.5, 2: what a view is | `tt.comes`, `tt.assembles` |
+| 7.5, 3: its anchors | `tt.shows` |
+| 7.5, 4: a view with a name | `tt.part_if`, `tt.then`. That of a loop is left out |
+| 7.5, 5: no anchor leaves its scope | `out` in `tt.kept_well` and `tt.fields_well` |
+| 7.5, 6: where a view may stand | `tt.stood`, `tt.comes` |
+
+Marks belong to it. The marks in a file, on the variables of a `match` too, are compared with those that the constructor and the type of what is matched say. A function with `ref x: A` in its type may stand where one with `x: A` is asked for if values of `A` are seen to be copied (`tt.lent_alike`),
+as in the second checker. Behind a `match` it may not: that has the type that is written at it.
+
+`once.vow` says what the rules promise, without an axiom. `tt.trace` lists what happens to a variable on one path through a term, from left to right.
+
+- `tt.settled_once`: if `tt.owns` lets an owned variable pass, then on every path that does not end in a `match` without arms the variable is consumed exactly once, and nothing looks at it after that. `tt.param_once` says it of a parameter.
+- `tt.settled_lent`: one that is borrowed is only looked at, and never consumed.
+
+Three programs that both this checker and the second one refuse, from the tests (`first(p)` is a part of `p`):
+
+```text
+fn f(b: Bool, s: Str) -> Unit { if b { Str.drop(s) } else { Unit.unit } }
+fn f(s: Str) -> i64 { Str.drop(s); Str.len(s) }
+fn f(p: Pair) -> i64 { let a = first(p); let pair(x, n, y) = p; Str.drop(x); Str.drop(y); Str.len(a) }
+```
+
+An evaluation for types and proofs does not know who owns what, so none of this is needed for `Eq` or `auto`. A linear variable may stand in a type, a proof or for a `ghost` parameter any number of times, and that is no use of it.
+
 ## What is not proved
 
 - **That the rules are consistent.** No such system can prove its own consistency (Gödel's second theorem), if it is consistent. "Vow proves itself" can
@@ -161,7 +217,10 @@ see which proof it hands over, because proofs are `ghost`. This is an argument i
 - **That the printed line is the verdict**, that the counts are right, and which declarations a proved one uses. That is ordinary code in `run.vow`.
 - **That the reader reads what the compiler meant**, and that `vow core` writes what the kernel checked. Tests alone stand behind both. The reader decides
   what is not judged, but a mistake in it cannot make a declaration `proved` that breaks the rules: it can make it another declaration.
-- **How ownership and marks of what runs work.** The rules know which variables may be used in what runs, and leave everything linear out.
+- **That no memory is used after it was freed, and that all of it is freed.** `once.vow` is about paths through one body, and there is no heap in it. For a statement about memory one needs what the functions without a body do, that a function which is called keeps what its
+  type says, and what the compiler makes of it. That a view shows only what its anchors hold is [an argument](../LANGUAGE.md#75-views), not a proof.
+- **That evaluation keeps the rules of ownership.** They are asked of a body as it is written.
+- **That the paths of `tt.trace` are those of the machine.** It is written beside `tt.use`, with the order of evaluation of 7.3, and has to be read.
 
 ### What the first version had wrong
 
@@ -177,7 +236,7 @@ and the checkers in Rust do not have these rules. But "there is a derivation" sa
 What is different now:
 
 - There is no `then`. Two terms are equal if both compute to terms whose parts are equal. A path (`tt.Path`) goes forward only.
-- There is no `eta`.
+- There is no `eta` for variables. The name of a function that does not recurse computes to its body as `fn`s (`tt.spelled`), and nothing computes back.
 - What a step makes has to be a term (`tt.fine`): a height and a scope of at most 10^9, variables that the scope has, arms only in a `match` and with `done` at their end, and 0 to 1,000,000 fields. The same is asked of what
   a rule of typing puts together or brings in: the type of a call, of a `let`, of a `match` and of its arms, the type in `conv`, and each declaration.
 - Two `fn` are equal only if the types of their parameters are, and if both or neither have `ghost`, and `ref`.
@@ -186,8 +245,21 @@ A second review found that the rules took a type that is not positive, which the
 for `D` in the fields as they are written, and `F` does not show it. Nothing false is known to follow: a `match` on `D` had no right arms, because one of its constructors was missing. Now, as long as a data type lacks constructors, the next declaration
 has to be one, or one of which only the type is known, or nothing (`tt.due`, `tt.Def.fills`).
 
-These derivations are in `crates/cli/tests/vcheck/forged.txt`, written for the rules of today, with others. A test asks that `vow check` refuses each of the 30. It also takes the condition on steps out of the rules, and then four of them are accepted,
-the condition on what follows a data type, and then two others are, the condition that an `auto` whose sides are not equal has a plan, and then eight others are, and the condition that `f.unfold` says what the body is, and then one other is.
+These derivations are in `crates/cli/tests/vcheck/forged.txt`, written for the rules of today, with others. A test asks that `vow check` refuses each of the 38. It also takes the condition on steps out of the rules, and then four of them are accepted,
+the condition on what follows a data type, and then two others are, the condition that an `auto` whose sides are not equal has a plan, and then eight others are, the condition that `f.unfold` says what the body is, and then one other is,
+the condition on ownership, and then six others are, and the one on types that differ in marks, and then one other is.
+
+### What the rules of ownership had wrong
+
+The comparison with the second checker found four mistakes before anybody used these rules. In each one the third checker said `proved` of what `crates/recheck` refuses, and the program is a test now.
+
+- **A function that comes back.** `fn f(ref s: Str) -> (n: i64) -> i64 { fn(n) => Str.len(s) }`: the `fn` counted as one more parameter of `f`, and a parameter's body may borrow. Now `tt.At.params` counts the parameters that have a name.
+- **A call without all its arguments** kept a function that borrows: the borrow ended with the call, and the result still had it. `tt.whole` asks for all arguments now.
+- **`ref` on a parameter that is copied**, which the language refuses in a declaration (`E2029`): `tt.lends_well`.
+- **Marks at a `match`.** With `(ref x: i64) -> i64` written at the `match`, its value was taken for an `(x: i64) -> i64`. Nothing false follows, since a number is lent as it is given, but the second checker asks for the same type there: `tt.until_case`. Only the third seed of the long run had it.
+
+A fifth was in the file and not in the rules. `vow core` wrote the mark of `ref(b)` over the one that `b` had, so a declaration with an owned `b`, which both checkers in Rust refuse, came out as another one, which is right. The parser makes no such declaration. It is written as one that lends from
+nothing now, and is not judged.
 
 ### Why evaluation should be confluent
 
@@ -210,6 +282,7 @@ Each step has a pattern on its left side in which no variable of the pattern is 
   and the step on a constructor gives the same term before it and after it.
 - **`Eq.elim(A, a, b, P, refl(B, c), d)`** gives `d` and does not compare `a`, `b` and `c`. A comparison there would be a second use of the same variable. That the ends are equal is a matter of the typing rule.
 - **Functions unfold** with all their arguments, and one that recurses only if the argument it recurses on is a complete constructor. That argument stays a constructor whatever is computed in it.
+- **The name of a function that does not recurse** gives its body with its parameters as `fn`s. Here two steps fit: a call with all its arguments can unfold at once, or the name first and then each `fn` with its argument. Both give the same term, so the first is a short form of the second and adds nothing.
 - **Arithmetic** needs two numbers. There is no rule for `a + 0` or `a - a`. `i64.add_or_stop(a, b)` and `i64.add_exact(a, b, h)` give `i64.add(a, b)` for all `a` and `b`, and so on for `sub` and `mul`.
   They have no rule for numbers of their own, so one step fits there and no more.
 - **No rule goes by the type**: no two proofs are equal because they prove the same, and no two values of `Unit` because it has one.
@@ -229,36 +302,37 @@ program, with written rules, looks at the same declarations.
 `crates/cli/tests/vcheck.rs` compares the two:
 
 - all programs in `examples/` and parts of `std/`: nothing is refused;
-- declarations of four programs, damaged at random as in `crates/recheck/tests/fuzz.rs`. What the third proves, the second has to accept;
+- declarations of five programs, one of them about ownership, damaged at random as in `crates/recheck/tests/fuzz.rs`. What the third proves, the second has to accept;
 - 9 functions with measures, damaged at random. Each keeps the reasons of the calls that it had, so it lies about why it ends. Of 1,164, 222 were accepted by both, 814 by neither and 128 only by the second;
 - 16 functions with a measure and without an end: it stays, grows, falls below 0, wraps at the smallest number, is no number, or the call is in a function value, a proof, a type or the function's own type. Each is tried with every reason that a call in the test has.
   The second checker refuses them and the third proves none;
+- the programs in the tests of the second checker about ownership (`crates/recheck/tests/own.rs`), which keep and break each rule of 7.2 to 7.5: of 483, 376 can be read in the test. The second refuses 196 of their declarations. The third refuses 104 of these, leaves 92 open and proves none.
+  Of what the second takes it refuses none;
+- 34 pairs of programs, one that breaks a rule of ownership and one next to it that keeps it: a value used twice, never, in one arm, after it was moved, while it is borrowed, given away though it is borrowed, returned though it is borrowed, a part that outlives the whole, a function that is called twice or
+  dropped with an owned value in it, a `ghost` place taken for a use, a field left behind by `_`, and types behind computed types and type parameters. The first is refused by both, the second accepted by both;
+- each mark that a variable of an arm can have, on ten kinds of fields: only the right one is accepted, by both;
 - 45 attacks made by hand: universes, wrong motives, recursion without an end, types that contain functions from themselves, a proof that uses itself, names twice;
 - small programs with one kind of step in each plan, and copies of their plans, most with changed bytes and 3,540 of them for the opposite of the goal: none of these is proved;
 - bounds of `&`, shifts, quotients and remainders by 16 numbers, with the ends of `i64` among them. The plan for each true bound is tried on all six operations and on a bound that is wrong by one: 709 of these are false for some number, and none is proved;
-- 30 derivations made by hand that the rules must not allow, and `laws.vow`, which the program does not need;
+- 38 derivations made by hand that the rules must not allow, and `laws.vow` and `once.vow`, which the program does not need;
 - a declaration that cannot be read among others, and files with a name twice or a line feed in a name;
 - damaged files, files with a depth of 40,000, and terms of 2^60 nodes in a small file.
 
-Of 1,488 damaged declarations of the test in the CI 166 were accepted by both, 668 refused by both, and 649 not judged; 5 had other marks in an arm. In a long run (20 seeds, 256,637 damaged declarations: 35,035, 119,356, 101,610 and 607)
-the third accepted none that the second refuses, but for those marks. The other 29 only the second accepted.
+Of 1,924 damaged declarations of the test in the CI 247 were accepted by both, 824 refused by both, and 853 not judged. In a long run (20 seeds, 328,542 damaged declarations: 46,404, 143,344 and 138,771) the third accepted none that the second refuses. The other 23 only the second accepted.
 
 Differences that remain:
 
-- **Marks in arms.** The file says for each variable of an arm how it is owned, as the constructor does. The third checker takes what the constructor says. Damage to
-  the copy is refused by the second only.
-- **`ref` on a parameter that is copied.** The second checker takes a function type with `ref x: i64` for one with `x: i64`. The third one refuses. The rules allow `ref x: i64` in a function type by itself (`tt.fits`), which the language refuses in a declaration (`E2029`).
 - **`Type(0)` where `Own` is asked for.** The second takes `fn F() -> Own { i64 }`, [as it says](../LANGUAGE.md#71-linear-types). The third takes a type that may be copied only as an argument and where a term is checked
   against `Own` itself.
-
 - **Two `fn` that differ only in `ghost` or `ref` on a parameter** are equal for the second checker, as arguments of a type for example. For the third they are not.
 
-The last three make the third checker refuse what the second takes: 29 of the damaged declarations of the long run, and none of the library or the examples.
+They make the third checker refuse what the second takes: 23 of the damaged declarations of the long run, and none of the library or the examples.
 
-The comparison found one mistake: the rules allowed `let ref` for a value that is copied, and `ref` parameters of data types, which are `E2625` in the language. Nothing false followed from it. The rules say so now.
+The comparison found one mistake in the rules of typing: they allowed `let ref` for a value that is copied, and `ref` parameters of data types, which are `E2625` in the language. Nothing false followed from it. The rules say so now.
 
-The 61 programs of `examples/` take the third checker 3.2 to 3.6 s together, from the file to the verdicts, and 2.3 to 2.6 s before it knew measures and all plans of today, measured in turn. The second checker takes about 15 s for them, and judges all: that is how much longer
-`vow check --no-cache` takes than with `--no-recheck`, on one thread. Both on the same busy machine with eight processors.
+The 61 programs of `examples/` take the third checker 7.3 s together, from the file to the verdicts, and 2.1 s before it knew ownership, one after the other on the same machine with nothing else running. That is 3.5 times as much. Of the 7.3 s, 1.0 s go into the declarations that it proved before, and 4.7 s into
+the 10,254 that it proves now and did not judge then, which are larger. Typing takes 43 % of the time, following plans 32 %, ownership 12 %, reading 8 % and comparing types 4 %. The second checker takes about 15 s for the same programs, and judges all: that is how much longer
+`vow check --no-cache` takes than with `--no-recheck`, on one thread. That was measured earlier, on the same machine while it was busy.
 
 ## The format
 
@@ -267,7 +341,7 @@ Both checkers have accepted them then. Nothing in the file refers to another fil
 
 | What | Bytes |
 |---|---|
-| file | `vow-core 3` and a line feed; `u32 n, name..`; `u32 n, declaration..` |
+| file | `vow-core 4` and a line feed; `u32 n, name..`; `u32 n, declaration..` |
 | name | `u32 n`, and the bytes. The reader in Vow refuses a file with a name twice, or with a name that has a byte outside of `!` to `~`, or `:`. Elsewhere `name` is a `u32`, a place in this table |
 | declaration | `u32` length of the rest, a byte for the kind, and what follows below |
 | 0 data | name, params, sort, 0 or 1 and two `i64` (the ends of the first field that has some, `DataDecl::ends`), `u32 n`, and for each constructor its name `T.c` and params |
@@ -278,7 +352,7 @@ Both checkers have accepted them then. Nothing in the file refers to another fil
 | 5 builtin type | name, params, sort |
 | 9 too large | name. A declaration with more than 4,000,000 nodes and bytes of texts is left out, and `vow core` says so |
 | params | `u32 n`, and for each its mark, name and type |
-| mark | 0 `ghost`, 1 copied, 2 linear, 3 `ref` |
+| mark | 0 `ghost`, 1 copied, 2 linear, 3 `ref`, and 4 for a `ref` parameter of a function that the arrow of its result names, `-> ref(a)` |
 | sort | 2 and `u32 level` for `Type`, 3 for `Own` |
 
 Terms are a byte and their parts. Variables are numbers: 0 is the innermost.
@@ -314,7 +388,7 @@ If a goal has a plan only for what the types compute to, the file has a term in 
 The form is 0 for a type as it stands, 1 and 2 for a type that is computed but for some calls, 3 for the normal form. The certificate counts the variables from 1; 0 is the
 opposite of the goal. Its steps are the table in `crates/recheck/src/certificate.rs`.
 
-A change of the format changes the number in the first line. Version 1 had no reasons, and version 2 no measures with 2. A test in `crates/core` compares version 3 byte by byte.
+A change of the format changes the number in the first line. Version 1 had no reasons, version 2 no measures with 2, and version 3 no mark 4. A test in `crates/core` compares version 4 byte by byte.
 
 ## Plans
 
@@ -383,6 +457,8 @@ What cost time, as a list for whoever works on the language or on `auto`:
 - **`fn(x) => e` has no place for the type of its result**, so a function that takes one needs the types written out elsewhere.
 - **`i64` wraps.** Each law on numbers of variables has bounds as conditions, for terms that nobody can build.
 - **`derive (eq_true)` stops at 12 constructors.** The one for terms is written by hand.
+- **A value is as large as its largest form.** Each word more in one constructor of `tt.Tree` makes every function that holds trees larger, and the frame of a function has at most 8,192 words (`E3012`). The group that infers types is close to it. A place in the file is one word in a type
+  of its own (`tt.Spot`) for that reason.
 - **A `fn` cannot give an `arc.Arc` back.** The checker copies terms instead of sharing them.
 
 ## How others did it
@@ -402,7 +478,7 @@ The sizes of today's parts are lines of Rust without comments and tests. The siz
 |---|---:|---:|---|
 | arithmetic | 4,872 | 10,097 lines are here, for most of it | checked afterwards: the solver writes down why, and a program in Vow, with a proof, follows it |
 | groups with a measure, types inside types | in `recheck` | 1,000 | proved, in this checker |
-| linear values, `ref` | 1,331 | 3,000 | proved, in this checker |
+| linear values, `ref` | 1,331 | 4,736 lines are here, but for loops and threads | proved, in this checker |
 | procs, loops, `ends` | in `recheck` | 2,500 | proved, in this checker |
 | parser and elaboration | 17,128, and `kernel` 13,090 | 25,000 | checked afterwards: the core terms are checked, and statements and bodies are compared with the text |
 | lowering | 13,921 | 20,000 | a proof would gain most here: a mistake changes what a program does, and only tests look for it |
@@ -410,17 +486,21 @@ The sizes of today's parts are lines of Rust without comments and tests. The siz
 
 Most to gain from Vow have the parts that decide: checkers, and the program that follows a certificate. Parts that only search or make things faster can stay as they are if something small checks what they make.
 
-Arithmetic and `decreases` are there for nearly all that `examples/` and `std/` ask. Linear values come next: 10,946 declarations of `examples/` wait for them, and most of the 2,795 that use what was not judged, since the laws on `std.mem.load` and
-`vec.at` name functions that borrow.
+Arithmetic, `decreases` and ownership are there for nearly all `fn`s that `examples/` and `std/` ask for. By count, these come next in `examples/`: 13,234 procs, which are not judged at all, 1,761 declarations with an `auto` that has no plan, and 1,320 with texts. 1,900 use
+one of these.
 
-What is ready for them, and what is not:
+- **Texts** need a term for the bytes in the file and rules that say what `Str.len` and `Str.byte` of one are. A text is static data, so it is a view with no anchor (7.5), and `tt.comes` has to say so.
+- **`auto` without a plan**: 254 different declarations, most of `vec`, `text` and `table`, about places in a part of a vector or in a hash table. Most of them were left for linear values before.
 
-- The rule for a measure, the reasons of the calls and the plans do not depend on how a parameter is owned. Functions with `decreases` that were left for linear values are judged as soon as their bodies are, and their `f.unfold` with them.
-- The type of `rec` keeps the mark of each parameter. The variable itself is copied, and `tt.caller` passes each argument once.
-- A typing rule for linear values has to split the scope between the parts of a term, or say what each part has used. `tt.holds` has one scope for all parts. The types in it do not change, so the second way leaves the derivations of today as they are:
-  a judgement beside `tt.holds`, on terms that have a type.
-- A `ref` parameter and `lends` need a rule about what a result may still borrow. The second checker has it apart from typing too (`own.rs`, `hidden.rs`).
-- The reader takes the marks of an arm from the constructor and ignores those in the file. They have to be compared then.
+What was learned for procs and loops:
+
+- A judgement beside `tt.holds`, for one variable at a time, does not change the types or the derivations. `tt.use` gets a new case for each new form, and `tt.owns` one for each place where a variable begins.
+- A loop is a scope of its own: its variables are settled like parameters, in the body as in a function. What it uses from outside goes through `tt.use` once, and `taken` has to become `wrong` there (7.2, 8), because the body runs more than once.
+- `continue` and `break` consume like the arguments of a call, and no path leaves them. So they give `never` after what their arguments do, and `tt.either` needs nothing new. Where they stand is a new `tt.At`, which knows whether a loop variable is a `ref`.
+- A `ref` loop variable needs its anchors as a set that `continue` may not enlarge (`E2553`). `tt.shows` can be asked for each anchor on its own, as it is for a function `-> ref(a)`.
+- `par let` and `spawn` are marks on a `let`: two branches are joined like the arguments of one call, with `held` for all that they borrow.
+- That a proc ends is no part of ownership. `tt.trace` has only finite paths, and needs a way to say how many rounds a loop makes before `once.vow` can speak of one.
+- The frames of `infer.vow` have no room for more parameters in the group that infers types. New forms belong into functions of their own.
 
 A group with a measure needs one variable for each member in the body of each, with the measure of the member that is called against the measure of the one that calls. No declaration of `examples/` or `std/` waits for that alone; 5 functions of
 `apps/vcheck` do.

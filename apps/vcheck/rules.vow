@@ -252,30 +252,6 @@ fn tt.extends(a: tt.Term, b: tt.Term) -> Bool {
   }
 }
 
-// Whether two marks of a function type mean the same: that a parameter is linear follows from its type (7.1).
-fn tt.alike(k: tt.Mark, j: tt.Mark) -> Bool {
-  match k {
-    erased => match j {
-      erased => true,
-      _ => false,
-    },
-    lent => match j {
-      lent => true,
-      _ => false,
-    },
-    kept => match j {
-      kept => true,
-      _ => false,
-    },
-    _ => match j {
-      erased => false,
-      lent => false,
-      kept => false,
-      _ => true,
-    },
-  }
-}
-
 // How a term computes: steps at its head, and in what decides about its head. Each term on the way is made from the one before it.
 type tt.Path {
   none,
@@ -708,7 +684,7 @@ fn tt.holds(l: tt.Defs, w: tt.Why, proof: Bool, g: tt.Scope, c: tt.Claim) -> Boo
       // A type that may be copied stands where one of any kind is wanted (7.1).
       low(p) => tt.is_own(a) && tt.holds(l, p, proof, g, tt.Claim.has(t, tt.Term.sort(0))),
       // Nobody owns anything in a proof (6.2), and a value that may be copied is lent as it is given (7.1).
-      marks(b, s, p, q) => (proof || tt.lent_alike(l, b, a)) && tt.is_sort(s)
+      marks(b, s, p, q) => tt.lent_alike(l, proof, tt.until_case(t), b, a) && tt.is_sort(s)
         && tt.holds(l, p, proof, g, tt.Claim.has(t, b))
         && tt.holds(l, q, true, g, tt.Claim.has(a, s)) && tt.remarked(b, a),
       // `auto` proves an equation whose sides are equal by definition: what `refl` has as its type (8.1).

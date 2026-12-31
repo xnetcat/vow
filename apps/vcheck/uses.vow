@@ -129,20 +129,52 @@ fn tt.copied(l: tt.Defs, g: tt.Around, a: tt.Term) -> tt.Sure {
   }
 }
 
-// Whether a parameter may have the mark `j` where it has `k`, if its values may be copied or not.
-fn tt.mark_alike(k: tt.Mark, j: tt.Mark, copied: tt.Sure) -> Bool {
-  k == j || k != tt.Mark.kept && j != tt.Mark.kept && copied == tt.Sure.yes
+// Whether two marks of a function type mean the same: that a parameter is linear follows from its type (7.1).
+fn tt.alike(k: tt.Mark, j: tt.Mark) -> Bool {
+  match k {
+    erased => match j {
+      erased => true,
+      _ => false,
+    },
+    lent => match j {
+      lent => true,
+      _ => false,
+    },
+    kept => match j {
+      kept => true,
+      _ => false,
+    },
+    _ => match j {
+      erased => false,
+      lent => false,
+      kept => false,
+      _ => true,
+    },
+  }
 }
-// Whether two function types, which differ at most in marks, differ only at parameters that may be copied: whether
-// such a value is lent or given is the same (7.1).
-fn tt.lent_alike(l: tt.Defs, a: tt.Term, b: tt.Term) -> Bool {
+
+// Whether a parameter may have the mark `j` where it has `k`, if its values may be copied or not. `free`: whether the two may differ at all.
+fn tt.mark_alike(free: Bool, proof: Bool, k: tt.Mark, j: tt.Mark, copied: tt.Sure) -> Bool {
+  k == j
+    || (free || tt.alike(k, j))
+      && (proof || k != tt.Mark.kept && j != tt.Mark.kept && copied == tt.Sure.yes)
+}
+// Behind how many parameters of `t` there is a `match`. It has the type that is written at it, with its marks.
+fn tt.until_case(t: tt.Term) -> i64 {
+  match t {
+    lam(_, _, b) => 1 +% tt.until_case(b),
+    def(_, _, _, b) => tt.until_case(b),
+    case(_, _, _, _, _, _) => 0,
+    _ => 1000000000,
+  }
+}
+// Whether a term may be used at the type `b` that has the type `a`, which differs at most in marks: the first `n` parameters may be `ref` in one
+// of them only. A value that may be copied is lent as it is given (7.1), and nobody owns anything in a proof (6.2).
+fn tt.lent_alike(l: tt.Defs, proof: Bool, n: i64, a: tt.Term, b: tt.Term) -> Bool {
   match a {
     pi(k, x, y) => match b {
-      pi(j, _, w) => (
-        k == j
-          || k != tt.Mark.kept && j != tt.Mark.kept
-            && tt.copied(l, tt.Around.empty, x) == tt.Sure.yes
-      ) && tt.lent_alike(l, y, w),
+      pi(j, _, w) => tt.mark_alike(0 < n, proof, k, j, tt.copied(l, tt.Around.empty, x))
+        && tt.lent_alike(l, proof, n -% 1, y, w),
       _ => true,
     },
     _ => true,
@@ -855,24 +887,31 @@ fn tt.role_of(k: tt.Mark) -> tt.Role {
   }
 }
 // Whether something is owed for a variable with the mark `k` and the type `a`.
-fn tt.owed(l: tt.Defs, g: tt.Around, k: tt.Mark, a: tt.Term) -> Bool {
+fn tt.owed(l: tt.Defs, g: tt.Around, k: tt.Mark, a: tt.Term) -> tt.Sure {
   match k {
-    erased => false,
-    many => false,
-    owned => true,
-    _ => !(tt.copied(l, g, a) == tt.Sure.yes),
+    erased => tt.Sure.no,
+    many => tt.Sure.no,
+    owned => tt.Sure.yes,
+    _ => tt.not(tt.copied(l, g, a)),
+  }
+}
+// What `v` says of a use if something is `owed`. If that is unknown, the use may be right in any case.
+fn tt.if_owed(owed: tt.Sure, v: tt.Sure) -> tt.Sure {
+  match owed {
+    yes => v,
+    no => tt.Sure.yes,
+    unknown => if v == tt.Sure.no { tt.Sure.unknown } else { v },
   }
 }
 // Whether the variable in front of `g`, with the mark `k` and the type `a`, is used in `b` as it may be. `out`: `b` gives a part of something, and not of it.
 fn tt.kept_well(
   l: tt.Defs, g: tt.Around, k: tt.Mark, a: tt.Term, c: tt.Term, b: tt.Term, at: tt.At, out: Bool
 ) -> tt.Sure {
-  if tt.owed(l, g, k, a) {
-    let h = tt.Around.more(tt.role_of(k), c, g);
+  let h = tt.Around.more(tt.role_of(k), c, g);
+  tt.if_owed(
+    tt.owed(l, g, k, a),
     tt.settled(k, tt.use(l, h, b, at, tt.Term.done), out && tt.is_part_of(l, h, b))
-  } else {
-    tt.Sure.yes
-  }
+  )
 }
 
 // Whether each field of an arm is used in its body `b` as it may be. `g` has the fields before it, and `f` are the others.

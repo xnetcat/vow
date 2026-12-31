@@ -653,7 +653,7 @@ fn forged_derivations_fail() {
     let gone: Vec<&str> = bad.difference(&weak).map(String::as_str).collect();
     let lost = ["bad_owner_hidden", "bad_owner_lent", "bad_owner_lost", "bad_owner_of_bool", "bad_owner_returns", "bad_owner_twice"];
     assert_eq!(gone, lost);
-    let alike = "(proof || tt.lent_alike(l, b, a)) && ";
+    let alike = "tt.lent_alike(l, proof, tt.until_case(t), b, a) && ";
     assert_eq!(rules.matches(alike).count(), 1);
     let weak = refused_with(text, &rules.replace(alike, ""));
     let gone: Vec<&str> = bad.difference(&weak).map(String::as_str).collect();

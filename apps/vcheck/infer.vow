@@ -689,12 +689,13 @@ rec {
       tt.Tree.free(b);
       tt.Shown.yes(g, tt.Why.low(w), auto, auto)
     } else if tt.Tree.remarked(b, a) {
-      if !proof && !tt.Env.lent_alike(e, b, a) {
+      if !tt.Env.lent_alike(e, proof, tt.Tree.until_case(t), b, a) {
         tt.Tree.free(b);
         tt.Shown.no(g, tt.No.linear, auto)
       } else {
         ghost let _ = tt.Tree.remarked_is(b, a);
-        ghost let _ = tt.Env.lent_alike_is(e, b, a);
+        ghost let _ = tt.Tree.until_case_is(t);
+        ghost let _ = tt.Env.lent_alike_is(e, proof, tt.Tree.until_case(t), b, a);
         ghost let m = tt.of(b);
         tt.Tree.free(b);
         match tt.Env.kind(depth - 1, e, g, a) {

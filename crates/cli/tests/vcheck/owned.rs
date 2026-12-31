@@ -375,6 +375,82 @@ fn a_result_is_lent_by_a_ref_only() {
     std::thread::Builder::new().stack_size(1 << 30).spawn(run).expect("thread").join().expect("no panic");
 }
 
+/// A function may be `ref` at a number in its own type and not in the one that is asked for. A `match` has the type that is written at it, so there the
+/// two are the same, when it runs and in a proof.
+#[test]
+fn the_type_at_a_match_says_its_marks() {
+    let run = || {
+        let b = base(&[]);
+        let texts = [
+            "fn whole(b: Bool) -> (x: i64) -> i64 { match b { true => fn(x: i64) => x, false => fn(x: i64) => 3 } }",
+            "fn under(b: Bool) -> (n: i64) -> (x: i64) -> i64 { fn(n: i64) => match b { true => fn(x: i64) => x, false => fn(x: i64) => n } }",
+            "fn told(b: Bool) -> i64 { ghost let f: (x: i64) -> i64 = match b { true => fn(x: i64) => x, false => fn(x: i64) => 3 }; 1 }",
+            "fn plain(f: (x: i64) -> i64) -> (x: i64) -> i64 { f }",
+        ];
+        let (mut all, mut want) = (Vec::new(), BTreeMap::new());
+        for text in texts {
+            let d = after(&b, text).unwrap_or_else(|| panic!("{text}")).remove(0);
+            let mut n = 0;
+            let changed = map_terms(&d, &mut |t| {
+                rewrite(t, &mut |t| {
+                    let Term::Match { motive: Some(m), .. } = &**t else { return None };
+                    let Term::Pi { name, dom, cod, .. } = &*m.body else { return None };
+                    n += 1;
+                    let body = mk(Term::Pi { mult: Mult::Ref, name: name.clone(), dom: dom.clone(), cod: cod.clone(), span: Span::NONE });
+                    let mut t = (**t).clone();
+                    if let Term::Match { motive: Some(m), .. } = &mut t {
+                        m.body = body;
+                    }
+                    Some(Rc::new(t))
+                })
+            });
+            want.insert(d.name().to_string(), true);
+            if n == 0 {
+                // The same at a function with a name, which both take.
+                let Decl::Fn(mut f) = rename(&d, "plain~") else { panic!("{text}") };
+                let Term::Pi { name, dom, cod, .. } = &*f.params[0].ty else { panic!("{text}") };
+                f.params[0].ty = mk(Term::Pi { mult: Mult::Ref, name: name.clone(), dom: dom.clone(), cod: cod.clone(), span: Span::NONE });
+                want.insert("plain~".into(), true);
+                all.push(Decl::Fn(f));
+            } else {
+                let name = format!("{}~", d.name());
+                want.insert(name.clone(), false);
+                all.push(rename(&changed, &name));
+            }
+            all.push(d);
+        }
+        for (name, ok, kind, why) in both("at a match", &b, all) {
+            assert_eq!((ok, kind == "proved"), (want[&name], want[&name]), "{name}: {kind} {why}");
+        }
+    };
+    std::thread::Builder::new().stack_size(1 << 30).spawn(run).expect("thread").join().expect("no panic");
+}
+
+/// A `ref` at a type of which it is not seen that it is copied, a field of the arm: the second checker takes it, so the third may not say that it breaks a
+/// rule.
+#[test]
+fn a_type_that_is_not_seen_through_refuses_nothing() {
+    let run = || {
+        let b = base(&[]);
+        let d = b.decls.iter().find(|d| &**d.name() == "std.mem.kept").expect("it is there");
+        let mut n = 0;
+        let changed = map_terms(d, &mut |t| {
+            rewrite(t, &mut |t| {
+                let Term::Lam { name, dom, body, .. } = &**t else { return None };
+                if !matches!(&**dom, Term::Var { .. }) {
+                    return None;
+                }
+                n += 1;
+                Some(mk(Term::Lam { mult: Mult::Ref, name: name.clone(), dom: dom.clone(), body: body.clone(), span: Span::NONE }))
+            })
+        });
+        assert_eq!(n, 1);
+        let said = both("unseen", &b, vec![rename(&changed, "kept")]);
+        assert!(said[0].1 && said[0].2 == "not judged", "{said:?}");
+    };
+    std::thread::Builder::new().stack_size(1 << 30).spawn(run).expect("thread").join().expect("no panic");
+}
+
 /// Programs that the third checker did not judge, or refused, each for a reason of its own.
 #[test]
 fn each_of_these_is_proved() {
