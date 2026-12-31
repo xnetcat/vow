@@ -1240,11 +1240,12 @@ pub enum Target {
     MacosArm64,
     MacosX86_64,
     WindowsX86_64,
+    FreebsdX86_64,
 }
 
 impl Target {
     /// Every target with the name that `--target` takes.
-    pub const ALL: [(&str, Target); 9] = [
+    pub const ALL: [(&str, Target); 10] = [
         ("wasm", Target::Wasm),
         ("wasi", Target::Wasi),
         ("wasi2", Target::Wasi2),
@@ -1254,6 +1255,7 @@ impl Target {
         ("macos-arm64", Target::MacosArm64),
         ("macos-x86_64", Target::MacosX86_64),
         ("windows-x86_64", Target::WindowsX86_64),
+        ("freebsd-x86_64", Target::FreebsdX86_64),
     ];
 
     pub fn name(self) -> &'static str {
@@ -1280,13 +1282,14 @@ impl Target {
             Target::MacosArm64 => vow_backend::Target::Arm64Macos,
             Target::MacosX86_64 => vow_backend::Target::X86_64Macos,
             Target::WindowsX86_64 => vow_backend::Target::X86_64Windows,
+            Target::FreebsdX86_64 => vow_backend::Target::X86_64FreeBsd,
         }
     }
 }
 
 /// What `vow run` and `vow test` say where they cannot build a program.
 pub const NO_HOST: &str =
-    "there is no native target for this machine and system (vow has linux-x86_64, linux-arm64, macos-arm64, macos-x86_64 and windows-x86_64)";
+    "there is no native target for this machine and system (vow has linux-x86_64, linux-arm64, macos-arm64, macos-x86_64, windows-x86_64 and freebsd-x86_64)";
 
 /// Lowers and emits a checked program. Errors are `E3xxx` diagnostics; a program that
 /// did not check (or that either checker rejected) is never emitted: its diagnostics are
@@ -1425,6 +1428,9 @@ fn native_by<T>(
 ) -> Result<T, Vec<Diag>> {
     if let Some(import) = program.imports.iter().find(|i| i.c.is_none()) {
         return Err(vec![extern_without_host(checked, target, &import.module, &import.name)]);
+    }
+    if let Some(import) = program.imports.iter().find(|i| i.c.is_some() && target == Target::FreebsdX86_64) {
+        return Err(vec![foreign::not_on_freebsd(checked, &import.module, &import.name)]);
     }
     foreign::find_libraries(checked, &mut program, target)?;
     let options = vow_backend::Options { nested: nesting.nested.clone(), ..options.clone() };

@@ -203,6 +203,8 @@ On Windows a `FILE` without a directory is looked for beside the program, then i
 All functions are looked up before the program starts. If a library or a function is missing, the loader says which, and
 nothing of the program runs. A program that calls no C is linked as before: on Linux it is static.
 
+A program for FreeBSD cannot call C yet (`E3900`).
+
 An executable for Linux that calls C needs the C library of GNU (Debian, Ubuntu, Fedora, Arch). On a system with another one (Alpine) it does not start.
 
 What the program has printed is held back in a buffer of its own, so its order with what C prints is not fixed. Both are written at the end. When C ends the process itself with

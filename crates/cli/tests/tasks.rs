@@ -462,14 +462,18 @@ fn the_crawler() {
     }
 }
 
-/// What this machine does not run is built at least: ARM64 for both systems and Windows, with sockets, signals and groups, and WebAssembly.
+/// What this machine does not run is built at least: ARM64 for both systems, Windows and FreeBSD, with sockets, signals and groups, and WebAssembly.
 #[test]
 fn the_other_targets() {
     let dir = Dir::new("task-targets");
     for file in ["crates/cli/tests/outside/tasks.vow", "examples/crawl.vow"] {
-        for (target, magic) in
-            [("linux-arm64", &b"\x7fELF"[..]), ("macos-arm64", b"\xcf\xfa\xed\xfe"), ("windows-x86_64", b"MZ"), ("wasm", b"\0asm")]
-        {
+        for (target, magic) in [
+            ("linux-arm64", &b"\x7fELF"[..]),
+            ("macos-arm64", b"\xcf\xfa\xed\xfe"),
+            ("windows-x86_64", b"MZ"),
+            ("freebsd-x86_64", b"\x7fELF"),
+            ("wasm", b"\0asm"),
+        ] {
             let out = dir.path(target);
             let mut build = Command::new(env!("CARGO_BIN_EXE_vow"));
             let built = run(build.arg("build").arg(root().join(file)).args(["--target", target, "-o"]).arg(&out), b"");

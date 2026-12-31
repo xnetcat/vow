@@ -350,8 +350,12 @@ mod rights {
     }
 }
 
+#[cfg(target_os = "freebsd")]
+#[path = "replace/freebsd.rs"]
+mod system;
+
 /// The calls that `std` has not, on Linux. The access list is an extended attribute there.
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "freebsd"))))]
 mod system {
     use super::{Error, Result};
     use std::ffi::{c_char, c_int, c_void, CStr, CString};

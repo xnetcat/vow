@@ -94,6 +94,7 @@ use crate::layout::Layout;
 use crate::ra::*;
 use crate::state::x86 as state;
 use crate::x86::{Asm, Label};
+use crate::x86bsd;
 use crate::x86c;
 use crate::x86mac;
 use crate::x86opt::{address, alu_imm, based, enc, mov_r_imm, mov_r_rm, mov_rm_r, Code as _, Rm, COMMITTED, HEAP, LEA, SIZE};
@@ -246,12 +247,12 @@ impl Records {
 }
 
 /// The offsets in a block.
-const SELF: i32 = 0;
+pub(crate) const SELF: i32 = 0;
 pub(crate) const OWN: i32 = 8;
 /// The next block in the list.
 const NEXT: i32 = 16;
 const BUSY: i32 = 24;
-const TID: i32 = 32;
+pub(crate) const TID: i32 = 32;
 const QUEUE: i32 = 128;
 /// The stack for the handler of `SIGSEGV`; the records are behind it.
 pub(crate) const HANDLER: i32 = 4096;
@@ -285,6 +286,7 @@ const CC_B: u8 = 0x2;
 const CC_AE: u8 = 0x3;
 const CC_E: u8 = 0x4;
 const CC_NE: u8 = 0x5;
+const CC_BE: u8 = 0x6;
 const CC_A: u8 = 0x7;
 const CC_S: u8 = 0x8;
 const CC_GE: u8 = 0xD;
@@ -431,6 +433,8 @@ fn futex_within(asm: &mut Asm, operation: i64) {
         x86mac::futex(asm, operation == FUTEX_WAIT);
     } else if asm.windows.is_some() {
         x86win::futex(asm, operation == FUTEX_WAIT);
+    } else if asm.bsd.is_some() {
+        x86bsd::futex(asm, operation == FUTEX_WAIT);
     } else {
         syscall(asm, 202);
     }
@@ -452,6 +456,9 @@ fn probe(asm: &mut Asm) {
     }
     if asm.windows.is_some() {
         return x86win::probe(asm);
+    }
+    if asm.bsd.is_some() {
+        return x86bsd::probe(asm);
     }
     enc(asm, true, false, &[0x83], 1, based(RSP, -ROOM)); // or qword [rsp - ROOM], 0
     asm.bytes(&[0]);
@@ -568,6 +575,9 @@ pub(crate) fn emit_start(asm: &mut Asm, t: &Threads, x: &Around) {
     }
     if asm.windows.is_some() {
         return x86win::first_block(asm);
+    }
+    if asm.bsd.is_some() {
+        return x86bsd::first_block(asm);
     }
     mov_r_imm(asm, RDI, 0x1002, false); // ARCH_SET_FS
     reg(asm, MOV, RSI, RAX);
@@ -765,8 +775,10 @@ fn emit_blocks(asm: &mut Asm, t: &Threads, x: &Around) {
         // It uses nothing of the block any more, and its stack is not here.
         asm.jmp(taken);
     } else {
-        cmp32(asm, based(RDX, TID), 0);
-        asm.jcc(CC_E, taken);
+        // FreeBSD writes 1 when a thread is gone, and 0 is there before the first.
+        let bsd = asm.bsd.is_some();
+        cmp32(asm, based(RDX, TID), i32::from(bsd));
+        asm.jcc(if bsd { CC_BE } else { CC_E }, taken);
         put(asm, true, based(RDX, BUSY), 0);
     }
     asm.bind(next);
@@ -810,10 +822,12 @@ fn emit_blocks(asm: &mut Asm, t: &Threads, x: &Around) {
     // clone(flags, stack, where the kernel writes the thread's number, where it clears it, fs)
     let (child, started) = (asm.label(), asm.label());
     asm.bind(t.launch);
-    if mac || windows {
+    if mac || windows || asm.bsd.is_some() {
         probe(asm);
         if asm.windows.is_some() {
             x86win::launch_thread(asm, t.stack);
+        } else if asm.bsd.is_some() {
+            x86bsd::launch_thread(asm, t, x);
         } else {
             x86mac::launch_thread(asm);
         }
@@ -890,7 +904,7 @@ fn new_stack(asm: &mut Asm, t: &Threads, x: &Around, mac: bool, (limited, failed
     syscall(asm, 10); // mprotect
     reg(asm, TEST, RAX, RAX);
     asm.jcc(CC_NE, failed);
-    if !mac {
+    if !mac && asm.bsd.is_none() {
         // No huge pages: a thread that needs little must not take 2 MiB. (rdi and rsi are still there.)
         mov_r_imm(asm, RDX, 15, false); // MADV_NOHUGEPAGE
         syscall(asm, 28); // madvise
@@ -1137,9 +1151,11 @@ fn emit_pool(asm: &mut Asm, t: &Threads, _: &Around) {
     asm.bind(start);
     put(asm, false, POOL, 1);
     alu_imm(asm, 5, Rm::R(RSP), MASK + 16);
-    if x86mac::is_mac(asm) || asm.windows.is_some() {
+    if x86mac::is_mac(asm) || asm.windows.is_some() || asm.bsd.is_some() {
         if asm.windows.is_some() {
             x86win::processors(asm);
+        } else if asm.bsd.is_some() {
+            x86bsd::processors(asm);
         } else {
             x86mac::processors(asm);
         }

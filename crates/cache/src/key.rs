@@ -182,26 +182,28 @@ fn identity(_: &Path) -> io::Result<(u64, u64)> {
 }
 
 /// The home of the user that this process acts for, as the system has it in its list of users. `None` if it is not there.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
 fn home() -> Option<PathBuf> {
     use std::ffi::{c_char, c_int, CStr, OsStr};
     use std::os::unix::ffi::OsStrExt;
-    /// `struct passwd` of glibc, musl and macOS.
+    /// `struct passwd` of glibc, musl, macOS and FreeBSD.
     #[repr(C)]
     struct Passwd {
         name: *const c_char,
         password: *const c_char,
         uid: u32,
         gid: u32,
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "freebsd"))]
         change: i64,
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "freebsd"))]
         class: *const c_char,
         gecos: *const c_char,
         dir: *const c_char,
         shell: *const c_char,
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "freebsd"))]
         expire: i64,
+        #[cfg(target_os = "freebsd")]
+        fields: c_int,
     }
     extern "C" {
         fn getpwuid_r(uid: u32, to: *mut Passwd, texts: *mut c_char, size: usize, found: *mut *mut Passwd) -> c_int;
@@ -226,7 +228,7 @@ fn home() -> Option<PathBuf> {
     None
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd", windows)))]
 fn home() -> Option<PathBuf> {
     None
 }
@@ -421,7 +423,7 @@ mod tests {
         assert!(refused(&home.join("program/deep/state/vow"), Path::new("/"), Some(&home)).is_some());
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
     #[test]
     fn the_home_is_that_of_the_list_of_users() {
         // A shell asks the list for `~name`.

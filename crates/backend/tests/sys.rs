@@ -699,7 +699,7 @@ fn files_that_are_waited_for() {
     watch(&mut s, &[6], 5_000_000);
     watch(&mut s, &[], 0);
     let p = s.program(int(7));
-    // On macOS what is over can be read as well: `POLLHUP | POLLIN`.
+    // On macOS and FreeBSD what is over can be read as well: `POLLHUP | POLLIN`.
     let want = |port: &str, over: i64| {
         let first = format!("0\n{}\n0\n0\n0\n0\n0\n0\n0\n5\n0\n0\nport {port}\n", 3 | 4i64 << 32);
         first
@@ -737,7 +737,7 @@ fn files_that_are_waited_for() {
         client.read_exact(&mut byte).expect("the question");
         client.write_all(b"hello").expect("send");
         out.read_to_string(&mut text).expect("the rest");
-        assert_eq!(text, want(&port(&text), if cfg!(target_os = "macos") { 17 } else { 16 }), "{mode:?}");
+        assert_eq!(text, want(&port(&text), if cfg!(any(target_os = "macos", target_os = "freebsd")) { 17 } else { 16 }), "{mode:?}");
         assert_eq!(child.wait().expect("wait").code(), Some(7));
     }
 }
@@ -818,12 +818,20 @@ fn a_listener_that_is_stopped() {
         s.sys(SysOp::Accept, &[3, 0, 0, 0o2_000_000]);
         s.sys(SysOp::Shutdown, &[3, 2]); // ENOTCONN
         s.sys(SysOp::Listen, &[3, 16]); // and it listens again
+        if cfg!(target_os = "freebsd") {
+            break;
+        }
         poll(&mut s, 1, 0);
     }
     s.sys(SysOp::Close, &[3]);
     let p = s.program(int(7));
     let stopped = "0\n1\n16\n1\n20\n-22\n-22\n-107\n0\n0\n0\n";
-    let want = format!("3\n-107\n0\n0\n-22\n0\n0\n0\n{stopped}{stopped}0\n");
+    let begins = "3\n-107\n0\n0\n-22\n0\n0\n0\n";
+    // On FreeBSD it does not, and says so (EINVAL).
+    let want = match cfg!(target_os = "freebsd") {
+        true => format!("{begins}0\n1\n16\n1\n20\n-22\n-22\n-107\n-22\n0\n"),
+        false => format!("{begins}{stopped}{stopped}0\n"),
+    };
     for mode in NATIVE_MODES {
         let got = output(program(&install(&p, mode).0).stdout(Stdio::piped()));
         assert_eq!((String::from_utf8(got.stdout).expect("text"), got.status.code()), (want.clone(), Some(7)), "{mode:?}");

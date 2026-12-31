@@ -379,7 +379,7 @@ fn constants_and_tables() {
 /// A function that C calls ends the process like a program of its own: with the place in the text, in every kind of file.
 #[test]
 fn a_library_for_c() {
-    if ["macos-x86_64", "windows-x86_64"].contains(&native()) {
+    if ["macos-x86_64", "windows-x86_64", "freebsd-x86_64"].contains(&native()) {
         return; // They have no libraries.
     }
     let text = "export fn t.next(a: i64) -> i64 { a + 1 }\nexport fn t.wraps(a: i64) -> i64 { a +% 1 }\n";
@@ -412,7 +412,7 @@ fn a_library_for_c() {
 fn every_target_is_built() {
     let dir = files("overflow-targets", &[("main.vow", GROWS)]);
     let (main, to) = (dir.path("main.vow"), dir.path("out"));
-    for target in ["linux-x86_64", "linux-arm64", "macos-arm64", "macos-x86_64", "windows-x86_64", "wasm"] {
+    for target in ["linux-x86_64", "linux-arm64", "macos-arm64", "macos-x86_64", "windows-x86_64", "freebsd-x86_64", "wasm"] {
         for options in [&[][..], &["--no-opt"]] {
             let args = ["build", s(&main), "--target", target, "-o", s(&to), "--no-cache"];
             let built = vow(&[&args[..], options].concat());

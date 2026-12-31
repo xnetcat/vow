@@ -1,0 +1,69 @@
+// What only goes wrong with a kernel that is not Linux: numbers of more than 32 bits, and the end of a thread.
+
+import "std/fs.vow";
+import "std/chan.vow";
+
+proc answer(s: chan.Sender(i64), n: i64) {
+  chan.put(s, n);
+  chan.close(s);
+}
+
+// One thread after another. Each may take the stack of the one before, but not before that has ended.
+proc threads(n: i64) -> i64 {
+  loop (k: i64 = 0, sum: i64 = 0) -> i64 {
+    if k < n {
+      match chan.new(i64, 1) {
+        ends(s, r) => {
+          spawn answer(s, k);
+          let got = match chan.recv(r) {
+            got(x) => x,
+            closed => -1,
+          };
+          chan.drop(r);
+          continue(k + 1, sum +% got)
+        },
+      }
+    } else {
+      break(sum)
+    }
+  }
+}
+
+proc said(ref what: Str, r: io.Value) {
+  match r {
+    ok(n) => print_line($"{what}: {n}"),
+    error(code) => print_line($"{what}: error {code}"),
+  }
+}
+
+proc in_file(ref h: io.Handle) {
+  let place = 5 * 1073741824 + 7;
+  said("moved", fs.seek(h, place));
+  print_line(
+    match io.write_all(h, "behind 4 GiB") {
+      ok => "written",
+      error(code) => "not written",
+    },
+  );
+  said("size", fs.seek_end(h));
+  said("back", fs.seek(h, place + 7));
+  match io.read_all(h) {
+    ok(s) => {
+      print_line(s);
+      Str.drop(s)
+    },
+    error(code) => print_line(code),
+  }
+}
+
+proc main() -> i64 {
+  print_line(threads(3000));
+  match fs.open_with("far", 66, 438) {
+    ok(h) => {
+      in_file(h);
+      io.close(h);
+    },
+    error(code) => print_line(code),
+  }
+  0
+}

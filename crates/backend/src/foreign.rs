@@ -166,6 +166,9 @@ pub(crate) fn supported(program: &Program, uses: &Uses, target: Target) -> Resul
     if !uses.foreign {
         return Ok(());
     }
+    if target == Target::X86_64FreeBsd {
+        return Err(BackendError::unsupported("on FreeBSD a program cannot call C yet"));
+    }
     let macos = target.macos();
     if let (Some(m), false) = (program.imports.iter().find(|i| i.c.is_some() && message_of(i).is_some()), macos) {
         return Err(BackendError::unsupported(format!("{} is a message of Objective-C, which {} does not have", m.name, target.name())));
@@ -190,6 +193,9 @@ pub(crate) fn library(program: &Program, uses: &Uses, target: Target, options: &
     }
     if target == Target::X86_64Macos {
         return Err(BackendError::unsupported("on macOS a library can only be made for Apple processors"));
+    }
+    if target == Target::X86_64FreeBsd {
+        return Err(BackendError::unsupported("a library cannot be made for FreeBSD yet"));
     }
     if uses.threads() || uses.sync {
         return Err(BackendError::unsupported("a library for C cannot use threads, channels or locks"));
