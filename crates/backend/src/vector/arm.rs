@@ -35,7 +35,7 @@ use super::{words, Half, Isa, Kernel, Lane, Mem, ReduceOp, Reg, Version, Vi, Vop
 use crate::a64::neon::{self, Bits, Pick, VLong, V2, V3, VF2, VF3};
 use crate::a64::{self, Asm, Cc, Else, Label, Logic, Shift, Step, SP, V0, X16, X17};
 use crate::a64low::MEMORY;
-use crate::mir::{Fun, Inst, Map};
+use crate::mir::{BinOp, FBinOp, Fun, Inst, Map};
 use crate::ra::Set;
 use std::sync::Arc;
 
@@ -774,6 +774,7 @@ impl Gen<'_> {
             Vop::ShrU(_, 0) | Vop::ShrS(_, 0) => neon::mov(d, a),
             Vop::ShrU(l, k) => neon::shr(false, of(l), d, a, k),
             Vop::ShrS(l, k) => neon::shr(true, of(l), d, a, k),
+            Vop::By(op, l) => neon::three(if op == BinOp::ShrS { V3::ShiftS } else { V3::ShiftU }, of(l), d, a, b),
             Vop::Eq(l) => neon::three(V3::Eq, of(l), d, a, b),
             Vop::Greater(l) => neon::three(V3::Greater, of(l), d, a, b),
             Vop::GreaterU(l) => neon::three(V3::GreaterU, of(l), d, a, b),
@@ -815,6 +816,17 @@ impl Gen<'_> {
             Vop::FSub(l) => neon::float3(VF3::Sub, wide(l), d, a, b),
             Vop::FMul(l) => neon::float3(VF3::Mul, wide(l), d, a, b),
             Vop::FDiv(l) => neon::float3(VF3::Div, wide(l), d, a, b),
+            Vop::First(op, l) => {
+                let op = match op {
+                    FBinOp::Add => VF3::Add,
+                    FBinOp::Sub => VF3::Sub,
+                    FBinOp::Mul => VF3::Mul,
+                    FBinOp::Div => VF3::Div,
+                    FBinOp::Min => VF3::Min,
+                    FBinOp::Max => VF3::Max,
+                };
+                neon::float3(op, wide(l), d, a, b)
+            }
             Vop::FMin(l) => neon::float3(VF3::Min, wide(l), d, a, b),
             Vop::FMax(l) => neon::float3(VF3::Max, wide(l), d, a, b),
             Vop::FEq(l) => neon::float3(VF3::Eq, wide(l), d, a, b),
@@ -830,6 +842,12 @@ impl Gen<'_> {
                 neon::float2(VF2::FromInt, false, d, a)
             }
             Vop::FromI64 => neon::float2(VF2::FromInt, true, d, a),
+            Vop::ToI32(l) => {
+                debug_assert_eq!(l, Lane::W4);
+                neon::float2(VF2::ToInt, false, d, a)
+            }
+            Vop::ToI64 => neon::float2(VF2::ToInt, true, d, a),
+            Vop::LeaveAny => unreachable!("see `Lower::quotient`"),
             Vop::FromF32 => neon::widen_float(false, d, a),
             Vop::FromF32High => neon::widen_float(true, d, a),
             Vop::ToF32 => neon::narrow_float(false, d, a),
@@ -848,7 +866,7 @@ impl Gen<'_> {
 
     /// Puts the lowest lane of `a` together with the integer register `to`.
     fn fold(&mut self, a: u8, to: u8, op: ReduceOp, lane: Lane, signed: bool) {
-        if matches!(op, ReduceOp::FMin | ReduceOp::FMax) {
+        if op.float() {
             return self.asm.put(a64::to_bits(to, a));
         }
         self.asm.put(neon::first(signed, lane as u8, X16, a));

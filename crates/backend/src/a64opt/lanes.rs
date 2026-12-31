@@ -48,6 +48,11 @@ pub(super) fn lanes(what: Lanewise, d: u8, args: [Arg; 3]) -> Vec<u32> {
             out.push(neon::first(false, l.max(1), d, FTEMP));
             return out;
         }
+        Act::SumBoth => {
+            // Sums of neighbours: 16, those of `a` first, then 8 and then 4.
+            let pairs = |n: u8, m: u8| neon::three(V3::Pairs, 0, FTEMP, n, m);
+            return vec![pairs(a, b), pairs(FTEMP, FTEMP), pairs(FTEMP, FTEMP), neon::first(false, 2, d, FTEMP)];
+        }
         Act::Repeat | Act::Table | Act::Steps => unreachable!("not for ARM64"),
     };
     match op {

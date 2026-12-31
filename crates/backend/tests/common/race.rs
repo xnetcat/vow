@@ -507,6 +507,31 @@ fn epoch(t: usize, time: u32) -> u32 {
 
 const MANY: u32 = u32::MAX;
 
+/// A number for each byte or word of the memory, 0 at the start, in blocks that are made when something is put there. Tests make tens of thousands of
+/// machines, and what is kept takes nine times as much as the memory: FreeBSD would clear all of that for each.
+struct Marks(Vec<Option<Box<[u32; Marks::BLOCK]>>>);
+
+impl Marks {
+    const BLOCK: usize = 1024;
+
+    fn new(n: usize) -> Marks {
+        Marks(vec![None; n.div_ceil(Marks::BLOCK)])
+    }
+}
+
+impl std::ops::Index<usize> for Marks {
+    type Output = u32;
+    fn index(&self, i: usize) -> &u32 {
+        self.0[i / Marks::BLOCK].as_ref().map_or(&0, |b| &b[i % Marks::BLOCK])
+    }
+}
+
+impl std::ops::IndexMut<usize> for Marks {
+    fn index_mut(&mut self, i: usize) -> &mut u32 {
+        &mut self.0[i / Marks::BLOCK].get_or_insert_with(|| Box::new([0; Marks::BLOCK]))[i % Marks::BLOCK]
+    }
+}
+
 pub struct Machine<'m> {
     module: &'m Module,
     host: Host,
@@ -514,11 +539,11 @@ pub struct Machine<'m> {
     memory: Vec<u8>,
     pages: usize,
     /// By byte: the last ordinary write, and the last ordinary read, or [`MANY`].
-    written: Vec<u32>,
-    read: Vec<u32>,
+    written: Marks,
+    read: Marks,
     readers: HashMap<usize, Vec<u32>>,
     /// By word of 32 bits: which of the atoms.
-    atom: Vec<u32>,
+    atom: Marks,
     atoms: Vec<Atom>,
     /// By page: who asked for it.
     grown: Vec<u32>,
@@ -569,10 +594,10 @@ impl<'m> Machine<'m> {
             random: host.seed,
             memory: vec![0; bytes],
             pages: module.initial,
-            written: vec![0; bytes],
-            read: vec![0; bytes],
+            written: Marks::new(bytes),
+            read: Marks::new(bytes),
             readers: HashMap::new(),
-            atom: vec![0; bytes / 4],
+            atom: Marks::new(bytes / 4),
             atoms: vec![Atom::default()],
             grown: vec![0; most],
             threads: vec![],
@@ -1387,6 +1412,8 @@ impl<'m> Machine<'m> {
             // Between binary32 and binary64, and from integers.
             0x5E => pair(pop(), 64, 32, |x| u64::from((f64::from_bits(x) as f32).to_bits())),
             0x5F => pair(pop(), 32, 64, |x| f64::from(f32::from_bits(x as u32)).to_bits()),
+            0xF8 => each(32, pop(), 0, |x, _, _| f32::from_bits(x as u32) as i32 as u32 as u64),
+            0xFC => pair(pop(), 64, 32, |x| u64::from(f64::from_bits(x) as i32 as u32)),
             0xFE => pair(pop(), 32, 64, |x| f64::from(x as i32).to_bits()),
             0xFA => each(32, pop(), 0, |x, _, _| u64::from((x as i32 as f32).to_bits())),
             0x67..=0x6A | 0x74 | 0x75 | 0x7A | 0x94 => {

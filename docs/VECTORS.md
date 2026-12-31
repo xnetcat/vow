@@ -13,16 +13,43 @@ A loop qualifies if it
 
 - is innermost and tested at the top by a counter that moves by a constant step towards a
   limit that does not change (`<`, `<=`, `>`, `>=`, `!=`);
-- calls nothing, prints nothing and divides by nothing but constants;
+- calls nothing and prints nothing;
 - reads and writes memory at addresses that move by a constant per turn (or stay);
 - carries from one turn to the next only counters and reductions: a sum, `and`, `or`, `xor`,
-  or a minimum or maximum, also under a condition. The sum of floats is not one.
+  or a minimum or maximum, also under a condition. Floats that are added or multiplied one after the other are carried too, in
+  [the order of the program](#floats-in-their-order).
 
 Branches inside are fine if the two sides meet again. A second way out of the loop, as in a
 search, is fine if what it tests was not read behind a write in the same turn. What this covers: element-wise maps over any
 number of arrays, fills, copies, sums, counts of a condition, minima and maxima, updates
 under a condition, searches, comparisons of two ranges, and the inner loops of matrix
 products and stencils.
+
+### Floats in their order
+
+Another order of additions gives another sum of floats, so the compiler keeps the one that is written. In
+`sum = sum +. f(a[i])` it computes `f` for several elements at once and then adds the results one after the other. The sum is the same
+to the last bit. The additions wait for each other as before, so this helps where `f` is the longer part: a polynomial of degree 6 takes half
+of the time, one of degree 10 or a square root 0.3 to 0.4. A plain sum of an array or of products would gain nothing, and stays
+scalar. The same goes for products, `f64.min` and `f64.max`, for steps under a condition, and for several such sums in a loop.
+
+### Division
+
+No processor divides vectors of integers, so `/` and `%` go through floats, which give the exact quotient for operands up to 2^50, or -2^50.
+A loop whose numbers may be larger looks at them in each round. When one is, the scalar loop does the rest, from that turn on. The divisor can
+be a constant, a number that stays the same during the loop, or come from memory. Nanoseconds for each of 1,000 numbers in `sum +% a[i] / d` (31 December 2026,
+EPYC with AVX2, `gcc -O3 -mavx2`):
+
+| | before | now | C |
+|---|---|---|---|
+| `i64` by 1000 | 0.55 | 0.20 | 0.49 |
+| `i64` by a number that stays the same | 1.79 | 0.20 | 1.75 |
+| `i64` by one from memory | 1.79 | 0.33 | 1.76 |
+| `i32` by one from memory | 1.52 | 0.34 | 1.76 |
+| `i16` by one from memory | 1.53 | 0.18 | 1.75 |
+| `i32`, remainder by a number that stays the same | 1.54 | 0.24 | 1.75 |
+
+With SSE2 alone and on ARM64, both operands have to be known to have 32 bits, or be a number that stays the same, which is looked at once in front of the loop.
 
 ## Which straight-line code
 
@@ -39,9 +66,21 @@ them are computed together in one register of 32 bytes. It qualifies if
 - no write that may touch what they read or write lies between them. Two places are known to be
   different if they are in one array at different constant distances from the same index.
 
+Floats of 4 bytes are computed four at a time (`f32`, or `F32s` and `F32s.round`), in the registers of 16 bytes that every x86-64 and ARM64 processor has. This
+begins with four of them that are written next to each other: a vector of four times a number, or a matrix of four columns times a vector.
+Nanoseconds for one, on the same machine as above:
+
+| | before | now | C |
+|---|---|---|---|
+| sum of two vectors | 1.15 | 0.28 | 0.25 |
+| quotient of two vectors | 2.99 | 0.64 | 0.62 |
+| a vector divided by its length | 3.24 | 1.75 | 1.81 |
+| matrix by vector, in columns | 2.62 | 1.12 | 1.00 |
+| product of two matrices | 13.1 | 4.4 | 1.6 |
+
 It is done where it is estimated to pay: two floats that come from different places first have to be put
-into one register. Four at a time also needs a second copy of the function, for processors with AVX2, and has to save more
-than choosing between the copies costs. ARM64 and WebAssembly have registers of 16 bytes, so there it stays at two.
+into one register. Four numbers of 8 bytes at a time also need a second copy of the function, for processors with AVX2, and have to save more
+than choosing between the copies costs. ARM64 and WebAssembly have registers of 16 bytes, so there it stays at two of them.
 
 A loop that is entered with constants and ends after a few turns is written out, one turn after the
 other, if that gives at most about 500 instructions; loops inside it too. The turns can then be pairs of
@@ -470,10 +509,11 @@ took 24% fewer cycles when it got vectors. [`apps`](../apps/README.md) has a `gr
 
 - **Vectors that a program names** are the subset above: no table of 32 bytes, no gather and scatter, no masks of AVX-512, no
   product of `u8` or `i64` lanes, no fused multiply-add, whose result is another one than that of two operations.
-- **Sums of floats** stay scalar, as in C without `-ffast-math`, because another order gives another result.
+- **Sums of floats** are added one after the other, as in C without `-ffast-math`, because another order gives another result. So
+  the sum itself is never faster, only [what goes into it](#floats-in-their-order).
   [`std/sums.vow`](LIBRARY.md#stdsumsvow) adds in an order of its own, in vectors.
-- **Two or four at a time outside of loops** (four with AVX2), and only numbers of 8 bytes. Floats of 4 bytes
-  are only computed in vector loops.
+- **Two or four at a time outside of loops** (four numbers of 8 bytes only with AVX2). Four floats of 4 bytes have to be written next to each
+  other, and their sum over the four lanes is scalar. WebAssembly has them only in vector loops.
 - **Innermost loops only.** `mandelbrot` as it is usually written iterates one point at a time and
   stays scalar; `mandelbrot.tuned.vow` keeps 16 points in an array and has a loop over them inside.
 - **Steps through memory** other than one element ahead or back are read one element after another,
@@ -483,7 +523,7 @@ took 24% fewer cycles when it got vectors. [`apps`](../apps/README.md) has a `gr
   narrower ones, or the loop waits for AVX2. NEON has no product either, and such a loop does two turns at once in
   general registers. Intervals decide what is narrow: a value read from a
   narrow array, or masked, is.
-- **Division and remainder** need a constant above 1 and a value known to be in 0..2^32. **Shifts**
-  need a constant. **`f64.to_i64`** has no instruction and keeps a loop scalar, and so does every
+- **Division and remainder** of numbers above 2^50 are scalar. On ARM64, and on x86-64 without AVX2, so are those of numbers that are not known to have 32 bits.
+  A **shift** by another number for each element needs AVX2 or NEON; one by the same number does not. **`f64.to_i64`** has no instruction and keeps a loop scalar, and so does every
   call that is not inlined. `f64.floor` and its like need AVX2, NEON or Wasm.
 - **Two ways out.** What a second way out tests must be read before the turn writes anything.

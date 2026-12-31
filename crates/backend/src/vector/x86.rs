@@ -30,7 +30,7 @@
 //! with `vzeroupper`, and moves between register files have the prefix, too.
 
 use super::{Isa, Kernel, Lane, Mem, ReduceOp, Reg, Version, Vi, Vop, NO};
-use crate::mir::{Fun, Inst, Map};
+use crate::mir::{BinOp, FBinOp, Fun, Inst, Map};
 use crate::ra::*;
 use crate::state::x86 as state;
 use crate::x86::{Asm, Label};
@@ -110,6 +110,18 @@ fn float(l: Lane, op: u8) -> Form {
     form(u8::from(l == Lane::W8), 1, op)
 }
 
+/// The instruction for one number.
+fn scalar(l: Lane, op: FBinOp) -> Form {
+    let code = match op {
+        FBinOp::Add => 0x58,
+        FBinOp::Sub => 0x5C,
+        FBinOp::Mul => 0x59,
+        FBinOp::Div => 0x5E,
+        FBinOp::Min | FBinOp::Max => unreachable!("see `Lower::float_bin`"),
+    };
+    form(if l == Lane::W8 { 3 } else { 2 }, 1, code)
+}
+
 /// `op reg, v, rm`: its form, whether its operands may change places, and what follows it.
 fn binary(op: Vop) -> Option<(Form, bool, Option<u8>)> {
     let of = |l: Lane, codes: [u8; 4]| codes[l as usize];
@@ -128,6 +140,15 @@ fn binary(op: Vop) -> Option<(Form, bool, Option<u8>)> {
         Vop::Or => (POR, true, None),
         Vop::Xor => (PXOR, true, None),
         Vop::AndNot => (int(0xDF), false, None),
+        Vop::By(op, _) => (form(1, 2, if op == BinOp::Shl { 0x47 } else { 0x45 + u8::from(op == BinOp::ShrS) }), false, None),
+        Vop::All(op, l) => {
+            let code = match op {
+                BinOp::Shl => 0xF0,
+                BinOp::ShrU => 0xD0,
+                _ => 0xE0,
+            };
+            (int(code | l as u8), false, None)
+        }
         Vop::Eq(Lane::W8) => (form(1, 2, 0x29), true, None),
         Vop::Eq(l) => (int(of(l, [0x74, 0x75, 0x76, 0])), true, None),
         Vop::Greater(Lane::W8) => (form(1, 2, 0x37), false, None),
@@ -157,6 +178,7 @@ fn binary(op: Vop) -> Option<(Form, bool, Option<u8>)> {
         Vop::FSub(l) => (float(l, 0x5C), false, None),
         Vop::FMul(l) => (float(l, 0x59), true, None),
         Vop::FDiv(l) => (float(l, 0x5E), false, None),
+        Vop::First(op, l) => (scalar(l, op), op.commutes(), None),
         Vop::FMin(l) => (float(l, 0x5D), false, None),
         Vop::FMax(l) => (float(l, 0x5F), false, None),
         Vop::FEq(l) => (float(l, 0xC2), true, Some(0)),
@@ -180,6 +202,8 @@ fn unary(op: Vop) -> Option<(Form, Option<u8>, bool)> {
         Vop::Round(l, k) => (form(1, 3, 0x08 | u8::from(l == Lane::W8)), Some(8 | k), false),
         Vop::FromI32(Lane::W8) => (form(2, 1, 0xE6), None, false),
         Vop::FromI32(_) => (form(0, 1, 0x5B), None, false),
+        Vop::ToI32(Lane::W8) => (form(1, 1, 0xE6), None, false),
+        Vop::ToI32(_) => (form(2, 1, 0x5B), None, false),
         Vop::FromF32 => (form(0, 1, 0x5A), None, false),
         Vop::ToF32 => (form(1, 1, 0x5A), None, false),
         _ => return None,
@@ -775,6 +799,12 @@ impl Gen<'_> {
                 self.b.put(&[0x85, 0xD2]); // test edx, edx
                 self.b.jcc(CC_NE, out);
             }
+            Vop::LeaveAny => {
+                let a = self.reg(i.a);
+                let b = self.rm(i.b, true);
+                insn(self.b, true, true, false, form(1, 2, 0x17), a, 0, b); // vptest
+                self.b.jcc(CC_NE, out);
+            }
             Vop::Out(o) => {
                 let a = self.reg(i.a);
                 let to = VECTOR_ARGS[1 + self.k.ptrs.len() + self.k.values.len() + o.reduction as usize];
@@ -815,7 +845,8 @@ impl Gen<'_> {
                 x
             }
         };
-        insn(self.b, self.vex, self.vex, false, f, x, v, b);
+        let whole = matches!(i.op, Vop::By(_, Lane::W8));
+        insn(self.b, self.vex, self.vex && !matches!(i.op, Vop::First(..)), whole, f, x, v, b);
         imm.into_iter().for_each(|k| self.b.put(&[k]));
         if x != home {
             self.mov(home, Rm::R(x));
@@ -928,7 +959,7 @@ impl Gen<'_> {
 
     /// Puts the lowest lane of register `a` together with the integer register `to`.
     fn fold(&mut self, a: u8, to: u8, op: ReduceOp, lane: Lane, signed: bool) {
-        if matches!(op, ReduceOp::FMin | ReduceOp::FMax) {
+        if op.float() {
             return insn(self.b, self.vex, false, true, form(1, 1, 0x7E), a, 0, Rm::R(to));
             // movq
         }
