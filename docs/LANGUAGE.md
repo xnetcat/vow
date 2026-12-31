@@ -1513,7 +1513,7 @@ proc main() {
 - Under `trap` only a proof that is quick to find saves the test. Under `prove` all of `auto` (8.1) is asked.
 
 **`u64` and `i128`** (`std/u64.vow`, `std/i128.vow`) are types of the library with the same operators. A sum, difference or product that does not fit into the type of the operands ends
-the program with status 134, also with `overflow prove`: ``std/u64.vow:196:34: the sum does not fit into a `u64` ``. The place is the line of the library, not that of the program. With `overflow wrap` it wraps around.
+the program with status 134, also with `overflow prove`: ``std/u64.vow:197:34: the sum does not fit into a `u64` ``. The place is the line of the library, not that of the program. With `overflow wrap` it wraps around.
 
 ```vow
 import "std/i128.vow";
