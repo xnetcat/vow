@@ -1072,3 +1072,76 @@ fn a_length_that_the_loop_writes_over() {
     assert_eq!(vectors(&all[0].1), [true; 4]);
     compare(&all);
 }
+
+/// Floats that go into a variable one after the other, which gives another result in any other order: the rest of the turn is done
+/// in vectors. The numbers have both zeros, NaN, infinities, subnormal ones and the largest one among them.
+#[test]
+fn floats_in_the_order_of_the_turns() {
+    let f2 = |op: PrimOp, a: Expr, b: Expr| prim(op, vec![a, b]);
+    let round = |x: Expr| prim(PrimOp::FRound32, vec![x]);
+    let mut all = Vec::new();
+    for e in [Elem::F64, Elem::F32] {
+        let z = e.bytes();
+        let from = if e == Elem::F64 { (D, D + 2048) } else { (F, F + 2048) };
+        // The root of a distance, two quotients, and as `f32` with each step rounded.
+        let step = |x: Expr| if e == Elem::F32 { round(x) } else { x };
+        let work = |p: &[Expr]| {
+            let (x, y) = (load(e, &p[2], p[0].clone()), load(e, &p[3], p[0].clone()));
+            let squares =
+                step(f2(PrimOp::FAdd, step(f2(PrimOp::FMul, x.clone(), x.clone())), step(f2(PrimOp::FMul, y.clone(), y.clone()))));
+            let root = step(prim(PrimOp::FSqrt, vec![squares]));
+            step(f2(PrimOp::FDiv, step(f2(PrimOp::FDiv, x, root)), step(f2(PrimOp::FAdd, y, float(0.5)))))
+        };
+        for op in [PrimOp::FAdd, PrimOp::FSub, PrimOp::FMul, PrimOp::FDiv, PrimOp::FMin] {
+            for start in [0.0, -0.0, 1.0e-40, -3.5, f64::NAN] {
+                let start = f64::from(start as f32);
+                all.push(shape(&format!("{op:?} from {start:?} {e:?}"), z, from, &[(Ty::F64, float(start))], |_, p| {
+                    let x = step(f2(op, p[4].clone(), work(p)));
+                    // Not the same as a minimum, for which there is another way.
+                    turn(vec![], vec![if op == PrimOp::FMin { step(f2(PrimOp::FAdd, x, float(0.25))) } else { x }])
+                }));
+            }
+        }
+        // The start is a number of binary64, so the first sum is not one of two numbers of binary32.
+        all.push(shape(&format!("a start that is not rounded {e:?}"), z, from, &[(Ty::F64, float(0.1))], |_, p| {
+            turn(vec![], vec![step(f2(PrimOp::FAdd, p[4].clone(), work(p)))])
+        }));
+        // Three at once, one of which takes two steps, and one that could be in any order.
+        let zeros = [(Ty::F64, float(0.0)), (Ty::F64, float(1.0)), (Ty::F64, float(-1.0)), (Ty::I64, int(3))];
+        all.push(shape(&format!("four variables {e:?}"), z, from, &zeros, |_, p| {
+            let x = work(p);
+            let two = step(f2(PrimOp::FAdd, step(f2(PrimOp::FMul, p[5].clone(), float(0.5))), x.clone()));
+            let next = vec![
+                step(f2(PrimOp::FAdd, p[4].clone(), x.clone())),
+                two,
+                prim(PrimOp::FMax, vec![p[6].clone(), x]),
+                add(p[7].clone(), p[0].clone()),
+            ];
+            turn(vec![], next)
+        }));
+        // It is written as well, over what the next turns read or not.
+        all.push(shape(&format!("a sum of what is written {e:?}"), z, from, &[(Ty::F64, float(0.0))], |_, p| {
+            let x = work(p);
+            turn(vec![store(e, &p[3], p[0].clone(), x.clone())], vec![step(f2(PrimOp::FAdd, p[4].clone(), x))])
+        }));
+        // Under a condition: nothing is added in the other turns, not even a zero with the wrong sign.
+        for both in [false, true] {
+            all.push(shape(&format!("a sum of some, {both} {e:?}"), z, from, &[(Ty::F64, float(-0.0))], |_, p| {
+                let x = work(p);
+                let heavy = (0..14).fold(x, |x, k| step(f2(PrimOp::FAdd, step(f2(PrimOp::FMul, x, float(0.5))), float(f64::from(k)))));
+                let some = step(f2(PrimOp::FAdd, p[4].clone(), heavy));
+                let other = if both { step(f2(PrimOp::FAdd, p[4].clone(), float(-0.0))) } else { p[4].clone() };
+                turn(vec![], vec![if_(prim(PrimOp::FLt, vec![load(e, &p[2], p[0].clone()), float(9.0)]), some, other, Ty::F64)])
+            }));
+        }
+        // The loop ends somewhere in the middle.
+        all.push(shape(&format!("a sum up to an infinity {e:?}"), z, from, &[(Ty::F64, float(0.0))], |_, p| Turn {
+            leave: Some(prim(PrimOp::FEq, vec![load(e, &p[2], p[0].clone()), float(f64::INFINITY)])),
+            ..turn(vec![], vec![step(f2(PrimOp::FAdd, p[4].clone(), work(p)))])
+        }));
+    }
+    let missing: Vec<_> =
+        all.iter().zip(parallel(&all, |(_, p)| vectors(p))).filter(|(_, v)| !v[0] || !v[2]).map(|(s, v)| (&s.0, v)).collect();
+    assert!(missing.is_empty(), "loops without vectors: {missing:?}");
+    compare(&all);
+}

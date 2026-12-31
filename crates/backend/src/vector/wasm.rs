@@ -456,6 +456,10 @@ impl<'a> Gen<'a> {
             Vop::FSub(l) => self.float(l, 0xE5, 0xF1),
             Vop::FMul(l) => self.float(l, 0xE6, 0xF2),
             Vop::FDiv(l) => self.float(l, 0xE7, 0xF3),
+            Vop::First(op, l) => {
+                let k = op as u32;
+                self.float(l, 0xE4 + k, 0xF0 + k)
+            }
             Vop::FMin(l) => self.float(l, 0xE8, 0xF4),
             Vop::FMax(l) => self.float(l, 0xE9, 0xF5),
             Vop::FSqrt(l) => self.float(l, 0xE3, 0xEF),
@@ -500,7 +504,7 @@ impl<'a> Gen<'a> {
                     ReduceOp::Xor => op::I64_XOR,
                     ReduceOp::Min => op::I64_LT_S,
                     ReduceOp::Max => op::I64_GT_S,
-                    ReduceOp::FMin | ReduceOp::FMax => return self.local(op::LOCAL_SET, to),
+                    ReduceOp::FMin | ReduceOp::FMax | ReduceOp::Chain => return self.local(op::LOCAL_SET, to),
                     ReduceOp::Last => unreachable!("only for ARM64"),
                 };
                 let best = matches!(o.op, ReduceOp::Min | ReduceOp::Max);

@@ -9,7 +9,7 @@
 //! load not behind the next store of the program, and a store not before the test for a second
 //! exit.
 
-use super::graph::{children, Access, Body, Node, Reduce, ReduceOp, Update, N, TRUE};
+use super::graph::{children, Access, Body, Chain, Node, Reduce, ReduceOp, Update, N, TRUE};
 use super::{Isa, Lane, Mem, Out, Reg, Value, Version, Vi, Vop, NO};
 use crate::mir::{BinOp, Cc, ConvOp, Elem, FBinOp, FUnOp, Map, Op};
 use crate::range::Range;
@@ -165,6 +165,9 @@ pub(super) fn plan(b: &Body) -> Option<Plan> {
                 _ => narrowest(b.range[r.of as usize]),
             };
             want(&mut need, r.of, w);
+        }
+        if let Update::Chain(c) = u {
+            c.links.iter().for_each(|l| want(&mut need, l.of, if c.single { 4 } else { 8 }));
         }
     }
     for (k, u) in b.updates.iter().enumerate() {
@@ -325,6 +328,8 @@ struct Acc {
     /// Added at the end of each turn, because each lane holds this much too little.
     fix: i64,
     near: Option<Near>,
+    /// Whether a chain has binary32 in it.
+    single: bool,
 }
 
 /// Sums in lanes that are narrower than those of the reduction, one for each copy of the body, for some rounds of the loop:
@@ -479,6 +484,9 @@ impl Lower<'_> {
             if let Update::Last(n) = u {
                 accs.push(self.last(k as u32, *n, accs.len())?);
             }
+            if let Update::Chain(c) = u {
+                accs.push(self.chain(c, accs.len()));
+            }
             if let Update::Reduce(r) = u {
                 // The lanes of one turn each fill whole registers: every lane counts.
                 let least = self.plan.least;
@@ -521,7 +529,7 @@ impl Lower<'_> {
                     ),
                     // Nothing changes if a number is taken twice.
                     ReduceOp::FMin | ReduceOp::FMax => self.op(Vop::SoFar(Lane::W8, accs.len() as u16), NO, NO),
-                    ReduceOp::Last => return None,
+                    ReduceOp::Last | ReduceOp::Chain => return None,
                 };
                 let near = self.near(r, w).map(|(w, signed, rounds)| {
                     self.rounds = if self.rounds == 0 { rounds } else { self.rounds.min(rounds) };
@@ -530,7 +538,7 @@ impl Lower<'_> {
                 let regs = (0..if near.is_some() { 1 } else { self.unroll }).map(|_| self.copy(start)).collect();
                 self.front = false;
                 let high = vec![None; self.unroll as usize];
-                accs.push(Acc { op: r.op, w, signed, regs, high, fix: 0, near });
+                accs.push(Acc { op: r.op, w, signed, regs, high, fix: 0, near, single: false });
             }
         }
         accs.iter().for_each(|a| self.carried.extend(a.regs.iter().chain(a.near.iter().flat_map(|n| &n.regs))));
@@ -554,6 +562,7 @@ impl Lower<'_> {
                 match up {
                     Update::Step(_) => {}
                     Update::Reduce(r) => self.reduce(r.of, next.next().expect("one for each"))?,
+                    Update::Chain(c) => self.follow(c, next.next().expect("one for each").regs[0])?,
                     Update::Last(n) => {
                         let (acc, k) = (next.next().expect("one for each"), k as u32);
                         ends.push((k, *self.rep(*n, acc.w)?.last()?, acc.regs[0]));
@@ -1002,7 +1011,7 @@ impl Lower<'_> {
         let start = self.copy(start);
         self.front = false;
         self.lasts.insert(k, (w, start));
-        Some(Acc { op: ReduceOp::Last, w, signed, regs: vec![start], high: Vec::new(), fix: 0, near: None })
+        Some(Acc { op: ReduceOp::Last, w, signed, regs: vec![start], high: Vec::new(), fix: 0, near: None, single: false })
     }
 
     /// Parameter `k`, which is what node `of` was in the turn before, and the width of its lanes.
@@ -1011,6 +1020,55 @@ impl Lower<'_> {
         let parts = self.rep(of, w)?;
         let one = |p: Reg| self.op(Vop::Previous(Lane::of(w)), std::mem::replace(&mut before, p), p);
         Some((w, parts.into_iter().map(one).collect()))
+    }
+
+    // ----- Floats in their order -----
+
+    /// What there is of a chain in front of the loop: one register, of which only the lowest lane counts.
+    fn chain(&mut self, c: &Chain, number: usize) -> Acc {
+        self.front = true;
+        let mut start = self.op(Vop::SoFar(Lane::W8, number as u16), NO, NO);
+        if c.single {
+            start = self.op(Vop::ToF32, start, NO);
+        }
+        let start = self.copy(start);
+        self.front = false;
+        Acc { op: ReduceOp::Chain, w: 8, signed: true, regs: vec![start], high: Vec::new(), fix: 0, near: None, single: c.single }
+    }
+
+    /// The steps of a chain for the turns of this copy of the body, one after the other.
+    fn follow(&mut self, c: &Chain, acc: Reg) -> Option<()> {
+        let w = if c.single { 4 } else { 8 };
+        let l = Lane::of(w);
+        let parts = c.links.iter().map(|x| self.rep(x.of, w)).collect::<Option<Vec<_>>>()?;
+        for t in 0..self.n {
+            for (x, parts) in c.links.iter().zip(&parts) {
+                let y = self.lane(parts[(t / self.per(w)) as usize], t % self.per(w), w);
+                if matches!(x.op, FBinOp::Min | FBinOp::Max) {
+                    let r = self.float_bin(x.op, acc, y, l);
+                    self.into(Vop::Copy, acc, r, NO);
+                } else {
+                    self.into(Vop::First(x.op, l), acc, acc, y);
+                }
+                if x.round && !c.single {
+                    let r = self.op(Vop::ToF32, acc, NO);
+                    self.into(Vop::FromF32, acc, r, NO);
+                }
+            }
+        }
+        Some(())
+    }
+
+    /// A register whose lowest lane is lane `k` of `a`.
+    fn lane(&mut self, a: Reg, k: u32, w: u8) -> Reg {
+        let half = 16 / u32::from(w);
+        let a = if k >= half { self.op(Vop::Upper, a, NO) } else { a };
+        match (k % half, w) {
+            (0, _) => a,
+            (k, _) if k == half / 2 => self.op(Vop::Swap, a, NO),
+            (k, _) if self.wasm() || self.neon() => self.op(Vop::ShrBytes(k as u8 * w), a, NO),
+            (k, _) => self.op(Vop::Shuf32(0x55 * k as u8), a, NO),
+        }
     }
 
     // ----- Memory -----
@@ -1793,6 +1851,11 @@ impl Lower<'_> {
             self.push(Vi { op: out, dst: NO, a: last, b: NO, c: NO, mem: None });
             return Some(());
         }
+        if acc.op == ReduceOp::Chain {
+            let last = if acc.single { self.op(Vop::FromF32, acc.regs[0], NO) } else { acc.regs[0] };
+            self.push(Vi { op: out, dst: NO, a: last, b: NO, c: NO, mem: None });
+            return Some(());
+        }
         let mut all = acc.regs[0];
         let join = |s: &mut Self, a: Reg, b: Reg| -> Option<Reg> {
             Some(match acc.op {
@@ -1800,7 +1863,7 @@ impl Lower<'_> {
                 ReduceOp::And => s.op(Vop::And, a, b),
                 ReduceOp::Or => s.op(Vop::Or, a, b),
                 ReduceOp::Xor => s.op(Vop::Xor, a, b),
-                ReduceOp::Last => return None,
+                ReduceOp::Last | ReduceOp::Chain => return None,
                 ReduceOp::FMin => s.float_bin(FBinOp::Min, a, b, Lane::W8),
                 ReduceOp::FMax => s.float_bin(FBinOp::Max, a, b, Lane::W8),
                 ReduceOp::Min | ReduceOp::Max => {

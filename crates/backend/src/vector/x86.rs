@@ -30,7 +30,7 @@
 //! with `vzeroupper`, and moves between register files have the prefix, too.
 
 use super::{Isa, Kernel, Lane, Mem, ReduceOp, Reg, Version, Vi, Vop, NO};
-use crate::mir::{Fun, Inst, Map};
+use crate::mir::{FBinOp, Fun, Inst, Map};
 use crate::ra::*;
 use crate::state::x86 as state;
 use crate::x86::{Asm, Label};
@@ -110,6 +110,18 @@ fn float(l: Lane, op: u8) -> Form {
     form(u8::from(l == Lane::W8), 1, op)
 }
 
+/// The instruction for one number.
+fn scalar(l: Lane, op: FBinOp) -> Form {
+    let code = match op {
+        FBinOp::Add => 0x58,
+        FBinOp::Sub => 0x5C,
+        FBinOp::Mul => 0x59,
+        FBinOp::Div => 0x5E,
+        FBinOp::Min | FBinOp::Max => unreachable!("see `Lower::float_bin`"),
+    };
+    form(if l == Lane::W8 { 3 } else { 2 }, 1, code)
+}
+
 /// `op reg, v, rm`: its form, whether its operands may change places, and what follows it.
 fn binary(op: Vop) -> Option<(Form, bool, Option<u8>)> {
     let of = |l: Lane, codes: [u8; 4]| codes[l as usize];
@@ -157,6 +169,7 @@ fn binary(op: Vop) -> Option<(Form, bool, Option<u8>)> {
         Vop::FSub(l) => (float(l, 0x5C), false, None),
         Vop::FMul(l) => (float(l, 0x59), true, None),
         Vop::FDiv(l) => (float(l, 0x5E), false, None),
+        Vop::First(op, l) => (scalar(l, op), op.commutes(), None),
         Vop::FMin(l) => (float(l, 0x5D), false, None),
         Vop::FMax(l) => (float(l, 0x5F), false, None),
         Vop::FEq(l) => (float(l, 0xC2), true, Some(0)),
@@ -815,7 +828,7 @@ impl Gen<'_> {
                 x
             }
         };
-        insn(self.b, self.vex, self.vex, false, f, x, v, b);
+        insn(self.b, self.vex, self.vex && !matches!(i.op, Vop::First(..)), false, f, x, v, b);
         imm.into_iter().for_each(|k| self.b.put(&[k]));
         if x != home {
             self.mov(home, Rm::R(x));
@@ -928,7 +941,7 @@ impl Gen<'_> {
 
     /// Puts the lowest lane of register `a` together with the integer register `to`.
     fn fold(&mut self, a: u8, to: u8, op: ReduceOp, lane: Lane, signed: bool) {
-        if matches!(op, ReduceOp::FMin | ReduceOp::FMax) {
+        if op.float() {
             return insn(self.b, self.vex, false, true, form(1, 1, 0x7E), a, 0, Rm::R(to));
             // movq
         }

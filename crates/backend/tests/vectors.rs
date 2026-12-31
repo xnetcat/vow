@@ -78,6 +78,15 @@ struct Gen {
     known: [Vec<Expr>; 2],
     /// Most floats are rounded to binary32.
     single: bool,
+    kind: Kind,
+}
+
+/// What the loops of a test have more of than others.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    Any,
+    /// Floats that go into a variable in the order of the turns, and much else in a turn.
+    Sums,
 }
 
 fn local(k: usize) -> Expr {
@@ -239,6 +248,47 @@ impl Gen {
         }
     }
 
+    /// `a` with a few floats put to it, one after the other.
+    fn steps(&mut self, a: &Expr) -> Expr {
+        let mut x = a.clone();
+        for _ in 0..1 + self.rng.below(3) {
+            let op = self.pick(&[
+                PrimOp::FAdd,
+                PrimOp::FAdd,
+                PrimOp::FAdd,
+                PrimOp::FSub,
+                PrimOp::FMul,
+                PrimOp::FDiv,
+                PrimOp::FMin,
+                PrimOp::FMax,
+            ]);
+            let mut y = self.float(2);
+            // What makes it worth it: work that waits for nothing.
+            if self.rng.chance(70) {
+                let z = prim(PrimOp::FSqrt, vec![self.float(1)]);
+                y = prim(self.pick(&[PrimOp::FAdd, PrimOp::FMul, PrimOp::FDiv]), vec![z, y]);
+            }
+            if self.single {
+                y = prim(PrimOp::FRound32, vec![y]);
+            }
+            let commutes = !matches!(op, PrimOp::FSub | PrimOp::FDiv);
+            let mut new = prim(op, if commutes && self.rng.chance(50) { vec![y.clone(), x.clone()] } else { vec![x.clone(), y] });
+            if self.rng.chance(if self.single { 90 } else { 5 }) {
+                new = prim(PrimOp::FRound32, vec![new]);
+            }
+            x = match self.rng.below(6) {
+                0 => if_(self.condition(1), new, x, Ty::F64),
+                1 => {
+                    let y = self.float(1);
+                    let other = prim(op, vec![x, y]);
+                    if_(self.condition(1), new, other, Ty::F64)
+                }
+                _ => new,
+            };
+        }
+        x
+    }
+
     fn condition(&mut self, depth: u32) -> Expr {
         let d = depth.min(1);
         match self.rng.below(12) {
@@ -277,7 +327,7 @@ struct Case {
 }
 
 /// One loop as a function, and calls of it.
-fn random_loop(rng: &mut Rng, funcs: &mut Vec<Func>, exits: bool) -> Vec<Case> {
+fn random_loop(rng: &mut Rng, funcs: &mut Vec<Func>, exits: bool, kind: Kind) -> Vec<Case> {
     let me = FuncId(funcs.len() as u32);
     let step = *[1, 1, 1, 1, 1, 1, 2, 3, 5, -1, -1, -2].get(rng.below(12)).expect("in range");
     // Parameters: the counter, its first value, the limit, three bases, two integers and two
@@ -288,8 +338,8 @@ fn random_loop(rng: &mut Rng, funcs: &mut Vec<Func>, exits: bool) -> Vec<Case> {
     params.extend([Ty::I64, Ty::I64, Ty::F64, Ty::F64]);
     let acc = params.len();
     let mut acc_types = Vec::new();
-    for _ in 0..rng.below(4) {
-        acc_types.push(if rng.chance(25) { Ty::F64 } else { Ty::I64 });
+    for _ in 0..rng.below(4).max(usize::from(kind == Kind::Sums)) {
+        acc_types.push(if rng.chance(if kind == Kind::Sums { 80 } else { 25 }) { Ty::F64 } else { Ty::I64 });
     }
     params.extend(&acc_types);
 
@@ -303,11 +353,12 @@ fn random_loop(rng: &mut Rng, funcs: &mut Vec<Func>, exits: bool) -> Vec<Case> {
         invariant: [vec![local(first), local(first + 1), local(2)], vec![local(first + 2), local(first + 3)]],
         known: [Vec::new(), Vec::new()],
         single: false,
+        kind,
     };
     g.single = g.rng.chance(40);
     let kinds =
         [Elem::U8, Elem::U8, Elem::I16, Elem::I32, Elem::I64, Elem::I64, Elem::F32, Elem::F64, Elem::F64, Elem::I8, Elem::U16, Elem::U32];
-    let main_kind = g.pick(&kinds);
+    let main_kind = if kind == Kind::Sums { g.pick(&[Elem::F64, Elem::F64, Elem::F32, Elem::I32, Elem::I16]) } else { g.pick(&kinds) };
     let mut of_base = Vec::new();
     for b in 0..bases {
         let elem = if b == 0 || g.rng.chance(50) { main_kind } else { g.pick(&kinds) };
@@ -374,6 +425,10 @@ fn random_loop(rng: &mut Rng, funcs: &mut Vec<Func>, exits: bool) -> Vec<Case> {
     for (k, ty) in acc_types.iter().enumerate() {
         let a = local(acc + k);
         let d = g.rng.below(3) as u32;
+        if *ty == Ty::F64 && g.kind == Kind::Sums {
+            next.push(g.steps(&a));
+            continue;
+        }
         if *ty == Ty::F64 {
             let x = g.float(d);
             next.push(match g.rng.below(6) {
@@ -603,7 +658,11 @@ fn show_floats(funcs: &mut Vec<Func>) -> [FuncId; 2] {
 }
 
 fn random_program(seed: u64) -> Program {
-    let mut rng = Rng(seed.wrapping_mul(0x5851_F42D_4C95_7F2D) ^ 0x1234);
+    program_of(seed, Kind::Any)
+}
+
+fn program_of(seed: u64, kind: Kind) -> Program {
+    let mut rng = Rng(seed.wrapping_mul(0x5851_F42D_4C95_7F2D) ^ 0x1234 ^ (kind as u64) << 40);
     let mut funcs = Vec::new();
     let mut calls = Vec::new();
     let show = show_floats(&mut funcs);
@@ -614,7 +673,7 @@ fn random_program(seed: u64) -> Program {
         // Arguments that are read from memory: with constants, the compiler does the tests of
         // whether arrays overlap itself, once the call is part of its caller.
         let known = rng.chance(20);
-        for mut c in random_loop(&mut rng, &mut funcs, exits) {
+        for mut c in random_loop(&mut rng, &mut funcs, exits, kind) {
             for x in c.args.iter_mut().filter(|_| !known) {
                 let at = int(ARGS + table.len() as i64);
                 let (bytes, read) = match x {
@@ -651,11 +710,19 @@ fn random_program(seed: u64) -> Program {
 const BATCH: u64 = 300;
 
 fn run_batch(batch: u64) {
-    let programs: Vec<(String, Program)> =
-        (batch * BATCH..(batch + 1) * BATCH).map(|s| (format!("seed {}", s), random_program(s))).collect();
+    run(Kind::Any, batch * BATCH..(batch + 1) * BATCH);
+}
+
+fn run(kind: Kind, seeds: std::ops::Range<u64>) {
+    let programs: Vec<(String, Program)> = seeds.map(|s| (format!("{kind:?} seed {s}"), program_of(s, kind))).collect();
     let vectors = compare(&programs);
     eprintln!("{} of {} programs have vector loops", vectors, programs.len());
-    assert!(vectors as u64 > BATCH / 4, "too few vector loops: {}", vectors);
+    assert!(vectors > programs.len() / 4, "too few vector loops: {}", vectors);
+}
+
+#[test]
+fn random_sums_in_their_order() {
+    run(Kind::Sums, 0..200);
 }
 
 #[test]
@@ -682,10 +749,20 @@ fn chosen_seeds_for_every_target() {
 #[test]
 #[ignore]
 fn chosen_seeds() {
+    chosen(Kind::Any);
+}
+
+#[test]
+#[ignore]
+fn chosen_sums() {
+    chosen(Kind::Sums);
+}
+
+fn chosen(kind: Kind) {
     let all: Vec<u64> = seeds().collect();
     let mut vectors = 0;
     for c in all.chunks(300) {
-        let programs: Vec<(String, Program)> = c.iter().map(|s| (format!("seed {}", s), random_program(*s))).collect();
+        let programs: Vec<(String, Program)> = c.iter().map(|s| (format!("{kind:?} seed {s}"), program_of(*s, kind))).collect();
         vectors += compare(&programs);
     }
     eprintln!("{} of {} programs have vector loops", vectors, all.len());
