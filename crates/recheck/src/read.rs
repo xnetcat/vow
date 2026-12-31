@@ -5,6 +5,8 @@
 //! It reads the expressions of 3.2 as far as a statement can have them. A loop, a `provide`, a nested pattern
 //! or a text with values in a statement is [`Unread`], which is reported and never taken for equal.
 
+use std::rc::Rc;
+
 use vow_core::builtins::{REFINED, REFINED_VALUE};
 use vow_core::{Ends, Mult, Span};
 
@@ -245,6 +247,8 @@ pub(crate) struct Statement<'s> {
     pub says: Says<'s>,
     /// The bodies in it, which are read when they are compared.
     pub bodies: Vec<BodyText<'s>>,
+    /// The whole text with its words, for these.
+    pub whole: (&'s str, Rc<Vec<Token<'s>>>),
     /// From its first word to the end of what it says, or the word of a `derive`.
     pub span: Span,
     /// A `derive` wrote it.
@@ -279,6 +283,7 @@ pub(crate) enum Tok<'s> {
     End,
 }
 
+#[derive(Debug)]
 pub(crate) struct Token<'s> {
     pub tok: Tok<'s>,
     pub start: usize,
@@ -334,7 +339,7 @@ fn tokens(text: &str) -> Vec<Token<'_>> {
                 continue;
             }
             b'/' if src.get(i + 1) == Some(&b'/') => {
-                while src.get(i).is_some_and(|_| !text::ends_line(src, i)) {
+                while i < src.len() && (!matches!(src[i], b'\n' | b'\r') || !text::ends_line(src, i)) {
                     i += 1;
                 }
                 continue;
@@ -378,7 +383,12 @@ fn tokens(text: &str) -> Vec<Token<'_>> {
                 }
                 Tok::Word(&text[start..i])
             }
-            _ => match SIGNS.iter().find(|s| src[i..].starts_with(s.as_bytes())) {
+            // No longer one starts with these.
+            b'(' | b')' | b'[' | b']' | b'{' | b'}' | b',' | b';' | b':' => {
+                i += 1;
+                Tok::Sign(&text[start..i])
+            }
+            _ => match SIGNS.iter().find(|s| s.as_bytes()[0] == c && src[i..].starts_with(s.as_bytes())) {
                 Some(s) => {
                     i += s.len();
                     Tok::Sign(s)
@@ -408,7 +418,7 @@ pub(crate) struct Reader<'s> {
     pub text: &'s str,
     /// Where `text` starts in its file.
     pub from: usize,
-    pub toks: Vec<Token<'s>>,
+    pub toks: Rc<Vec<Token<'s>>>,
     pub at: usize,
     /// What is read is a body, which has more forms.
     pub body: bool,
@@ -489,8 +499,12 @@ pub(crate) fn statements(of: Origin, text: &str) -> (Vec<Statement<'_>>, Vec<Unr
 
 impl<'s> Reader<'s> {
     pub(crate) fn new(of: Origin, text: &'s str, from: usize, name: String) -> Self {
-        let (toks, bodies) = (tokens(text), Vec::new());
-        Reader { of, text, from, toks, at: 0, body: false, bodies, depth: 0, above: 0, reach: 0, listed: false, name }
+        Self::at(of, (text, from), (Rc::new(tokens(text)), 0), name)
+    }
+
+    /// Starts at the word number `at` of `toks`, the words of `text`.
+    pub(crate) fn at(of: Origin, (text, from): (&'s str, usize), (toks, at): (Rc<Vec<Token<'s>>>, usize), name: String) -> Self {
+        Reader { of, text, from, toks, at, body: false, bodies: Vec::new(), depth: 0, above: 0, reach: 0, listed: false, name }
     }
 
     pub(crate) fn peek(&self) -> &Tok<'s> {
@@ -786,7 +800,15 @@ impl<'s> Reader<'s> {
     }
 
     fn stated(&mut self, name: String, says: Says<'s>, span: Span) -> Statement<'s> {
-        Statement { name, says, bodies: std::mem::take(&mut self.bodies), span, derived: self.derives(), group: None }
+        Statement {
+            name,
+            says,
+            bodies: std::mem::take(&mut self.bodies),
+            whole: (self.text, self.toks.clone()),
+            span,
+            derived: self.derives(),
+            group: None,
+        }
     }
 
     /// After `extern "C"` (docs/FFI.md).
@@ -829,10 +851,10 @@ impl<'s> Reader<'s> {
         if !self.is_sign("{") {
             return self.unread("a function without a body");
         }
-        let from = self.toks[self.at].start;
+        let (first, from) = (self.at, self.toks[self.at].start);
         self.skip()?;
         let text = &self.text[from..self.toks[self.at - 1].end];
-        self.bodies.push(BodyText { of, text, from: self.from + from });
+        self.bodies.push(BodyText { of, text, from: self.from + from, first });
         Ok(())
     }
 

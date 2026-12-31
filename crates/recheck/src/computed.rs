@@ -485,7 +485,7 @@ where
 
 /// Whether `t` can be a type: everything but a value that is seen to be one.
 fn may_be_type(m: &Machine, ctx: &Ctx, t: &TermRef) -> bool {
-    match &*spine(t).0 {
+    match head_of(t) {
         Term::Global { name, .. } => m.g.get(name).is_none_or(|g| !matches!(g.kind, Kind::Ctor { .. })),
         Term::Var { idx, .. } => ctx.get(*idx).is_none_or(|e| matches!(&*e.ty, Term::Type { .. } | Term::Own { .. } | Term::Hole { .. })),
         Term::Lam { .. } | Term::Int { .. } | Term::Str { .. } => false,
@@ -495,7 +495,7 @@ fn may_be_type(m: &Machine, ctx: &Ctx, t: &TermRef) -> bool {
 
 /// Whether `t` is seen to be a type.
 fn is_type(m: &Machine, ctx: &Ctx, t: &TermRef) -> bool {
-    match &*spine(t).0 {
+    match head_of(t) {
         Term::Type { .. } | Term::Own { .. } => true,
         Term::Global { name, .. } => m.g.get(name).is_some_and(|g| matches!(g.kind, Kind::Data { .. })),
         Term::Var { idx, .. } => ctx.get(*idx).is_some_and(|e| matches!(&*e.ty, Term::Type { .. } | Term::Own { .. })),
@@ -530,7 +530,7 @@ pub(crate) fn unrefined(m: &Machine, ctx: &mut Ctx, mut t: TermRef, field: Optio
 /// `t` where a value of the type `want` is expected, of which only the name matters. A value of a refinement of it is taken
 /// out; one that has to be put into a refinement is a hole.
 fn fitted(m: &Machine, ctx: &mut Ctx, t: TermRef, want: &TermRef) -> TermRef {
-    let Term::Global { name, .. } = &*spine(want).0 else { return t };
+    let Term::Global { name, .. } = head_of(want) else { return t };
     let t = single_of(literal_of(t, name), name);
     let mut of = t.clone();
     for _ in 0..MOST_LAYERS {
@@ -578,7 +578,7 @@ fn operation(m: &Machine, ctx: &mut Ctx, name: &str, a: TermRef, b: TermRef) -> 
     // In `1 + x` the first operand is an `i64`.
     let (a, b) = if member == "std.Ord.le" || !matches!(*a, Term::Int { .. }) { of_one_type(m, ctx, a, b) } else { (a, b) };
     let Ok(ty) = type_of(m, ctx, &a).and_then(|ty| m.whnf(ctx, &ty)) else { return hole() };
-    let f = match &*spine(&ty).0 {
+    let f = match head_of(&ty) {
         Term::Global { name: of, .. } if &**of == I64 => return apps(global(name), &[a, b]),
         Term::Global { name: of, .. } if &**of == STR && member == "std.Ord.le" => STD_LE_STR.into(),
         Term::Global { name: of, .. } if &**of == BOOL && member == "std.Ord.le" => STD_LE_BOOL.into(),
@@ -628,7 +628,7 @@ fn by_values(m: &Machine, ctx: &mut Ctx, f: &str, args: &[TermRef]) -> TermRef {
 fn equality(m: &Machine, ctx: &mut Ctx, a: TermRef, b: TermRef) -> TermRef {
     let (a, b) = of_one_type(m, ctx, a, b);
     let Ok(ty) = type_of(m, ctx, &a).and_then(|ty| m.whnf(ctx, &ty)) else { return hole() };
-    let Term::Global { name: of, .. } = &*spine(&ty).0 else { return hole() };
+    let Term::Global { name: of, .. } = head_of(&ty) else { return hole() };
     let f = match &**of {
         I64 => I64_EQ.into(),
         BOOL => STD_EQ_BOOL.into(),
@@ -701,7 +701,7 @@ fn following(m: &Machine, ctx: &mut Ctx, name: &str, first: usize, rest: &[TermR
 
 /// Whether `t` cannot be computed further because of a hole, so that nothing is known about its form.
 fn waits(t: &TermRef) -> bool {
-    match &*spine(t).0 {
+    match head_of(t) {
         Term::Hole { .. } => true,
         Term::Match { scrut, .. } => has_hole(scrut),
         _ => false,
@@ -759,7 +759,7 @@ fn bare(m: &Machine, ctx: &Ctx, t: &TermRef) -> R<TermRef> {
                 Some(_) if args.len() >= 2 => args[args.len() - 2].clone(),
                 _ => return Ok(t),
             },
-            Term::Match { scrut, scrut_ty: Some(ty), arms, .. } if args.is_empty() => match (arms.as_slice(), &*spine(ty).0) {
+            Term::Match { scrut, scrut_ty: Some(ty), arms, .. } if args.is_empty() => match (arms.as_slice(), head_of(ty)) {
                 ([arm], Term::Global { name, .. }) if is(name) && matches!(*arm.body, Term::Var { idx: 1, .. }) => scrut.clone(),
                 _ => return Ok(t),
             },
@@ -862,6 +862,6 @@ pub(crate) fn is_type_function(d: Option<&Decl>) -> bool {
         while let Term::Pi { cod, .. } = &**ret {
             ret = cod;
         }
-        !matches!(&*spine(ret).0, Term::Eq { .. }) && !matches!(&*spine(ret).0, Term::Global { name, .. } if matches!(&**name, I64 | BOOL))
+        !matches!(head_of(ret), Term::Eq { .. }) && !matches!(head_of(ret), Term::Global { name, .. } if matches!(&**name, I64 | BOOL))
     })
 }

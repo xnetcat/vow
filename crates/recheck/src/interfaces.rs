@@ -15,7 +15,7 @@ use std::rc::Rc;
 
 use vow_core::{Decl, FnDecl, FnKind, Mult, Name, Param, Span, Term, TermRef};
 
-use crate::env::{apps, global, spine, var};
+use crate::env::{apps, global, head_of, spine, var};
 use crate::machine::Machine;
 use crate::member::{asked_of, is_of_operators, is_of_values, short};
 use crate::read::{Asked, Expr, Instance, Interface, Member, Says, Statement};
@@ -754,7 +754,7 @@ where
             };
             return if i == j { Some(true) } else { (!has_value(*i) && !has_value(*j)).then_some(false) };
         }
-        let global = |t: &TermRef| matches!(&*spine(t).0, Term::Global { .. });
+        let global = |t: &TermRef| matches!(head_of(t), Term::Global { .. });
         if !global(a) || !global(b) {
             return None;
         }

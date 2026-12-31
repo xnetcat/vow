@@ -11,7 +11,7 @@ use vow_core::builtins::{I64_EQ, STR_EQ};
 use vow_core::{Name, Run, Term, TermRef};
 
 use crate::body::Whole;
-use crate::env::spine;
+use crate::env::{head_of, spine};
 use crate::forms::Pattern;
 use crate::read::{Arm, Expr};
 use crate::statement::{two_arms, Look, Means};
@@ -206,7 +206,7 @@ where
         }
         let with = tree.with.filter(|_| at == 0);
         let Some(ty) = scrut_ty else { return false };
-        let Term::Global { name: data, .. } = &*spine(ty).0 else { return false };
+        let Term::Global { name: data, .. } = head_of(ty) else { return false };
         for a in arms {
             let known = (tree.places.len(), tree.places[at].clone());
             let types = self.types_of_fields(Some(ty), &a.ctor);

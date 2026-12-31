@@ -2,14 +2,22 @@
 //! prints, and in what `vow check` says. The comparison itself is tested in `crates/recheck/tests/statement.rs`.
 
 mod common;
+#[path = "statements/faults.rs"]
+mod faults;
+#[path = "../../recheck/tests/common/terms.rs"]
+mod terms;
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use common::root;
 use vow_cache::{Cache, CachedEnv};
 use vow_cli::commands::expand::written;
 use vow_cli::load::load;
-use vow_cli::{parse_loaded, statements::Said, FIRST_USER_FILE};
+use vow_cli::statements::{read_all, Said};
+use vow_cli::{parse_loaded, FIRST_USER_FILE};
+use vow_core::Decl;
 use vow_recheck::statement::Statements;
 
 fn vow_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -46,14 +54,159 @@ fn every_statement_of_the_repository_is_read() {
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
+/// A directory for what was checked, which the tests of this file share while they run.
+struct Results(PathBuf);
+
+static USERS: Mutex<usize> = Mutex::new(0);
+
+impl Results {
+    fn new() -> Results {
+        *USERS.lock().expect("no panic") += 1;
+        Results(Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("statements-{}", std::process::id())))
+    }
+
+    fn checker(&self) -> CachedEnv {
+        CachedEnv::new(Some(Cache::open(&self.0).expect("a directory for the cache")))
+    }
+}
+
+impl Drop for Results {
+    fn drop(&mut self) {
+        let mut users = USERS.lock().unwrap_or_else(|e| e.into_inner());
+        *users -= 1;
+        if *users == 0 {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+/// The bodies that are not compared, for all of the library, the applications, the examples, the benchmarks and the site. A new form of a body needs a rule in
+/// `crates/recheck/src/statement.rs` and what it calls.
+const NOT_COMPARED: usize = 0;
+
+/// Each function of the repository was compared with its text, and `NOT_COMPARED` of them not in full.
+#[test]
+fn every_body_of_the_repository_is_compared() {
+    let mut all = files(&["std", "apps", "examples", "bench", "site"]);
+    // It shows an error.
+    all.retain(|p| !p.ends_with("site/programs/sum.vow"));
+    let results = Results::new();
+    let (seen, shards) = (Mutex::new(HashSet::<String>::new()), 4);
+    let study = |shard: usize| {
+        let (mut bodies, mut open, mut bad) = (0, Vec::new(), Vec::new());
+        for path in all.iter().skip(shard).step_by(shards) {
+            let name = path.to_string_lossy();
+            let parsed = parse_loaded(&load(&name, None, FIRST_USER_FILE).expect("loads"));
+            let new: Vec<bool> = parsed.sources.iter().map(|s| seen.lock().expect("no panic").insert(s.text.clone())).collect();
+            if !new[FIRST_USER_FILE as usize..].contains(&true) {
+                continue;
+            }
+            let mut checker = results.checker();
+            let wrong =
+                parsed.diags.iter().cloned().chain(parsed.decls.iter().flat_map(|(_, d)| checker.check_decl(d).err().unwrap_or_default()));
+            if let Some(d) = wrong.collect::<Vec<_>>().first() {
+                // The files that every program has cannot be a program.
+                if !d.message.contains("declared twice") {
+                    bad.push(format!("{name}: {}: {}", d.code, d.message));
+                }
+                continue;
+            }
+            let env = checker.env();
+            let texts = read_all(&parsed);
+            for d in
+                parsed.decls.iter().filter(|(_, d)| new[d.span().file as usize]).flat_map(|(_, d)| d.names()).filter_map(|n| env.decl(n))
+            {
+                bodies += d.fns().count();
+                match texts.compare(d, &|n| env.decl(n)) {
+                    Ok(unsure) => open.extend(unsure.iter().map(|u| format!("`{}`: {}", u.name, u.what))),
+                    Err(wrong) => bad.extend(wrong.iter().map(|e| format!("{name}: {}: {}", e.code, e.message))),
+                }
+            }
+        }
+        (bodies, open, bad)
+    };
+    let found: Vec<_> = std::thread::scope(|s| {
+        let threads: Vec<_> = (0..shards).map(|i| s.spawn(move || study(i))).collect();
+        threads.into_iter().map(|t| t.join().expect("no panic")).collect()
+    });
+    let bodies: usize = found.iter().map(|f| f.0).sum();
+    let open: Vec<&str> = found.iter().flat_map(|f| &f.1).map(String::as_str).collect();
+    let bad: Vec<&str> = found.iter().flat_map(|f| &f.2).map(String::as_str).collect();
+    println!("{bodies} functions compared, {} of them not in full", open.len());
+    assert!(bad.is_empty(), "{}:\n{}", bad.len(), bad.join("\n"));
+    assert!(bodies > 20_000, "{bodies}");
+    assert!(open.len() <= NOT_COMPARED, "{}:\n{}", open.len(), open.join("\n"));
+}
+
+/// A fault at a place of an example that is computed is told of, or the second checker refuses the term.
+#[test]
+fn faults_in_the_examples_are_told_of() {
+    let all = files(&["examples"]);
+    let results = Results::new();
+    let shards = 4;
+    let study = |shard: usize| {
+        let (mut made, mut kept, mut bad) = ([0; faults::KINDS.len()], 0, Vec::new());
+        let mut random = faults::Random(0x9E37_79B9_7F4A_7C15 ^ shard as u64);
+        for path in all.iter().skip(shard).step_by(shards) {
+            let parsed = parse_loaded(&load(&path.to_string_lossy(), None, FIRST_USER_FILE).expect("loads"));
+            let mut checker = results.checker();
+            if parsed.decls.iter().any(|(_, d)| checker.check_decl(d).is_err()) {
+                continue;
+            }
+            let env = checker.env();
+            let texts = read_all(&parsed);
+            let names: Vec<_> = parsed.decls.iter().flat_map(|(_, d)| d.names()).cloned().collect();
+            let faults = faults::Faults::new(env, &names);
+            let mut second = vow_recheck::Rechecker::new();
+            for (user, d) in &parsed.decls {
+                let checked = d.names().filter_map(|n| env.decl(n));
+                let functions = checked.clone().filter_map(|d| if let Decl::Fn(f) = d { Some(f) } else { None });
+                for f in functions.filter(|f| *user && !matches!(*f.ret, vow_core::Term::Eq { .. })) {
+                    for round in 0..3 * faults::KINDS.len() {
+                        let kind = round % faults::KINDS.len();
+                        let Some(new) = faults.one(f, kind, &mut random).map(Decl::Fn) else { continue };
+                        made[kind] += 1;
+                        if texts.compare(&new, &|n| env.decl(n)).is_err() {
+                            continue;
+                        }
+                        kept += 1;
+                        if second.clone().add(&new).is_ok() {
+                            let params: Vec<_> = f.params.iter().map(|p| p.name.clone()).collect();
+                            let [old, new] = [&f.body, &terms::body(&new)].map(|t| vow_kernel::pretty(t, &params));
+                            bad.push(format!("{}, `{}`:\n{old}\n  is\n{new}", faults::KINDS[kind], f.name));
+                        }
+                    }
+                }
+                match d {
+                    Decl::Rec(_) => second.add(d).expect("checked"),
+                    _ => checked.for_each(|d| second.assume(d).expect("checked")),
+                }
+            }
+        }
+        (made, kept, bad)
+    };
+    let found: Vec<_> = std::thread::scope(|s| {
+        let threads: Vec<_> = (0..shards).map(|i| s.spawn(move || study(i))).collect();
+        threads.into_iter().map(|t| t.join().expect("no panic")).collect()
+    });
+    for (kind, what) in faults::KINDS.iter().enumerate() {
+        let made: usize = found.iter().map(|f| f.0[kind]).sum();
+        println!("{what}: {made}");
+        assert!(made > 20, "{what}: {made}");
+    }
+    let bad: Vec<&str> = found.iter().flat_map(|f| &f.2).map(String::as_str).collect();
+    println!("{} are left to the second checker, {} of them accepted", found.iter().map(|f| f.1).sum::<usize>(), bad.len());
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
 /// The statement of each declaration that `vow expand` prints in full, put where the short one is, is the
 /// one that was checked.
 #[test]
 fn what_expand_prints_says_the_same() {
     let all = files(&["std"]);
     let shards = 4;
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("statements-{}", std::process::id()));
-    let checker = || CachedEnv::new(Some(Cache::open(&dir).expect("a directory for the cache")));
+    let results = Results::new();
+    let checker = || results.checker();
     let study = |shard: usize| {
         let (mut compared, mut bad) = (0, Vec::new());
         for path in all.iter().skip(shard).step_by(shards) {
@@ -61,7 +214,7 @@ fn what_expand_prints_says_the_same() {
             let loaded = load(&name, None, FIRST_USER_FILE).expect("loads");
             let parsed = parse_loaded(&loaded);
             let Ok(expanded) = written(&loaded, &name, || Box::new(checker())) else { continue };
-            let text = &parsed.sources[FIRST_USER_FILE as usize].text;
+            let text = &parsed.sources[FIRST_USER_FILE as usize].text.clone();
             let (mut short, mut full) = (Statements::default(), Statements::default());
             short.read(0, text);
             full.read(0, &expanded);
@@ -82,13 +235,9 @@ fn what_expand_prints_says_the_same() {
                 continue;
             }
             let env = checker.env();
-            let mut statements = Statements::default();
-            for (i, s) in (0..).zip(&parsed.sources) {
-                statements.read(i, if i == FIRST_USER_FILE { &other } else { &s.text });
-            }
-            for d in &parsed.derived {
-                statements.read_derived(d.span, &d.text);
-            }
+            let mut parsed = parsed;
+            parsed.sources[FIRST_USER_FILE as usize].text = other;
+            let statements = read_all(&parsed);
             for (_, d) in parsed.decls.iter().filter(|(_, d)| d.span().file == FIRST_USER_FILE) {
                 let Some(d) = env.decl(d.name()) else { continue };
                 for e in statements.compare(d, &|n| env.decl(n)).err().into_iter().flatten() {
@@ -102,7 +251,6 @@ fn what_expand_prints_says_the_same() {
         let threads: Vec<_> = (0..shards).map(|i| s.spawn(move || study(i))).collect();
         threads.into_iter().map(|t| t.join().expect("no panic")).collect()
     });
-    let _ = std::fs::remove_dir_all(&dir);
     let compared: usize = found.iter().map(|f| f.0).sum();
     let bad: Vec<&String> = found.iter().flat_map(|f| &f.1).collect();
     assert!(compared > 1000, "{compared}");

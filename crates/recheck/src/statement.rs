@@ -21,10 +21,10 @@ use vow_core::{
     Arm, CtorDecl, DataDecl, Decl, Diag, Ends, FnDecl, FnKind, Lends, Link, Mult, Name, Overflow, Param, Run, Sort, Span, Term, TermRef,
 };
 
-use crate::body::{End, Inside, Operand, Sum, Whole};
+use crate::body::{End, Given, Inside, Operand, Sum, Whole};
 use crate::codes::*;
 use crate::computed::*;
-use crate::env::{global, spine, var};
+use crate::env::{global, head_of, spine, var, Fast};
 use crate::foreign::{is_word, RESULT};
 use crate::forms::{self, BodyText, Runs};
 use crate::interfaces::{is_hidden, About, Full, Hidden, Made};
@@ -39,11 +39,11 @@ pub use crate::read::{words, Unread};
 
 /// The declarations of a program as their files say them.
 pub struct Statements<'s> {
-    all: HashMap<String, Statement<'s>>,
+    all: HashMap<String, Statement<'s>, Fast>,
     unread: Vec<Unread>,
     pub(crate) known: Known,
     /// The names that were looked for since [`Statements::start`].
-    asked: RefCell<BTreeSet<String>>,
+    asked: RefCell<HashSet<String, Fast>>,
     /// The files of the program. All others are the library's.
     program: BTreeSet<u32>,
     /// Names that two files declare.
@@ -64,7 +64,7 @@ struct Body<'s> {
 
 /// The names of the library that this checker looks for: they mean something in a statement or for a proof, so no file of a program may
 /// declare one (docs/LANGUAGE.md 4.1). Those of the compiler (`f64.add`) and all under `std` cannot be declared at all.
-pub const KNOWN: [&str; 30] = [
+pub const KNOWN: [&str; 31] = [
     "arc.Arc",
     "f32",
     "f32.add",
@@ -75,6 +75,7 @@ pub const KNOWN: [&str; 30] = [
     "f32.mul",
     "f32.of",
     "f32.sub",
+    "float.push",
     "fun.call",
     "fun.drop",
     "fun.drop_once",
@@ -103,7 +104,7 @@ pub type Declared<'d> = &'d dyn Fn(&str) -> Option<&'d Decl>;
 impl Default for Statements<'_> {
     fn default() -> Self {
         Statements {
-            all: HashMap::new(),
+            all: HashMap::default(),
             unread: Vec::new(),
             known: no_declarations(),
             asked: RefCell::default(),
@@ -138,7 +139,7 @@ impl<'s> Statements<'s> {
         self.imports.insert(file, others.into_iter().collect());
     }
 
-    /// Sums in the file number `file` that do not fit do this. Without a call it is [`Overflow::Trap`].
+    /// Sums in the file number `file` that do not fit do this. Without a call they wrap around.
     pub fn overflows(&mut self, file: u32, overflow: Overflow) {
         self.overflow.insert(file, overflow);
     }
@@ -188,7 +189,7 @@ impl<'s> Statements<'s> {
 
     /// The names whose statements were looked for since [`Statements::start`], those that have none included.
     pub fn asked(&self) -> BTreeSet<String> {
-        self.asked.borrow().clone()
+        self.asked.borrow().iter().cloned().collect()
     }
 
     /// The hash of all that each statement of the file number `file` says, but not of its place.
@@ -246,10 +247,7 @@ impl<'s> Statements<'s> {
             },
         };
         let text = *s.bodies.iter().find(|b| b.of == member)?;
-        let origin = if s.derived { Origin::Derive(s.span) } else { Origin::File(s.span.file) };
-        // `proc main() { .. }` ends with the status 0 (3.7).
-        let exits = matches!(&s.says, Says::Function(w) if s.name == "main" && w.is_proc && w.ret.is_none());
-        Some(Body { of: f.name.to_string(), text, read: forms::body(origin, &text, &f.name, exits) })
+        Some(Body { of: f.name.to_string(), text, read: forms::body(s, &text, &f.name) })
     }
 
     fn compare_with<'p>(&'p self, decl: &Decl, declared: Declared<'p>, bodies: &'p [Body<'s>]) -> Result<Vec<Unread>, Vec<Diag>> {
@@ -454,7 +452,7 @@ pub(crate) struct Look<'p, 's, 'd> {
     /// The members of the interfaces that were asked for, by the name of the interface.
     pub(crate) listed: HashMap<String, Rc<Vec<Full<'p, 's>>>>,
     /// Where in a body it is.
-    pub(crate) inside: Inside<'s>,
+    pub(crate) inside: Inside<'p, 's>,
 }
 
 /// The most forms that one declaration can have there. More than one way to look at a term could multiply.
@@ -640,7 +638,7 @@ where
         for (name, args) in &f.needs {
             if first {
                 let ops = self.all.service(name).map_or(0, |(_, ops)| ops.len());
-                self.inside.services.push((name.clone(), vec![None; ops]));
+                self.inside.services.push(Given { name: name.clone(), levels: vec![None; ops], types: args });
             } else {
                 self.need(name, args, &mut services)?;
             }
@@ -684,7 +682,7 @@ where
             levels.push(Some(self.depth));
             self.bind("_", Some(&c.ty));
         }
-        self.inside.services.push((name.to_string(), levels));
+        self.inside.services.push(Given { name: name.to_string(), levels, types: args });
         Ok(())
     }
 
@@ -801,7 +799,7 @@ where
                 return Ok(());
             }
         };
-        self.inside.overflow = self.all.overflow.get(&s.span.file).copied().unwrap_or_default();
+        self.inside.overflow = self.all.overflow.get(&s.span.file).copied().unwrap_or(Overflow::Wrap);
         if self.body((e, body.text), &f.body, !self.is_type_of_proof(&f.ret)) {
             return Ok(());
         }
@@ -933,10 +931,12 @@ where
         if !matches!(e, Expr::Let { name: "proof", .. }) && self.is_law(e, t) {
             return true;
         }
-        if let Term::Let { name, val, .. } = &**t {
+        if let Term::Let { name, val, ty, mult, .. } = &**t {
+            // What the language adds for a proof is not computed, but for the test of a sum (5.13).
+            let is_proof = *mult != Mult::Ghost && !self.is_test(val) && ty.as_ref().is_some_and(|ty| self.is_type_of_proof(ty));
             // Those of a `par let` have such a name, too, when a `?` stands behind them.
             let is_par = matches!(&**t, Term::Let { run: Run::WithNext, .. });
-            if !is_par && self.is_made(name, val, e) || self.is_found_fact(e, t) {
+            if !is_par && !(self.inside.on && is_proof) && self.is_made(name, val, e) || self.is_found_fact(e, t) {
                 return self.under_made_up(t, &mut |l, body| l.same(e, body));
             }
         }
@@ -1048,7 +1048,8 @@ where
 
     /// Whether `of` accepts the body of `t`, a `let` that a short form has made up.
     pub(crate) fn under_made_up(&mut self, t: &TermRef, of: &mut dyn FnMut(&mut Self, &TermRef) -> bool) -> bool {
-        let Term::Let { ty, val, body, .. } = &**t else { return false };
+        // Only a `par let` and a `spawn` of the text run beside something.
+        let Term::Let { ty, val, body, run: Run::Here, .. } = &**t else { return false };
         let level = self.depth;
         self.bind("_", ty.as_ref());
         self.values[level] = Some(val.clone());
@@ -1078,9 +1079,9 @@ where
     /// The value and the proof in a call of the constructor of a refinement type, and its name.
     pub(crate) fn refining(&self, t: &TermRef) -> Option<(Name, TermRef, TermRef)> {
         let Term::App { .. } = &**t else { return None };
-        let (head, args) = spine(t);
-        let Term::Global { name, .. } = &*head else { return None };
+        let Term::Global { name, .. } = head_of(t) else { return None };
         let d = self.refinement(name.strip_suffix(REFINED)?.strip_suffix('.')?)?;
+        let args = spine(t).1;
         match args.get(d.params.len()..)? {
             [value, proof] => Some((name.clone(), value.clone(), proof.clone())),
             _ => None,
@@ -1090,8 +1091,8 @@ where
     /// `m` in `m.self`, for a `m` of a refinement type.
     pub(crate) fn refined(&self, t: &TermRef) -> Option<TermRef> {
         let Term::Match { scrut, scrut_ty: Some(ty), eq_name: None, arms, .. } = &**t else { return None };
-        let ([arm], (head, _)) = (arms.as_slice(), spine(ty)) else { return None };
-        let (Term::Global { name, .. }, Term::Var { idx: 1, .. }) = (&*head, &*arm.body) else { return None };
+        let [arm] = arms.as_slice() else { return None };
+        let (Term::Global { name, .. }, Term::Var { idx: 1, .. }) = (head_of(ty), &*arm.body) else { return None };
         (*arm.ctor == *REFINED && arm.binders.len() == 2 && self.refinement(name).is_some()).then(|| scrut.clone())
     }
 
@@ -1133,8 +1134,9 @@ where
             Expr::Minus(a) => match (&**a, &**t) {
                 (Expr::Int(n, _), _) => self.literal(t, n.wrapping_neg()),
                 (Expr::Float(x, _), _) => self.float(t, -x),
-                _ => sum(t, I64_SUB)
-                    .is_some_and(|(z, b, how)| self.is_sum(t, how) && matches!(&**z, Term::Int { value: 0, .. }) && self.same(a, b)),
+                _ => sum(t, I64_SUB).is_some_and(|(z, b, how)| {
+                    self.may_sum(how) && matches!(&**z, Term::Int { value: 0, .. }) && self.same(a, b) && self.is_tested(t, how)
+                }),
             },
             Expr::Arrow(params, to) => self.arrows(params, t, &mut |l, t| l.same(to, t)),
             Expr::Proc(params, to) => self.arrows(params, t, &mut |l, t| l.proc_result(to.as_deref(), t)),
@@ -1724,10 +1726,13 @@ where
             return self.written(f);
         }
         let all = self.all;
+        if let Some(s) = all.find(name) {
+            return of(s).or_else(|| self.of_results(name));
+        }
         if let Some((Made::Member(full) | Made::Default(full), _)) = all.made(name) {
             return Some((full.written(), 0, Some(&full.member.ret)));
         }
-        all.find(name).and_then(of).or_else(|| self.of_results(name)).or_else(|| {
+        self.of_results(name).or_else(|| self.of_results(name)).or_else(|| {
             let (data, ctor) = name.rsplit_once('.')?;
             let Says::Data { params, ctors, .. } = &all.find(data)?.says else { return None };
             let fields = &ctors.iter().find(|(c, _)| *c == ctor)?.1;
@@ -1917,7 +1922,8 @@ where
         };
         if matches!(op, "+" | "-" | "*") {
             if let Some((x, y, how)) = sum(t, name) {
-                return self.is_sum(t, how) && self.same(a, x) && self.same(b, y);
+                // The test of a sum stands behind what its operands do.
+                return self.may_sum(how) && self.same(a, x) && self.same(b, y) && self.is_tested(t, how);
             }
         } else if let Some((x, y)) = operands(t, name) {
             let (x, y) = if swapped { (y, x) } else { (x, y) };
@@ -1941,12 +1947,9 @@ where
         }
     }
 
-    /// Whether the sum `t` may be computed as it is, with the proof in it if it has one.
-    fn is_sum(&mut self, t: &TermRef, how: Sum) -> bool {
-        self.may_sum(how) && {
-            let Term::App { arg, .. } = &**t else { return false };
-            how != Sum::Exact || self.fits(arg)
-        }
+    /// Whether the test of the sum `t`, which was just compared, may stand here, if it has one.
+    fn is_tested(&mut self, t: &TermRef, how: Sum) -> bool {
+        how != Sum::Exact || matches!(&**t, Term::App { arg, .. } if self.fits(arg))
     }
 
     /// Whether an operator of `f32` with the operands `x` and `y` is that of the text with the operands `a` and `b`. Where a literal is among them, what says
@@ -1987,7 +1990,7 @@ where
             return false;
         };
         let Some(d @ (Decl::Fn(_) | Decl::Rec(_))) = (self.declared)(name) else { return false };
-        let is_of = |p: &Param| is_global(&spine(&p.ty).0, of);
+        let is_of = |p: &Param| is_global(head_of(&p.ty), of);
         d.fns().any(|f| {
             let last = f.params.len().checked_sub(2).map(|i| &f.params[i..]);
             &*f.name == name && f.kind == FnKind::Total && f.params.len() == n && last.is_some_and(|two| two.iter().all(is_of))
@@ -2164,8 +2167,7 @@ where
 
     /// The declaration of the constructor `ctor` of the type `ty`.
     fn ctor_of(&self, ty: &TermRef, ctor: &str) -> Option<&'d CtorDecl> {
-        let head = spine(ty).0;
-        let Term::Global { name, .. } = &*head else { return None };
+        let Term::Global { name, .. } = head_of(ty) else { return None };
         let Some(Decl::Data(d)) = (self.declared)(name) else { return None };
         d.ctors.iter().find(|c| *c.name == *ctor)
     }
@@ -2232,7 +2234,7 @@ pub(crate) fn arguments<'p, 's>(lists: &[&'p [Expr<'s>]]) -> (Vec<(usize, &'s st
 pub(crate) type Written<'s> = read::Param<'s>;
 
 /// `f(a, b)` for the function `name`.
-fn operands<'t>(t: &'t TermRef, name: &str) -> Option<(&'t TermRef, &'t TermRef)> {
+pub(crate) fn operands<'t>(t: &'t TermRef, name: &str) -> Option<(&'t TermRef, &'t TermRef)> {
     let Term::App { fun, arg: b, .. } = &**t else { return None };
     let Term::App { fun, arg: a, .. } = &**fun else { return None };
     is_global(fun, name).then_some((a, b))
@@ -2270,7 +2272,7 @@ pub(crate) fn at_variable<'t>(pattern: &Term, idx: u32, ty: &'t TermRef, inside:
     match (pattern, &**ty) {
         (Term::Var { idx: i, .. }, _) if *i == idx => Some((ty, inside)),
         // Two types with other names have no parts that belong together.
-        (Term::App { .. }, Term::App { .. }) if are_other_names(spine_head(pattern), spine_head(ty)) => None,
+        (Term::App { .. }, Term::App { .. }) if are_other_names(head_of(pattern), head_of(ty)) => None,
         (Term::App { fun: f, arg: a, .. }, Term::App { fun: g, arg: b, .. }) => {
             at_variable(f, idx, g, inside).or_else(|| at_variable(a, idx, b, inside))
         }
@@ -2282,15 +2284,6 @@ pub(crate) fn at_variable<'t>(pattern: &Term, idx: u32, ty: &'t TermRef, inside:
         }
         _ => None,
     }
-}
-
-/// What stands in front of all arguments of `t`.
-fn spine_head(t: &Term) -> &Term {
-    let mut head = t;
-    while let Term::App { fun, .. } = head {
-        head = fun;
-    }
-    head
 }
 
 fn are_other_names(a: &Term, b: &Term) -> bool {

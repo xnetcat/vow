@@ -12,7 +12,7 @@ use vow_core::builtins::{BOOL, F64, I64, PROC, REFINED_VALUE};
 use vow_core::{Span, Term, TermRef};
 
 use crate::computed::{alike, Answer};
-use crate::env::{any_node, global, spine};
+use crate::env::{any_node, global, head_of, spine};
 use crate::forms::Runs;
 use crate::own::type_of;
 use crate::read::Expr;
@@ -152,7 +152,7 @@ where
 
     /// `ty`, or the type of its values, of the values of these and so on, up to one that has the head of `want`.
     fn with_head(&mut self, ty: &TermRef, want: &TermRef) -> Option<TermRef> {
-        let Term::Global { name: head, .. } = &*spine(want).0 else { return Some(ty.clone()) };
+        let Term::Global { name: head, .. } = head_of(want) else { return Some(ty.clone()) };
         let mut ty = ty.clone();
         for _ in 0..MOST_LAYERS {
             ty = self.computing(&ty, None, |_, m, ctx| m.whnf(ctx, &ty).ok())??;

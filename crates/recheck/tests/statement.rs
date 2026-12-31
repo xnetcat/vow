@@ -3,122 +3,13 @@
 
 mod common;
 
+use common::texts::{base, pairs, pairs_in, Checked};
 use common::{read, repo};
 use std::rc::Rc;
 use vow_core::foreign::{CArg, CType, Foreign};
 use vow_core::{DataDecl, Decl, FnDecl, Link, Sort, Span, Term};
-use vow_kernel::Env;
 use vow_recheck::statement::{words, Statements};
 use vow_recheck::Rechecker;
-use vow_syntax::{parse_file_expanding, Globals, ParseOptions};
-
-/// Files that were parsed and checked, with their texts and what `derive` wrote.
-#[derive(Clone)]
-struct Checked {
-    globals: Globals,
-    env: Env,
-    names: Vec<String>,
-    /// The members of groups after the first, of which each is a declaration of its own in `env`.
-    members: Vec<String>,
-    texts: Vec<String>,
-    derived: Vec<(Span, String)>,
-}
-
-impl Checked {
-    fn new() -> Checked {
-        Checked {
-            globals: Globals::with_builtins(),
-            env: Env::new(),
-            names: Vec::new(),
-            members: Vec::new(),
-            texts: Vec::new(),
-            derived: Vec::new(),
-        }
-    }
-
-    fn add(&mut self, text: &str, library: bool) {
-        self.try_add(text, library).unwrap_or_else(|e| panic!("{e}\n{text}"));
-    }
-
-    fn try_add(&mut self, text: &str, library: bool) -> Result<(), String> {
-        let options = ParseOptions { allow_builtin: library, visible: None };
-        let file = u32::try_from(self.texts.len()).expect("few files");
-        let (decls, derived) = parse_file_expanding(&mut self.globals, file, text, &options).map_err(|e| format!("{e:?}"))?;
-        for d in &decls {
-            self.env.check_decl(d).map_err(|e| format!("{e:?}"))?;
-            self.names.push(d.name().to_string());
-            self.members.extend(d.fns().skip(1).map(|f| f.name.to_string()));
-        }
-        self.texts.push(text.to_string());
-        self.derived.extend(derived.into_iter().map(|d| (d.span, d.text)));
-        Ok(())
-    }
-
-    fn library(names: &[&str]) -> Checked {
-        let mut c = Checked::new();
-        for name in names {
-            c.add(&read(&repo().join(format!("std/{name}.vow"))), true);
-        }
-        c
-    }
-
-    /// The differences between what was checked and `texts`, each with its code.
-    fn against(&self, texts: &[String]) -> Vec<String> {
-        let mut s = Statements::default();
-        for (file, text) in (0..).zip(texts) {
-            s.read(file, text);
-        }
-        for (span, text) in &self.derived {
-            s.read_derived(*span, text);
-        }
-        let declared = |n: &str| self.env.decl(n);
-        let mut out: Vec<String> = s.unread().iter().map(|u| format!("unread `{}`: {}", u.name, u.what)).collect();
-        for name in self.names.iter().chain(&self.members) {
-            let Some(decl) = self.env.decl(name) else { continue };
-            match s.compare(decl, &declared) {
-                Ok(unsure) => out.extend(unsure.iter().map(|u| format!("unread `{}`: {}", u.name, u.what))),
-                Err(ds) => out.extend(ds.iter().map(|d| format!("{}: {}", d.code, d.message))),
-            }
-        }
-        out.extend(s.missing(&declared).iter().map(|d| format!("{}: {}", d.code, d.message)));
-        out
-    }
-}
-
-/// The library that the programs below use.
-fn base() -> Checked {
-    Checked::library(&["builtins", "std", "operators", "eq", "option", "vec"])
-}
-
-/// `text` is equal to what was checked for it, and each text of `changed` is not.
-fn pairs(cases: &[(&str, &[&str])]) {
-    pairs_in(base, cases);
-}
-
-/// The same with another library.
-fn pairs_in(library: fn() -> Checked, cases: &[(&str, &[&str])]) {
-    vow_kernel::with_big_stack(|| {
-        let base = library();
-        let mut bad = Vec::new();
-        for (text, changed) in cases {
-            let mut c = base.clone();
-            c.add(text, false);
-            let mut texts = c.texts.clone();
-            let same = c.against(&texts);
-            if !same.is_empty() {
-                bad.push(format!("a difference where there is none:\n{text}\n{same:?}"));
-            }
-            for other in *changed {
-                *texts.last_mut().expect("one") = other.to_string();
-                let found = c.against(&texts);
-                if !found.iter().any(|d| d.starts_with("E4109") || d.starts_with("E4110")) {
-                    bad.push(format!("no difference:\n{text}\n{other}\n{found:?}"));
-                }
-            }
-        }
-        assert!(bad.is_empty(), "{}", bad.join("\n\n"));
-    });
-}
 
 #[test]
 fn the_library_says_what_was_checked() {
@@ -2174,7 +2065,13 @@ fn measurements() {
         with("proc four(n: ?) { }\nbench \"one: fn two\" { bench.each(1); }\nfn three() -> Bool { 3 }\n"),
         with("proc four(n: ?) { }\nbench \"one\" { bench.each(1); }\nfn three() -> i64 { 3 }\n"),
     ];
-    pairs(&[(&text, &changed.each_ref().map(String::as_str))]);
+    // The block is one round, unless it measures something itself.
+    let each = "proc bench.each(ghost T: Type, run: proc(i: i64) -> T) { let x = run(1); }\n";
+    let with = |rest: &str| format!("{each}{rest}");
+    let bodies = with("proc one() -> i64 { 1 }\nproc two() -> i64 { 2 }\nbench \"a\" { one() + two() }\nbench \"b\" { let n = one(); bench.each(proc(i) => i + n); }\n");
+    let other = [("one() + two()", "two() + one()"), ("i + n", "n + i"), ("one(); bench.each(proc(i) => i + n);", "one(); n")];
+    let other = other.map(|(old, new)| bodies.replace(old, new));
+    pairs(&[(&text, &changed.each_ref().map(String::as_str)), (&bodies, &other.each_ref().map(String::as_str))]);
 }
 
 /// Every form of docs/FFI.md.

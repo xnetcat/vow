@@ -15,7 +15,7 @@ use std::rc::Rc;
 use vow_core::builtins::*;
 use vow_core::{Decl, Ends, FnKind, Mult, Name, Overflow, Rounds, Run, Span, Term, TermRef};
 
-use crate::env::{any_node, spine};
+use crate::env::{any_node, head_of, spine};
 use crate::forms::{BodyText, Branch, Piece, Provided, Runs, State, Through};
 use crate::machine::Machine;
 use crate::print::print;
@@ -128,9 +128,18 @@ impl Difference {
     }
 }
 
+/// A service that is given (5.10).
+pub(crate) struct Given<'p, 's> {
+    pub name: String,
+    /// The level of each operation. The real ones have none.
+    pub levels: Vec<Option<usize>>,
+    /// The types that the real ones get.
+    pub types: &'p [Expr<'s>],
+}
+
 /// What is known where a part of a body is compared.
 #[derive(Default)]
-pub(crate) struct Inside<'s> {
+pub(crate) struct Inside<'p, 's> {
     /// Whether a body is compared, and not a statement.
     pub on: bool,
     pub overflow: Overflow,
@@ -146,8 +155,8 @@ pub(crate) struct Inside<'s> {
     statement: Option<(*const (), usize)>,
     rounds: Vec<Round>,
     parts: Vec<Part>,
-    /// The operations of the services that are given here, the innermost last. The real ones have no level.
-    pub services: Vec<(String, Vec<Option<usize>>)>,
+    /// The services that are given here, the innermost last.
+    pub services: Vec<Given<'p, 's>>,
     /// Whether the order in which something is found is that of the rule and not that of the text ([`Look::in_order`]).
     unordered: bool,
     pub furthest: Option<Difference>,
@@ -229,7 +238,21 @@ fn leaves(e: &Expr, text: &BodyText, add: &mut dyn FnMut(usize, usize)) {
             leaves(b, text, add);
         }
         Expr::Within { value, lo, hi, .. } => [value, lo, hi].into_iter().for_each(|e| leaves(e, text, add)),
-        Expr::Among(a, _) | Expr::Not(a) | Expr::Minus(a) => leaves(a, text, add),
+        Expr::Among(a, _) => leaves(a, text, add),
+        Expr::Not(a) | Expr::Minus(a) => {
+            // The sign has no place of its own: it is the one in front.
+            let mut first = usize::MAX;
+            leaves(a, text, &mut |at, end| {
+                first = first.min(at);
+                add(at, end);
+            });
+            let before = first.checked_sub(text.from).and_then(|at| text.text.get(..at)).unwrap_or_default();
+            if let Some(at) = before.trim_end_matches(|c: char| c == '(' || c.is_whitespace()).len().checked_sub(1) {
+                if matches!(before.as_bytes()[at], b'!' | b'-') {
+                    add(text.from + at, text.from + at + 1);
+                }
+            }
+        }
         Expr::With(of, new) => {
             leaves(of, text, add);
             new.iter().for_each(|(_, e)| leaves(e, text, add));
@@ -410,7 +433,7 @@ where
             return false;
         }
         // The program can call it, too (5.13).
-        let called = |f: &Expr| matches!(f, Expr::Name(p) if is_global(&spine(val).0, &p.join(".")));
+        let called = |f: &Expr| matches!(f, Expr::Name(p) if is_global(head_of(val), &p.join(".")));
         !matches!(e, Expr::Let { val, .. } if matches!(&**val, Expr::Call(f, _) if called(f)))
     }
 
@@ -433,11 +456,11 @@ where
     /// law as it is written for the type (5.14).
     pub(crate) fn is_law(&mut self, e: &'p Expr<'s>, t: &TermRef) -> bool {
         let Term::Let { name, mult: Mult::Ghost, val, body, .. } = &**t else { return false };
-        self.inside.on && !self.inside.runs && **name == *"proof" && found(body) && self.same(e, val)
+        self.inside.on && !self.inside.runs && **name == *"proof" && proves(body) && self.same(e, val)
     }
 
-    fn is_test(&self, t: &TermRef) -> bool {
-        matches!(&*spine(t).0, Term::Global { name, .. } if OVERFLOWING.iter().any(|o| *o.must_fit == **name))
+    pub(crate) fn is_test(&self, t: &TermRef) -> bool {
+        matches!(head_of(t), Term::Global { name, .. } if OVERFLOWING.iter().any(|o| *o.must_fit == **name))
     }
 
     /// What the value `t` does when it is computed.
@@ -531,7 +554,7 @@ where
         if inside.lets[i].does == Does::Nothing {
             return true;
         }
-        let before = |m: &Made| m.met || m.does == Does::Tests || inside.open.contains(&m.level);
+        let before = |m: &Made| m.met || inside.open.contains(&m.level);
         let in_order = inside.unordered || inside.lets[inside.base.min(i)..i].iter().all(before);
         if i < inside.base || inside.lets[i].met || !in_order {
             return false;
@@ -559,7 +582,8 @@ where
         self.equal.truncate(met.equal);
     }
 
-    /// The proof of a sum that is computed: the test in front of the statement, or one that was found.
+    /// The proof of a sum that is computed: the test in front of the statement, or one that was found. The test can stand behind a proc that comes
+    /// later in the text (7.3), but not in front of one that comes before.
     pub(crate) fn fits(&mut self, proof: &TermRef) -> bool {
         let Term::Var { idx, .. } = &**proof else { return true };
         let Some(level) = self.depth.checked_sub(*idx as usize + 1) else { return false };
@@ -633,7 +657,8 @@ where
                 self.forget(&met);
             }
         }
-        self.link(*first, known) && self.under_equation(equation, None, |l| l.chain(and, more, second))
+        // What a proc in the others does happens only behind the test. Without one, both sides can be computed (7.3).
+        self.link(*first, known) && self.branch(|l| l.under_equation(equation, None, |l| l.chain(and, more, second)))
     }
 
     /// The operands `es`, all that the variable `t` stands for.
@@ -798,7 +823,7 @@ where
         let Some(i) = (base..lets.len()).find(|i| lets[*i].does == Does::Passes && !lets[*i].met && lets[*i].level == level) else {
             return false;
         };
-        if !lets[base..i].iter().all(|m| m.met || m.does == Does::Tests) {
+        if !lets[base..i].iter().all(|m| m.met) {
             return false;
         }
         lets[i].met = true;
@@ -1387,7 +1412,7 @@ where
             if !same {
                 break;
             }
-            given.push((of.clone(), levels));
+            given.push(Given { name: of.clone(), levels, types: &[] });
         }
         let around = self.inside.services.len();
         self.inside.services.extend(given);
@@ -1703,7 +1728,7 @@ where
             return None;
         }
         let of = of.join(".");
-        let (_, levels) = self.inside.services.iter().rev().find(|(name, _)| *name == of)?;
+        let levels = &self.inside.services.iter().rev().find(|s| s.name == of)?.levels;
         let (_, ops) = self.all.service(&of)?;
         levels.get(ops.iter().position(|o| o.name == op)?).copied()
     }
@@ -1720,10 +1745,10 @@ where
         let all = self.all;
         let (_, ops) = all.service(&of.join("."))?;
         let params = &ops.iter().find(|o| o.name == *op)?.params;
-        let (head, args) = spine(t);
+        let (head, mut args) = spine(t);
         let is_it = match level {
             Some(level) => self.is_level(&head, level),
-            None => is_global(&head, &path.join(".")),
+            None => is_global(&head, &path.join(".")) && self.without_types(&of.join("."), &mut args),
         };
         if !is_it {
             return Some(false);
@@ -1750,6 +1775,20 @@ where
         )
     }
 
+    /// Takes away the first of the arguments `args` of a real operation of the service `of`, if they are the types that the function says it needs.
+    fn without_types(&mut self, of: &str, args: &mut Vec<TermRef>) -> bool {
+        let Some(types) = self.inside.services.iter().rev().find(|s| s.name == of).map(|s| s.types) else { return false };
+        if args.len() < types.len() {
+            return false;
+        }
+        // Nobody calls the function, so that it has no type parameters, and no variable of the body is meant.
+        let names = std::mem::take(&mut self.names);
+        let same = self.computed_if(false, |l| types.iter().zip(args.iter()).all(|(e, t)| l.same(e, t)));
+        self.names = names;
+        args.drain(..types.len());
+        same
+    }
+
     /// The arguments of a call of `name` without the operations of the services that it needs, which are those that are given here (5.10).
     pub(crate) fn without_services(&mut self, name: &str, mut args: Vec<TermRef>) -> Option<Vec<TermRef>> {
         if !self.inside.on {
@@ -1762,15 +1801,15 @@ where
         };
         let mut wanted = Vec::new();
         for (of, _) in needs {
-            let (_, levels) = self.inside.services.iter().rev().find(|(n, _)| n == of)?;
+            let levels = &self.inside.services.iter().rev().find(|s| s.name == *of)?.levels;
             let (_, ops) = all.service(of)?;
-            wanted.extend(ops.iter().zip(levels).map(|(op, level)| (format!("{of}.{}", op.name), *level)));
+            wanted.extend(ops.iter().zip(levels).map(|(op, level)| (&**of, op.name, *level)));
         }
         let own = args.len().checked_sub(wanted.len())?;
-        for (a, (name, level)) in args[own..].iter().zip(&wanted) {
+        for (a, (of, op, level)) in args[own..].iter().zip(&wanted) {
             let is_it = match level {
                 Some(level) => self.is_level(a, *level),
-                None => self.is_operation(a, name),
+                None => self.is_operation(a, of, op),
             };
             if !is_it {
                 return None;
@@ -1780,15 +1819,18 @@ where
         Some(args)
     }
 
-    /// Whether `t` calls the real operation `name` with what it gets. One without a parameter gets a `Unit`.
-    fn is_operation(&mut self, t: &TermRef, name: &str) -> bool {
+    /// Whether `t` calls the real operation `op` of `of` with what it gets. One without a parameter gets a `Unit`.
+    fn is_operation(&mut self, t: &TermRef, of: &str, op: &str) -> bool {
         let (mut body, mut n) = (t.clone(), 0usize);
         while let Term::Lam { body: b, .. } = &*body.clone() {
             (body, n) = (b.clone(), n + 1);
         }
-        let (head, args) = spine(&body);
+        let (head, mut args) = spine(&body);
+        if !is_global(&head, &format!("{of}.{op}")) || !self.without_types(of, &mut args) {
+            return false;
+        }
         let passed = |(i, a): (usize, &TermRef)| matches!(&**a, Term::Var { idx, .. } if *idx as usize + i + 1 == n) || found(a);
-        is_global(&head, name) && (args.len() == n || n == 1 && args.is_empty()) && args.iter().enumerate().all(passed)
+        (args.len() == n || n == 1 && args.is_empty()) && args.iter().enumerate().all(passed)
     }
 
     /// Whether a value of the type `ty` is a proof or a function that gives one, so that nothing of it is computed.
@@ -1832,6 +1874,15 @@ impl<'p, 's> Step<'p, 's> {
             Piece::Text(b) => Step::Bytes(b.clone()),
             Piece::Value(e) => Step::Value(e),
         }
+    }
+}
+
+/// Whether `t` is a proof that the kernel has found, or one that puts a value for another that is equal.
+fn proves(t: &Term) -> bool {
+    match t {
+        Term::Let { mult: Mult::Ghost, body, .. } => proves(body),
+        Term::EqElim { base, .. } => proves(base),
+        _ => found(t),
     }
 }
 

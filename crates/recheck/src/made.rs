@@ -3,14 +3,14 @@
 //!
 //! A law has only a proof, and that computes nothing: both checkers compare it with what the law says.
 
-use vow_core::builtins::{BOOL_FALSE, BOOL_TRUE, UNIT, UNIT_UNIT};
-use vow_core::{Arm, Decl, FnDecl, Mult, Term, TermRef};
+use vow_core::builtins::{BOOL_FALSE, BOOL_TRUE, I64_LE, UNIT, UNIT_UNIT};
+use vow_core::{Arm, CtorDecl, Decl, FnDecl, Mult, Term, TermRef};
 
-use crate::env::{spine, var};
+use crate::env::{head_of, spine, var};
 use crate::interfaces::Made;
 use crate::member::is_of_values;
 use crate::read::{Instance, Says, Statement};
-use crate::statement::{is_global, two_arms, Look};
+use crate::statement::{is_global, operands, two_arms, Look};
 
 /// The member that `by derive` makes from the fields of the type.
 const ORDER: &str = "std.Ord.le";
@@ -100,7 +100,7 @@ where
 
     /// `I.m.default(D(..), members, values)`.
     fn is_default(&mut self, f: &FnDecl, i: &Instance<'s>, own: usize, args: Vec<TermRef>) -> bool {
-        let Term::Global { name, .. } = &*spine(&f.body).0 else { return false };
+        let Term::Global { name, .. } = head_of(&f.body) else { return false };
         let Some(args) = self.without_members(name, args) else { return false };
         let Some((of, values)) = args.split_first() else { return false };
         let (head, types) = spine(of);
@@ -118,6 +118,18 @@ where
         if f.params.len() != own + 2 {
             return false;
         }
+        if is_bool(&f.body, true) {
+            return self.is_single(own);
+        }
+        // Where no constructor has a field to compare, their numbers are compared.
+        if let Some((a, b)) = operands(&f.body, I64_LE) {
+            let mut is_number = |t: &TermRef, of: usize| {
+                self.of_each_ctor(t, of, &mut |l, i, fields, t| {
+                    matches!(**t, Term::Int { value, .. } if usize::try_from(value) == Ok(i)) && !fields.iter().any(|f| l.is_compared(*f))
+                })
+            };
+            return is_number(a, own) && is_number(b, own + 1);
+        }
         self.of_each_ctor(&f.body, own, &mut |l, i, a, t| {
             l.of_each_ctor(t, own + 1, &mut |l, k, b, t| {
                 if i != k {
@@ -134,22 +146,35 @@ where
     fn of_each_ctor(&mut self, t: &TermRef, of: usize, arm: &mut dyn FnMut(&mut Self, usize, &[usize], &TermRef) -> bool) -> bool {
         let Term::Match { scrut, eq_name, arms, .. } = &**t else { return false };
         let Some(ty) = self.type_of(scrut).filter(|_| self.is_level(scrut, of)) else { return false };
-        let Term::Global { name, .. } = &*spine(&ty).0 else { return false };
+        let Term::Global { name, .. } = head_of(&ty) else { return false };
         let Some(Decl::Data(declared)) = (self.declared)(name) else { return false };
         arms.len() == declared.ctors.len()
             && declared.ctors.iter().enumerate().all(|(n, c)| {
                 let Some(Arm { binders, body, .. }) = arms.iter().find(|a| a.ctor == c.name) else { return false };
-                let types = self.types_of_fields(Some(&ty), &c.name);
-                let levels: Vec<usize> = (self.depth..self.depth + binders.len()).collect();
-                for (i, field) in c.fields.iter().enumerate().take(binders.len()) {
-                    // What is not there in a running program is not compared, and has no type here.
-                    let ty = types.get(i).and_then(|t| t.as_ref()).filter(|_| field.mult != Mult::Ghost);
-                    self.bind("_", ty);
-                }
-                let same = binders.len() == c.fields.len() && self.under_equation(eq_name.as_ref(), None, |l| arm(l, n, &levels, body));
-                self.unbind(levels.len());
-                same
+                binders.len() == c.fields.len()
+                    && self.under_fields(&ty, c, |l, levels| l.under_equation(eq_name.as_ref(), None, |l| arm(l, n, levels, body)))
             })
+    }
+
+    /// Gives `f` the levels of the fields of `c` in a value of the type `ty`.
+    fn under_fields(&mut self, ty: &TermRef, c: &CtorDecl, f: impl FnOnce(&mut Self, &[usize]) -> bool) -> bool {
+        let types = self.types_of_fields(Some(ty), &c.name);
+        let levels: Vec<usize> = (self.depth..self.depth + c.fields.len()).collect();
+        for (i, field) in c.fields.iter().enumerate() {
+            // What is not there in a running program is not compared, and has no type here.
+            self.bind("_", types.get(i).and_then(|t| t.as_ref()).filter(|_| field.mult != Mult::Ghost));
+        }
+        let same = f(self, &levels);
+        self.unbind(levels.len());
+        same
+    }
+
+    /// Whether the variable of the level `of` has a type with one constructor, without a field that is compared.
+    fn is_single(&mut self, of: usize) -> bool {
+        let Some(ty) = self.type_of(&self.at_level(of)) else { return false };
+        let Term::Global { name, .. } = head_of(&ty) else { return false };
+        let Some(Decl::Data(d)) = (self.declared)(name) else { return false };
+        d.ctors.len() < 2 && d.ctors.iter().all(|c| self.under_fields(&ty, c, |l, all| !all.iter().any(|f| l.is_compared(*f))))
     }
 
     /// Whether a field is compared: a proof, a ghost and `Unit` have one value.

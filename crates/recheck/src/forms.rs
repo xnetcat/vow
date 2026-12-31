@@ -3,7 +3,7 @@
 
 use vow_core::{Ends, Mult};
 
-use crate::read::{Arm, At, Expr, Origin, Param, Reader, Tok, Unread, R};
+use crate::read::{Arm, At, Binder, Expr, Origin, Param, Reader, Says, Statement, Tok, Token, Unread, R};
 use crate::text;
 
 /// The text of a body, from its `{` to its `}`.
@@ -14,6 +14,8 @@ pub(crate) struct BodyText<'s> {
     pub text: &'s str,
     /// Where it starts in its file.
     pub from: usize,
+    /// The number of its first word among those of the file.
+    pub first: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -171,11 +173,29 @@ impl<'s> Runs<'s> {
     }
 }
 
-/// Reads the body `b` of the declaration `name`. With `exits` it is that of a `main` that ends with the status 0.
-pub(crate) fn body<'s>(of: Origin, b: &BodyText<'s>, name: &str, exits: bool) -> Result<Expr<'s>, Unread> {
-    let mut r = Reader::new(of, b.text, b.from, name.to_string());
+/// Reads the body `b` of the function `name`, which stands in `s`.
+pub(crate) fn body<'s>(s: &Statement<'s>, b: &BodyText<'s>, name: &str) -> Result<Expr<'s>, Unread> {
+    let of = if s.derived { Origin::Derive(s.span) } else { Origin::File(s.span.file) };
+    // `proc main() { .. }` ends with the status 0 (3.7).
+    let exits = matches!(&s.says, Says::Function(w) if s.name == "main" && w.is_proc && w.ret.is_none());
+    let (text, words) = &s.whole;
+    let mut r = Reader::at(of, (text, 0), (words.clone(), b.first), name.to_string());
     r.body = true;
-    r.sequence(exits)
+    let block = r.sequence(exits)?;
+    Ok(if s.name.starts_with("bench \"") { measured(block, &words[b.first..r.at]) } else { block })
+}
+
+/// What `bench "name" { .. }` with this block stands for: the block, if it calls `bench.each` or `bench.fresh`, or that with the block as one round (10).
+fn measured<'s>(block: Expr<'s>, words: &[Token<'s>]) -> Expr<'s> {
+    let calls =
+        |w: &[Token<'s>]| matches!([&w[0].tok, &w[1].tok, &w[2].tok], [Tok::Word("bench"), Tok::Sign("."), Tok::Word("each" | "fresh")]);
+    let val = if words.windows(3).any(calls) {
+        block
+    } else {
+        let round = Binder { mult: Mult::Many, name: "_", ty: None };
+        Expr::Call(Box::new(Expr::Name(vec!["bench", "each"])), vec![Expr::Lambda(vec![round], Box::new(block))])
+    };
+    Expr::Let { ghost: false, name: "_", ty: None, val: Box::new(val), body: Box::new(Expr::Name(vec!["true"])) }
 }
 
 /// One of the steps before the end of a block.
