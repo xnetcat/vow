@@ -70,3 +70,12 @@ proc leave(c: websocket.Conn(true)) {{
     let (ok, said) = check("gone(websocket.send(c, \"late\"))");
     assert!(!ok && said.contains("E2002") && said.contains("websocket.Conn(true)") && said.contains("websocket.Conn(false)"), "{said}");
 }
+
+/// What another thread has sent while the connection was sending a message in pieces is dropped when the connection ends in the middle, and not
+/// only when that thread drops its sender.
+#[test]
+fn what_waits_ends_with_the_connection() {
+    let ran = run(&mut program("crates/cli/tests/websocket/held.vow").command(Target::Native), b"");
+    // Two bytes in front of the ten.
+    assert_eq!((ran.text(), ran.status), ("0\n12\n0\ntrue\n", Some(0)));
+}

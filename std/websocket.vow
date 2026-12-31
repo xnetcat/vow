@@ -283,7 +283,8 @@ proc websocket.drop_way(w: websocket.Way) {
       // Whoever still has a handle hears that it is over.
       shared.use(c, Unit.unit, proc(o, u) => {
         let out(i, m, live, begun, later) = o;
-        shared.Did.did(websocket.Out.out(http.end_half(i), m, false, begun, later), u)
+        Str.drop(later);
+        shared.Did.did(websocket.Out.out(http.end_half(i), m, false, begun, ""), u)
       });
       shared.drop(c, websocket.drop_out)
     },

@@ -1,0 +1,59 @@
+// How many bytes of another thread wait for the end of a message in pieces, before and after the connection ends in the middle of it.
+import "std/websocket.vow";
+
+proc held(ref s: websocket.Sender) -> i64 {
+  shared.use(s.c, Unit.unit, proc(o, u) => {
+    let out(i, m, live, begun, later) = o;
+    let n = Str.len(later);
+    shared.Did.did(websocket.Out.out(i, m, live, begun, later), n)
+  })
+}
+
+proc code(d: io.Done) -> i64 {
+  match d {
+    ok => 0,
+    error(code) => code,
+  }
+}
+
+proc talk(h: io.Handle) {
+  let i = http.In.mk(io.reader(h), 0, 0, http.Wire.plain);
+  let c = websocket.new(i, http.limits(), websocket.Masks.none, false, "");
+  match websocket.sender(c) {
+    error(code) => print_line(code),
+    ok(c, s) => {
+      let p = websocket.piece(websocket.start(c, true), "begun");
+      print_line(code(websocket.post_text(s, "0123456789")));
+      print_line(held(s));
+      match p {
+        failed(code) => print_line(code),
+        piece(c, text, first) => websocket.abandon(c),
+      }
+      print_line(held(s));
+      print_line(code(websocket.post_text(s, "more")) == io.broken_pipe());
+      websocket.drop_sender(s);
+    },
+  }
+}
+
+proc main() {
+  match net.listen(net.local(0)) {
+    error(code) => print_line(code),
+    ok(door) => {
+      match net.listener_address(door) {
+        error(code) => print_line(code),
+        ok(to) => match net.connect(to, 0) {
+          error(code) => print_line(code),
+          ok(other) => {
+            match net.accept(door) {
+              error(code) => print_line(code),
+              ok(h) => talk(h),
+            }
+            io.close(other);
+          },
+        },
+      }
+      net.close_listener(door);
+    },
+  }
+}
