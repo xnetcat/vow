@@ -1,7 +1,6 @@
 //! What an `export` takes from C and gives to it besides numbers and texts (docs/FFI.md, "Calling Vow from C"): structs, arrays,
 //! results in parts, values that C only holds, and functions of C. The callers are compiled by the C compiler of the system, so it says
 //! what the calling convention is. `library.rs` has the tests of libraries as such.
-#![cfg(unix)]
 
 mod common;
 use common::*;
@@ -29,19 +28,20 @@ fn source(name: &str) -> PathBuf {
     root().join("crates/cli/tests/library").join(name)
 }
 
-/// The object file of `file` in `dir`, with its header beside it.
-fn emit(dir: &TempDir, file: &str, options: &[&str]) -> PathBuf {
-    let out = vow(&[&["build", s(&dir.path(file)), "--emit", "obj"], options].concat());
-    assert_eq!(out.status, Some(0), "{}{}", out.stdout, out.stderr);
-    dir.path(file).with_extension("o")
+/// The targets whose libraries run here.
+fn targets() -> impl Iterator<Item = &'static str> {
+    c::targets().into_iter().filter(|t| *t != "macos-x86_64")
 }
 
-fn compile(dir: &TempDir, main: &Path, object: &Path, exe: &str, options: &[&str]) -> PathBuf {
-    let exe = dir.path(exe);
-    let mut cc = Command::new("cc");
-    cc.args(["-Wall", "-Wextra", "-Werror", "-pthread", "-I"]).arg(dir.path("")).args(options);
-    done(cc.arg(main).arg(object).arg("-o").arg(&exe));
-    exe
+/// The object file of `file` in `dir`, with its header beside it.
+fn emit(target: &str, dir: &TempDir, file: &str, options: &[&str]) -> PathBuf {
+    let out = vow(&[&["build", s(&dir.path(file)), "--emit", "obj", "--target", target], options].concat());
+    assert_eq!(out.status, Some(0), "{}{}", out.stdout, out.stderr);
+    c::emitted(target, &dir.path(""), file.strip_suffix(".vow").expect("a program"), "obj")
+}
+
+fn compile(target: &str, dir: &TempDir, main: &Path, object: &Path, exe: &str, options: &[&str]) -> PathBuf {
+    c::program(target, &dir.path(""), exe, &[main, object], options)
 }
 
 /// Whether the compiler has this `-fsanitize` with its library, and programs with it run here as `run` starts them.
@@ -55,29 +55,29 @@ fn sanitizes(dir: &TempDir, option: &str, run: &dyn Fn(&Path) -> Command) -> boo
 /// `geo.c` with what every kind of value looks like in C, from both compilers. Its arrays end and start where the memory does.
 #[test]
 fn every_kind_of_value() {
-    if none_here() {
-        return;
-    }
-    let dir = TempDir::new("geo");
-    std::fs::copy(source("geo.vow"), dir.path("geo.vow")).expect("copy");
-    let want = std::fs::read_to_string(source("geo.txt")).expect("read");
-    let checked = ["-O2", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all"];
-    let sanitizers = sanitizes(&dir, checked[2], &|exe| Command::new(exe));
-    for options in [&[][..], &["--no-opt"], &["--cpu", "native"]] {
-        let object = emit(&dir, "geo.vow", options);
-        for c in [&["-O0"][..], &["-O2"], &checked] {
-            if c.len() > 1 && !sanitizers {
-                continue;
+    for target in targets() {
+        let dir = TempDir::new("geo");
+        std::fs::copy(source("geo.vow"), dir.path("geo.vow")).expect("copy");
+        let want = std::fs::read_to_string(source("geo.txt")).expect("read");
+        let checked = ["-O2", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all"];
+        let sanitizers = target == native() && !cfg!(windows) && sanitizes(&dir, checked[2], &|exe| Command::new(exe));
+        for options in [&[][..], &["--no-opt"], &["--cpu", if target == native() { "native" } else { "avx2" }]] {
+            let object = emit(target, &dir, "geo.vow", options);
+            for c in [&["-O0"][..], &["-O2"], &checked] {
+                if c.len() > 1 && !sanitizers {
+                    continue;
+                }
+                let exe = compile(target, &dir, &source("geo.c"), &object, "geo", c);
+                let out = run_cmd(&mut c::command(target, &exe), TIME);
+                assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(0), &want[..], ""), "{options:?} {c:?}");
             }
-            let exe = compile(&dir, &source("geo.c"), &object, "geo", c);
-            let out = run_cmd(&mut Command::new(exe), TIME);
-            assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(0), &want[..], ""), "{options:?} {c:?}");
         }
-    }
-    // The header is one for C++, and for C before `_Static_assert`.
-    for language in [&["-x", "c++", "-std=c++98"][..], &["-x", "c++", "-std=c++17"], &["-x", "c", "-std=c99"], &["-x", "c", "-std=c11"]] {
-        let mut cc = Command::new("cc");
-        done(cc.args(["-Wall", "-Wextra", "-Werror", "-fsyntax-only"]).args(language).arg(dir.path("geo.h")));
+        // The header is one for C++, and for C before `_Static_assert`.
+        for language in [&["-x", "c++", "-std=c++98"][..], &["-x", "c++", "-std=c++17"], &["-x", "c", "-std=c99"], &["-x", "c", "-std=c11"]]
+        {
+            let mut cc = Command::new(if cfg!(windows) { "clang" } else { "cc" });
+            done(cc.args(["-Wall", "-Wextra", "-Werror", "-fsyntax-only"]).args(language).arg(dir.path("geo.h")));
+        }
     }
 }
 
@@ -146,75 +146,77 @@ int main(void) {
 }
 "#;
     std::fs::write(&main, c).expect("write");
-    for options in [&[][..], &["--no-opt"], &["--no-simd"]] {
-        let object = emit(&dir, "big.vow", options);
-        let out = run_cmd(&mut Command::new(compile(&dir, &main, &object, "main", &["-O1"])), TIME);
-        assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(0), "fine\n", ""), "{options:?}");
+    for target in targets() {
+        for options in [&[][..], &["--no-opt"], &["--no-simd"]] {
+            let object = emit(target, &dir, "big.vow", options);
+            let out = run_cmd(&mut c::command(target, &compile(target, &dir, &main, &object, "main", &["-O1"])), TIME);
+            assert_eq!((out.status, &out.stdout.replace('\r', "")[..], &out.stderr[..]), (Some(0), "fine\n", ""), "{target} {options:?}");
+        }
     }
 }
 
 /// What C does wrong and a function can see ends the process with a message.
 #[test]
 fn wrong_values_end_the_process() {
-    if none_here() {
-        return;
-    }
-    let dir = TempDir::new("geo-wrong");
-    std::fs::copy(source("geo.vow"), dir.path("geo.vow")).expect("copy");
-    let gone = |f: &str, p: &str, ty: &str| format!("geo.{f}: `{p}` is no `{ty}`, or one that a function took or is working with\n");
-    let shared =
-        |f: &str, p: &str| format!("geo.{f}: `{p}` shares memory with another array or with the library, and one of the two is changed\n");
-    let other = |f: &str, p: &str| format!("geo.{f}: the function gave another array back than the one that C lent for `{p}`\n");
-    let kept = "an array that C lent cannot be freed, and a function has to give it back\n".to_string();
-    let path = "geo.Path";
-    let all = [
-        ("range", "geo.mix: what C gave for `r` is no `geo.Range`\n".to_string()),
-        ("odd number", "geo.even: what C gave for `e` is no `Even`\n".into()),
-        ("even", "geo.mix: what C gave for `b` is no `geo.Big`\n".into()),
-        ("small", "geo.small: the caller has to make sure of `n < 100`\n".into()),
-        ("null point", "geo.length: C gave a null pointer for `p`\n".into()),
-        ("negative", "geo.sum: no array has the length of `a`\n".into()),
-        ("huge", "geo.sum: no array has the length of `a`\n".into()),
-        ("null array", "geo.sum: C gave a null pointer for `a`\n".into()),
-        ("odd", "geo.check: what the function of C for `give` gave is no `Even`\n".into()),
-        ("null function", "geo.check: C gave a null pointer for `give`\n".into()),
-        ("odd element", "geo.evens: what C gave for `a` is no `Array(Even, n)`\n".into()),
-        ("taken inside", "geo.free: `p` is lent to a function that has not returned yet\n".into()),
-        ("changed inside", "geo.push: `path` is lent to a function that has not returned yet\n".into()),
-        ("array changed inside", shared("fill", "a")),
-        ("array read inside", shared("sum", "a")),
-        ("overlap", shared("add_to", "b")),
-        ("array read twice inside", shared("sum", "a")),
-        ("in the library", shared("fill", "a")),
-        ("overlap of a byte", shared("mask", "b")),
-        ("overlap of a byte at the end", shared("mask", "b")),
-        ("overlap of two kinds", shared("mask", "c")),
-        ("used while it is changed", gone("points", "p", path)),
-        ("freed inside", "free of vec.Vec(i64): a function has not returned yet to which the value is lent\n".into()),
-        ("wrapped", "size of vec.Vec(i64): C gave no `vec.Vec(i64)`, or one that a function took or is working with\n".into()),
-        ("swap", other("swap", "a")),
-        ("lose", kept.clone()),
-        ("lose nothing", kept.clone()),
-        ("text of an array", kept),
-        ("empty", "geo.pop: the caller has to make sure of `0 < vec.len(geo.Point, path.points)`\n".into()),
-        ("null result", "geo.pop: C gave a null pointer for `left`\n".into()),
-        ("twice", gone("free", "p", path)),
-        ("same", gone("joined", "b", path)),
-        ("same lent", gone("joined", "c", path)),
-        ("type", gone("free", "p", path)),
-        ("garbage", gone("free", "p", path)),
-        ("odd pointer", gone("free", "p", path)),
-        ("null", gone("free", "p", path)),
-        ("freed vector", "size of vec.Vec(i64): C gave no `vec.Vec(i64)`, or one that a function took or is working with\n".into()),
-    ];
-    let c = std::fs::read_to_string(source("geo.c")).expect("read");
-    assert_eq!(c.matches("    WRONG(\"").count(), all.len(), "each case of `geo.c` is here");
-    for options in [&[][..], &["--no-opt"]] {
-        let object = emit(&dir, "geo.vow", options);
-        let exe = compile(&dir, &source("geo.c"), &object, "wrong", &["-O1"]);
-        for (what, says) in &all {
-            let out = run_cmd(Command::new(&exe).arg(what), TIME);
-            assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(133), "", &says[..]), "{what} {options:?}");
+    for target in targets() {
+        let dir = TempDir::new("geo-wrong");
+        std::fs::copy(source("geo.vow"), dir.path("geo.vow")).expect("copy");
+        let gone = |f: &str, p: &str, ty: &str| format!("geo.{f}: `{p}` is no `{ty}`, or one that a function took or is working with\n");
+        let shared = |f: &str, p: &str| {
+            format!("geo.{f}: `{p}` shares memory with another array or with the library, and one of the two is changed\n")
+        };
+        let other = |f: &str, p: &str| format!("geo.{f}: the function gave another array back than the one that C lent for `{p}`\n");
+        let kept = "an array that C lent cannot be freed, and a function has to give it back\n".to_string();
+        let path = "geo.Path";
+        let all = [
+            ("range", "geo.mix: what C gave for `r` is no `geo.Range`\n".to_string()),
+            ("odd number", "geo.even: what C gave for `e` is no `Even`\n".into()),
+            ("even", "geo.mix: what C gave for `b` is no `geo.Big`\n".into()),
+            ("small", "geo.small: the caller has to make sure of `n < 100`\n".into()),
+            ("null point", "geo.length: C gave a null pointer for `p`\n".into()),
+            ("negative", "geo.sum: no array has the length of `a`\n".into()),
+            ("huge", "geo.sum: no array has the length of `a`\n".into()),
+            ("null array", "geo.sum: C gave a null pointer for `a`\n".into()),
+            ("odd", "geo.check: what the function of C for `give` gave is no `Even`\n".into()),
+            ("null function", "geo.check: C gave a null pointer for `give`\n".into()),
+            ("odd element", "geo.evens: what C gave for `a` is no `Array(Even, n)`\n".into()),
+            ("taken inside", "geo.free: `p` is lent to a function that has not returned yet\n".into()),
+            ("changed inside", "geo.push: `path` is lent to a function that has not returned yet\n".into()),
+            ("array changed inside", shared("fill", "a")),
+            ("array read inside", shared("sum", "a")),
+            ("overlap", shared("add_to", "b")),
+            ("array read twice inside", shared("sum", "a")),
+            ("in the library", shared("fill", "a")),
+            ("overlap of a byte", shared("mask", "b")),
+            ("overlap of a byte at the end", shared("mask", "b")),
+            ("overlap of two kinds", shared("mask", "c")),
+            ("used while it is changed", gone("points", "p", path)),
+            ("freed inside", "free of vec.Vec(i64): a function has not returned yet to which the value is lent\n".into()),
+            ("wrapped", "size of vec.Vec(i64): C gave no `vec.Vec(i64)`, or one that a function took or is working with\n".into()),
+            ("swap", other("swap", "a")),
+            ("lose", kept.clone()),
+            ("lose nothing", kept.clone()),
+            ("text of an array", kept),
+            ("empty", "geo.pop: the caller has to make sure of `0 < vec.len(geo.Point, path.points)`\n".into()),
+            ("null result", "geo.pop: C gave a null pointer for `left`\n".into()),
+            ("twice", gone("free", "p", path)),
+            ("same", gone("joined", "b", path)),
+            ("same lent", gone("joined", "c", path)),
+            ("type", gone("free", "p", path)),
+            ("garbage", gone("free", "p", path)),
+            ("odd pointer", gone("free", "p", path)),
+            ("null", gone("free", "p", path)),
+            ("freed vector", "size of vec.Vec(i64): C gave no `vec.Vec(i64)`, or one that a function took or is working with\n".into()),
+        ];
+        let c = std::fs::read_to_string(source("geo.c")).expect("read");
+        assert_eq!(c.matches("    WRONG(\"").count(), all.len(), "each case of `geo.c` is here");
+        for options in [&[][..], &["--no-opt"]] {
+            let object = emit(target, &dir, "geo.vow", options);
+            let exe = compile(target, &dir, &source("geo.c"), &object, "wrong", &["-O1"]);
+            for (what, says) in &all {
+                let out = run_cmd(c::command(target, &exe).arg(what), TIME);
+                assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(133), "", &says[..]), "{what} {options:?}");
+            }
         }
     }
 }
@@ -222,41 +224,38 @@ fn wrong_values_end_the_process() {
 /// Eight threads of C in one library, which is loaded and closed three times. One more thread ends after it was closed.
 #[test]
 fn threads_of_c() {
-    if none_here() {
-        return;
-    }
-    let dir = TempDir::new("geo-threads");
-    std::fs::copy(source("geo.vow"), dir.path("geo.vow")).expect("copy");
-    // The sanitizer for threads does not find room everywhere that a program may be.
-    let still = |exe: &Path| {
-        let mut cmd = Command::new(if cfg!(target_os = "linux") { "setarch" } else { "env" });
-        if cfg!(target_os = "linux") {
-            cmd.arg("-R");
-        }
-        cmd.arg(exe);
-        cmd
-    };
-    let sanitizers = sanitizes(&dir, "-fsanitize=thread", &still);
-    for options in [&[][..], &["--no-opt"]] {
-        let out = vow(&[&["build", s(&dir.path("geo.vow")), "--emit", "shared"], options].concat());
-        assert_eq!(out.status, Some(0), "{}{}", out.stdout, out.stderr);
-        let library = dir.path(if cfg!(target_os = "macos") { "libgeo.dylib" } else { "libgeo.so" });
-        for how in [&["-O2"][..], &["-O1", "-g", "-fsanitize=thread"]] {
-            let sanitized = how.len() > 1;
-            if sanitized && !sanitizers {
-                continue;
+    for target in targets() {
+        let dir = TempDir::new("geo-threads");
+        std::fs::copy(source("geo.vow"), dir.path("geo.vow")).expect("copy");
+        // The sanitizer for threads does not find room everywhere that a program may be.
+        let still = |exe: &Path| {
+            let mut cmd = Command::new(if cfg!(target_os = "linux") { "setarch" } else { "env" });
+            if cfg!(target_os = "linux") {
+                cmd.arg("-R");
             }
-            let exe = dir.path("threads");
-            let mut cc = Command::new("cc");
-            cc.args(["-Wall", "-Wextra", "-Werror", "-pthread", "-I"]).arg(dir.path("")).args(how);
-            done(cc.arg(source("threads.c")).arg("-o").arg(&exe).args(if cfg!(target_os = "linux") { &["-ldl"][..] } else { &[] }));
-            let mut run = if sanitized { still(&exe) } else { Command::new(&exe) };
-            let out = run_cmd(run.arg(&library), TIME);
-            assert_eq!(
-                (out.status, &out.stdout[..], &out.stderr[..]),
-                (Some(0), &"12000 12000\n".repeat(3)[..], ""),
-                "{options:?} {how:?}"
-            );
+            cmd.arg(exe);
+            cmd
+        };
+        let sanitizers = target == native() && !cfg!(windows) && sanitizes(&dir, "-fsanitize=thread", &still);
+        for options in [&[][..], &["--no-opt"]] {
+            let out = vow(&[&["build", s(&dir.path("geo.vow")), "--emit", "shared", "--target", target], options].concat());
+            assert_eq!(out.status, Some(0), "{}{}", out.stdout, out.stderr);
+            let library = c::emitted(target, &dir.path(""), "geo", "shared");
+            for how in [&["-O2"][..], &["-O1", "-g", "-fsanitize=thread"]] {
+                let sanitized = how.len() > 1;
+                if sanitized && !sanitizers {
+                    continue;
+                }
+                let files = [&source("threads.c"), Path::new("-ldl")];
+                let exe = c::program(target, &dir.path(""), "threads", &files[..if c::system(target) == "linux" { 2 } else { 1 }], how);
+                let mut run = if sanitized { still(&exe) } else { c::command(target, &exe) };
+                let out = run_cmd(run.arg(&library), TIME);
+                assert_eq!(
+                    (out.status, &out.stdout[..], &out.stderr[..]),
+                    (Some(0), &"12000 12000\n".repeat(3)[..], ""),
+                    "{options:?} {how:?}"
+                );
+            }
         }
     }
 }
@@ -264,23 +263,22 @@ fn threads_of_c() {
 /// `curve.vow` of docs/FFI.md with its program in C, as they stand there.
 #[test]
 fn the_example_of_the_guide() {
-    if none_here() {
-        return;
+    for target in targets() {
+        let guide = std::fs::read_to_string(root().join("docs/FFI.md")).expect("read");
+        let part = &guide[guide.find("`curve.vow` has").expect("the example")..];
+        let mut blocks = ["vow", "c", "text"].map(|language| {
+            let from = &part[part.find(&format!("```{language}\n")).expect("a block") + language.len() + 4..];
+            from[..from.find("```").expect("its end")].to_string()
+        });
+        let want = std::mem::take(&mut blocks[2]);
+        let dir = TempDir::new("curve");
+        std::fs::write(dir.path("curve.vow"), &blocks[0]).expect("write");
+        std::fs::write(dir.path("main.c"), &blocks[1]).expect("write");
+        let object = emit(target, &dir, "curve.vow", &[]);
+        let exe = compile(target, &dir, &dir.path("main.c"), &object, "main", &["-O2"]);
+        let out = run_cmd(&mut c::command(target, &exe), TIME);
+        assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(0), &want[..], ""));
     }
-    let guide = std::fs::read_to_string(root().join("docs/FFI.md")).expect("read");
-    let part = &guide[guide.find("`curve.vow` has").expect("the example")..];
-    let mut blocks = ["vow", "c", "text"].map(|language| {
-        let from = &part[part.find(&format!("```{language}\n")).expect("a block") + language.len() + 4..];
-        from[..from.find("```").expect("its end")].to_string()
-    });
-    let want = std::mem::take(&mut blocks[2]);
-    let dir = TempDir::new("curve");
-    std::fs::write(dir.path("curve.vow"), &blocks[0]).expect("write");
-    std::fs::write(dir.path("main.c"), &blocks[1]).expect("write");
-    let object = emit(&dir, "curve.vow", &[]);
-    let exe = compile(&dir, &dir.path("main.c"), &object, "main", &["-O2"]);
-    let out = run_cmd(&mut Command::new(exe), TIME);
-    assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(0), &want[..], ""));
 }
 
 /// What no `export` for C can be, with the reason.
@@ -355,54 +353,62 @@ fn what_c_cannot_have() {
         let out = vow(&["build", s(&dir.path("t.vow")), "--emit", "obj", "--target", target]);
         assert_eq!(out.status, Some(1), "{f}: {}{}", out.stdout, out.stderr);
         assert!(out.stderr.contains(*code) && out.stderr.contains(*says), "{f}: {}", out.stderr);
-        assert!(!dir.path("t.o").exists() && !dir.path("t.h").exists(), "{f}");
+        assert!(!c::emitted(target, &dir.path(""), "t", "obj").exists() && !dir.path("t.h").exists(), "{f}");
     }
     // Without memory of C it is a library, and has its tests.
-    let dir = TempDir::new("axiom");
-    let fine = "axiom t.a: (n: i64, k: i64) -> Eq(Bool, 0 <= k && k < n, true);\n\
-                fn t.get(n: i64, ref a: Array(i64, n), k: i64) -> i64 { let h = t.a(n, k); a[k] }\n\
-                export fn t.f(k: i64) -> ptr.Parts(t.One) { let a = Array.new(4, 7); let r = t.get(4, a, k); Array.drop(a); ptr.Parts.parts(t.One.one(r)) }\n";
-    std::fs::write(dir.path("t.vow"), format!("{types}type t.One {{ one(a: i64) }}\n{fine}")).expect("write");
-    let out = vow(&["build", s(&dir.path("t.vow")), "--emit", "obj", "--target", target]);
-    assert_eq!(out.status, Some(0), "{}{}", out.stdout, out.stderr);
     if none_here() {
         return;
     }
-    let c = "#include \"t.h\"\n#include <stdio.h>\nint main(int n, char **v) { (void)v; printf(\"%ld\\n\", (long)t_f(n > 1 ? -1000000000 : 2)); }\n";
-    std::fs::write(dir.path("main.c"), c).expect("write");
-    let exe = compile(&dir, &dir.path("main.c"), &dir.path("t.o"), "main", &[]);
-    assert_eq!(done(&mut Command::new(&exe)).stdout, "7\n");
-    let status = Command::new(&exe).arg("far").output().expect("run").status;
-    // An instruction that stops the program, and no access.
-    assert!([4, 5].contains(&std::os::unix::process::ExitStatusExt::signal(&status).unwrap_or(0)), "{status:?}");
+    for target in targets() {
+        let dir = TempDir::new("axiom");
+        let fine = "axiom t.a: (n: i64, k: i64) -> Eq(Bool, 0 <= k && k < n, true);\n\
+                    fn t.get(n: i64, ref a: Array(i64, n), k: i64) -> i64 { let h = t.a(n, k); a[k] }\n\
+                    export fn t.f(k: i64) -> ptr.Parts(t.One) { let a = Array.new(4, 7); let r = t.get(4, a, k); Array.drop(a); ptr.Parts.parts(t.One.one(r)) }\n";
+        std::fs::write(dir.path("t.vow"), format!("{types}type t.One {{ one(a: i64) }}\n{fine}")).expect("write");
+        let out = vow(&["build", s(&dir.path("t.vow")), "--emit", "obj", "--target", target]);
+        assert_eq!(out.status, Some(0), "{}{}", out.stdout, out.stderr);
+        let c = "#include \"t.h\"\n#include <stdio.h>\nint main(int n, char **v) { (void)v; printf(\"%ld\\n\", (long)t_f(n > 1 ? -1000000000 : 2)); }\n";
+        std::fs::write(dir.path("main.c"), c).expect("write");
+        let exe = compile(target, &dir, &dir.path("main.c"), &c::emitted(target, &dir.path(""), "t", "obj"), "main", &[]);
+        assert_eq!(done(&mut c::command(target, &exe)).stdout, "7\n");
+        let out = c::command(target, &exe).arg("far").output().expect("run");
+        // An instruction that stops the program, and no access.
+        match (c::system(target), cfg!(windows)) {
+            ("windows", true) => assert_eq!(out.status.code(), Some(0xC000_0409_u32 as i32)),
+            ("windows", false) => assert_eq!(String::from_utf8_lossy(&out.stderr), "host: int 29h with 7\n"),
+            #[cfg(unix)]
+            _ => assert!([4, 5].contains(&std::os::unix::process::ExitStatusExt::signal(&out.status).unwrap_or(0)), "{:?}", out.status),
+            #[cfg(not(unix))]
+            _ => unreachable!("a target of another system"),
+        }
+    }
 }
 
 /// A result in parts of which nothing is left, and one with a new value behind a pointer.
 #[test]
 fn a_result_without_parts() {
-    if none_here() {
-        return;
-    }
-    let dir = TempDir::new("no-parts");
-    let vow_source = "import \"std/ptr.vow\";\ntype t.None : Own { none }\ntype t.Ghost : Own { ghost_(ghost n: i64) }\n\
+    for target in targets() {
+        let dir = TempDir::new("no-parts");
+        let vow_source = "import \"std/ptr.vow\";\ntype t.None : Own { none }\ntype t.Ghost : Own { ghost_(ghost n: i64) }\n\
                       type t.New : Own { new(p: ptr.To(i64), a: i64, b: i64) }\n\
                       export fn t.unit() -> ptr.Parts(Unit) { ptr.Parts.parts(Unit.unit) }\n\
                       export fn t.none() -> ptr.Parts(t.None) { ptr.Parts.parts(t.None.none) }\n\
                       export fn t.ghost_() -> ptr.Parts(t.Ghost) { ptr.Parts.parts(t.Ghost.ghost_(1)) }\n\
                       export fn t.new(n: i64) -> ptr.Parts(t.New) { ptr.Parts.parts(t.New.new(ptr.To.to(n), i64.xor(n, 1), i64.xor(n, 2))) }\n";
-    std::fs::write(dir.path("t.vow"), vow_source).expect("write");
-    let object = emit(&dir, "t.vow", &[]);
-    let header = std::fs::read_to_string(dir.path("t.h")).expect("read");
-    for name in ["unit", "none", "ghost_"] {
-        assert!(header.contains(&format!("\nvoid t_{name}(void);\n")), "{header}");
-    }
-    // A new `ptr.To` is never what the function returns.
-    assert!(header.contains("\nint64_t t_new(int64_t n, int64_t *p, int64_t *b);\n"), "{header}");
-    let c = "#include \"t.h\"\n#include <stdio.h>\nint main(void) {\n    int64_t p, b;\n    t_unit(); t_none(); t_ghost_();\n\
+        std::fs::write(dir.path("t.vow"), vow_source).expect("write");
+        let object = emit(target, &dir, "t.vow", &[]);
+        let header = std::fs::read_to_string(dir.path("t.h")).expect("read");
+        for name in ["unit", "none", "ghost_"] {
+            assert!(header.contains(&format!("\nvoid t_{name}(void);\n")), "{header}");
+        }
+        // A new `ptr.To` is never what the function returns.
+        assert!(header.contains("\nint64_t t_new(int64_t n, int64_t *p, int64_t *b);\n"), "{header}");
+        let c = "#include \"t.h\"\n#include <stdio.h>\nint main(void) {\n    int64_t p, b;\n    t_unit(); t_none(); t_ghost_();\n\
              \x20   int64_t a = t_new(8, &p, &b);\n    printf(\"%d %d %d\\n\", (int)a, (int)p, (int)b);\n}\n";
-    std::fs::write(dir.path("main.c"), c).expect("write");
-    let exe = compile(&dir, &dir.path("main.c"), &object, "main", &["-O2"]);
-    assert_eq!(done(&mut Command::new(exe)).stdout, "9 8 10\n");
+        std::fs::write(dir.path("main.c"), c).expect("write");
+        let exe = compile(target, &dir, &dir.path("main.c"), &object, "main", &["-O2"]);
+        assert_eq!(done(&mut c::command(target, &exe)).stdout, "9 8 10\n");
+    }
 }
 
 struct Rng(u64);
@@ -558,88 +564,86 @@ impl Shapes {
 /// Random structs and lists of parameters, from C to Vow and from Vow to a function of C, compared with what the C compiler does.
 #[test]
 fn random_shapes() {
-    if none_here() {
-        return;
-    }
-    const STRUCTS: usize = 60;
-    const CALLS: usize = 240;
-    let mut g = Shapes { rng: Rng(0x5EED_CAFE), structs: Vec::new() };
-    let mut vow = String::new();
-    for name in ["f32", "u8", "i8", "u16", "i16", "u32", "i32"] {
-        let _ = writeln!(vow, "import \"std/{name}.vow\";");
-    }
-    for s in 0..STRUCTS {
-        g.add();
-        let fields: Vec<String> = g.structs[s].iter().enumerate().map(|(i, k)| format!("f{i}: {}", g.vow(*k))).collect();
-        let _ = writeln!(vow, "type shape.S{s} {{ s({}) }}", fields.join(", "));
-    }
-    let mut c = String::from(
+    for target in targets() {
+        const STRUCTS: usize = 60;
+        const CALLS: usize = 240;
+        let mut g = Shapes { rng: Rng(0x5EED_CAFE), structs: Vec::new() };
+        let mut vow = String::new();
+        for name in ["f32", "u8", "i8", "u16", "i16", "u32", "i32"] {
+            let _ = writeln!(vow, "import \"std/{name}.vow\";");
+        }
+        for s in 0..STRUCTS {
+            g.add();
+            let fields: Vec<String> = g.structs[s].iter().enumerate().map(|(i, k)| format!("f{i}: {}", g.vow(*k))).collect();
+            let _ = writeln!(vow, "type shape.S{s} {{ s({}) }}", fields.join(", "));
+        }
+        let mut c = String::from(
         "#include \"shape.h\"\n#include <stdio.h>\n#include <stdlib.h>\n\
          static int token, bad;\nstatic void test(int fine, int call, const char *what) { if (!fine) { bad = 1; printf(\"%d: %s\\n\", call, what); } }\n",
     );
-    let mut main = String::new();
-    for n in 0..CALLS {
-        let count = 1 + g.rng.below(11);
-        let kinds: Vec<Kind> = (0..count).map(|_| g.kind()).collect();
-        let ret = g.kind();
-        let (mut leaves, mut wants) = (Vec::new(), Vec::new());
-        let values: Vec<String> = kinds.iter().enumerate().map(|(i, k)| g.value(*k, &format!("p{i}"), &mut leaves)).collect();
-        let vow_params: Vec<String> = kinds.iter().enumerate().map(|(i, k)| format!("p{i}: {}", g.vow(*k))).collect();
-        let names: Vec<String> = (0..count).map(|i| format!("p{i}")).collect();
-        let result = g.vow(ret);
-        if n % 3 != 0 {
-            let body = g.made(ret, "r", &leaves, &mut wants);
-            let _ = writeln!(vow, "export fn shape.f{n}({}) -> {result} {{ {body} }}", vow_params.join(", "));
-            let _ = writeln!(main, "    {{ {} r = shape_f{n}({});", g.direct(ret), values.join(", "));
-        } else {
-            // C gets what it gave, and gives something back.
-            let mut gives = Vec::new();
-            let value = g.value(ret, "r", &mut gives);
-            wants.extend(gives.into_iter().map(|(way, _, v)| (way, v)));
-            let p = vow_params.join(", ");
-            let _ = writeln!(vow, "export proc shape.f{n}({p}, run: proc({p}) -> {result}) -> {result} {{ run({}) }}", names.join(", "));
-            let c_params: Vec<String> = kinds.iter().enumerate().map(|(i, k)| format!("{} p{i}", g.direct(*k))).collect();
-            let _ = writeln!(
-                c,
-                "static {} back{n}(void *data, {}) {{\n    test(data == &token, {n}, \"data\");",
-                g.direct(ret),
-                c_params.join(", ")
-            );
-            for (way, _, v) in &leaves {
-                let _ = writeln!(c, "    test({way} == {v}, {n}, \"{way}\");");
+        let mut main = String::new();
+        for n in 0..CALLS {
+            let count = 1 + g.rng.below(11);
+            let kinds: Vec<Kind> = (0..count).map(|_| g.kind()).collect();
+            let ret = g.kind();
+            let (mut leaves, mut wants) = (Vec::new(), Vec::new());
+            let values: Vec<String> = kinds.iter().enumerate().map(|(i, k)| g.value(*k, &format!("p{i}"), &mut leaves)).collect();
+            let vow_params: Vec<String> = kinds.iter().enumerate().map(|(i, k)| format!("p{i}: {}", g.vow(*k))).collect();
+            let names: Vec<String> = (0..count).map(|i| format!("p{i}")).collect();
+            let result = g.vow(ret);
+            if n % 3 != 0 {
+                let body = g.made(ret, "r", &leaves, &mut wants);
+                let _ = writeln!(vow, "export fn shape.f{n}({}) -> {result} {{ {body} }}", vow_params.join(", "));
+                let _ = writeln!(main, "    {{ {} r = shape_f{n}({});", g.direct(ret), values.join(", "));
+            } else {
+                // C gets what it gave, and gives something back.
+                let mut gives = Vec::new();
+                let value = g.value(ret, "r", &mut gives);
+                wants.extend(gives.into_iter().map(|(way, _, v)| (way, v)));
+                let p = vow_params.join(", ");
+                let _ =
+                    writeln!(vow, "export proc shape.f{n}({p}, run: proc({p}) -> {result}) -> {result} {{ run({}) }}", names.join(", "));
+                let c_params: Vec<String> = kinds.iter().enumerate().map(|(i, k)| format!("{} p{i}", g.direct(*k))).collect();
+                let _ = writeln!(
+                    c,
+                    "static {} back{n}(void *data, {}) {{\n    test(data == &token, {n}, \"data\");",
+                    g.direct(ret),
+                    c_params.join(", ")
+                );
+                for (way, _, v) in &leaves {
+                    let _ = writeln!(c, "    test({way} == {v}, {n}, \"{way}\");");
+                }
+                let _ = writeln!(c, "    return {value};\n}}");
+                let _ = writeln!(main, "    {{ {} r = shape_f{n}({}, back{n}, &token);", g.direct(ret), values.join(", "));
             }
-            let _ = writeln!(c, "    return {value};\n}}");
-            let _ = writeln!(main, "    {{ {} r = shape_f{n}({}, back{n}, &token);", g.direct(ret), values.join(", "));
+            for (way, v) in wants {
+                let _ = writeln!(main, "      test({way} == {v}, {n}, \"{way}\");");
+            }
+            main.push_str("    }\n");
         }
-        for (way, v) in wants {
-            let _ = writeln!(main, "      test({way} == {v}, {n}, \"{way}\");");
+        let _ = write!(c, "int main(void) {{\n{main}    puts(bad ? \"bad\" : \"fine\");\n    return bad;\n}}\n");
+        let dir = TempDir::new("shapes");
+        std::fs::write(dir.path("shape.vow"), vow).expect("write");
+        std::fs::write(dir.path("shape.c"), c).expect("write");
+        for (options, how) in [(&[][..], &["-O0"][..]), (&[], &["-O2"]), (&["--no-opt"], &["-O2"])] {
+            let object = emit(target, &dir, "shape.vow", options);
+            let exe = compile(target, &dir, &dir.path("shape.c"), &object, "shape", how);
+            let out = run_cmd(&mut c::command(target, &exe), TIME);
+            assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(0), "fine\n", ""), "{options:?} {how:?}");
         }
-        main.push_str("    }\n");
-    }
-    let _ = write!(c, "int main(void) {{\n{main}    puts(bad ? \"bad\" : \"fine\");\n    return bad;\n}}\n");
-    let dir = TempDir::new("shapes");
-    std::fs::write(dir.path("shape.vow"), vow).expect("write");
-    std::fs::write(dir.path("shape.c"), c).expect("write");
-    for (options, how) in [(&[][..], &["-O0"][..]), (&[], &["-O2"]), (&["--no-opt"], &["-O2"])] {
-        let object = emit(&dir, "shape.vow", options);
-        let exe = compile(&dir, &dir.path("shape.c"), &object, "shape", how);
-        let out = run_cmd(&mut Command::new(exe), TIME);
-        assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(0), "fine\n", ""), "{options:?} {how:?}");
     }
 }
 
 /// A `size_t` in a struct that C gives is no number of Vow from 2^63 on, wherever the struct is.
 #[test]
 fn a_size_that_is_no_number() {
-    if none_here() {
-        return;
-    }
-    let dir = TempDir::new("sizes");
-    std::fs::write(dir.path("vow.pkg"), "package sz\nversion 0.1.0\nffi\n").expect("write");
-    let look = "let s(k, m) = s; if k < 4 { m + k } else { 100 }";
-    let vow_source = format!(
-        "import \"std/ptr.vow\";\n\
-         extern \"C\" type sz.S {{ s(n: c.size, m: i64) }}\nextern \"C\" type sz.T {{ t(a: c.ulong, b: c.long, s: sz.S) }}\n\
+    for target in targets() {
+        let dir = TempDir::new("sizes");
+        std::fs::write(dir.path("vow.pkg"), "package sz\nversion 0.1.0\nffi\n").expect("write");
+        let look = "let s(k, m) = s; if k < 4 { m + k } else { 100 }";
+        let vow_source = format!(
+            "import \"std/ptr.vow\";\n\
+         extern \"C\" type sz.S {{ s(n: c.size, m: i64) }}\nextern \"C\" type sz.T {{ t(a: c.size, b: i64, s: sz.S) }}\n\
          extern \"C\" proc sz.none(t: sz.T) = \"c\" \"abort\";\ntype sz.W {{ w(a: i64, t: sz.T) }}\n\
          fn look(s: sz.S) -> i64 {{ {look} }}\nfn inner(t: sz.T) -> i64 {{ let t(a, b, s) = t; look(s) }}\n\
          fn outer(w: sz.W) -> i64 {{ let w(a, t) = w; inner(t) }}\n\
@@ -649,9 +653,9 @@ fn a_size_that_is_no_number() {
          export proc sz.value(w: sz.W) -> i64 {{ outer(w) }}\n\
          export proc sz.behind(ref p: ptr.To(sz.W)) -> i64 {{ match p {{ to(w) => outer(w) }} }}\n\
          export proc sz.given(give: proc(n: i64) -> sz.W) -> i64 {{ let w = give(1); outer(w) }}\n"
-    );
-    std::fs::write(dir.path("sz.vow"), vow_source).expect("write");
-    let c = "#include \"sz.h\"\n#include <stdio.h>\n#include <stdlib.h>\n\
+        );
+        std::fs::write(dir.path("sz.vow"), vow_source).expect("write");
+        let c = "#include \"sz.h\"\n#include <stdio.h>\n#include <stdlib.h>\n\
         static sz_W give(void *data, int64_t n) { (void)n; return *(sz_W *)data; }\n\
         int main(int argc, char **argv) {\n    size_t n = argc > 2 ? (size_t)1 << 63 : 2;\n    int64_t r = 0;\n\
         \x20   sz_S s[2] = {{1, 1}, {n, 5}};\n    sz_T t[2] = {{1, 1, s[0]}, {2, 2, s[1]}};\n    sz_W w[2] = {{1, t[0]}, {2, t[1]}};\n\
@@ -659,36 +663,91 @@ fn a_size_that_is_no_number() {
         \x20       case 2: sz_mixed(2, w); r = 7; break;\n        case 3: r = sz_value(w[1]); break;\n\
         \x20       case 4: r = sz_behind(&w[1]); break;\n        case 5: r = sz_given(give, &w[1]); break;\n    }\n\
         \x20   printf(\"%ld\\n\", (long)r);\n}\n";
-    std::fs::write(dir.path("main.c"), c).expect("write");
-    let one = "C gave a struct with a size of 2^63 or more\n";
-    let says = [
-        "sz.row: what C gave for `a` is no `Array(sz.S, n)`\n",
-        "sz.nested: what C gave for `a` is no `Array(sz.T, n)`\n",
-        "sz.mixed: what C gave for `a` is no `Array(sz.W, n)`\n",
-        one,
-        one,
-        one,
-    ];
-    for options in [&[][..], &["--no-opt"]] {
-        let object = emit(&dir, "sz.vow", options);
-        let exe = compile(&dir, &dir.path("main.c"), &object, "main", &["-O1"]);
-        for (k, says) in says.iter().enumerate() {
-            let out = run_cmd(Command::new(&exe).arg(k.to_string()), TIME);
-            assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(0), "7\n", ""), "{k} {options:?}");
-            let out = run_cmd(Command::new(&exe).args([&k.to_string(), "large"]), TIME);
-            assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(133), "", *says), "{k} {options:?}");
+        std::fs::write(dir.path("main.c"), c).expect("write");
+        let one = "C gave a struct with a size of 2^63 or more\n";
+        let says = [
+            "sz.row: what C gave for `a` is no `Array(sz.S, n)`\n",
+            "sz.nested: what C gave for `a` is no `Array(sz.T, n)`\n",
+            "sz.mixed: what C gave for `a` is no `Array(sz.W, n)`\n",
+            one,
+            one,
+            one,
+        ];
+        for options in [&[][..], &["--no-opt"]] {
+            let object = emit(target, &dir, "sz.vow", options);
+            let exe = compile(target, &dir, &dir.path("main.c"), &object, "main", &["-O1"]);
+            for (k, says) in says.iter().enumerate() {
+                let out = run_cmd(c::command(target, &exe).arg(k.to_string()), TIME);
+                assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(0), "7\n", ""), "{k} {options:?}");
+                let out = run_cmd(c::command(target, &exe).args([&k.to_string(), "large"]), TIME);
+                assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(133), "", *says), "{k} {options:?}");
+            }
         }
+        let header = std::fs::read_to_string(dir.path("sz.h")).expect("read");
+        assert!(header.contains("ends the process unless a makes a `Array(sz.S, n)`"), "{header}");
     }
-    let header = std::fs::read_to_string(dir.path("sz.h")).expect("read");
-    assert!(header.contains("ends the process unless a makes a `Array(sz.S, n)`"), "{header}");
+}
+
+/// A `long` in a struct of an `export` is one of C, whose width is that of the system, by value and through a function of C. One that does not
+/// fit into 32 bits on Windows ends the process. An array of them is read in place, which it cannot be there: Vow has 64 bits in its memory.
+#[test]
+fn a_long_in_an_export() {
+    let dir = TempDir::new("long");
+    std::fs::write(dir.path("vow.pkg"), "package l\nversion 0.1.0\nffi\n").expect("write");
+    let vow_source = "extern \"C\" type l.L { l(c: i64, a: c.long, b: c.ulong) }\n\
+        extern \"C\" proc l.none(l: l.L) = \"c\" \"abort\";\n\
+        proc weigh(l: l.L) -> i64 { let l(c, a, b) = l; a + b * 10 + c * 100 }\n\
+        export proc l.sum(x: i64, l: l.L) -> i64 { x + weigh(l) }\n\
+        export proc l.give(n: i64) -> l.L { l.L.l(n, n, 2) }\n\
+        export proc l.ask(n: i64, f: proc(l: l.L) -> l.L) -> i64 { weigh(f(l.L.l(7, n, 0))) }\n";
+    std::fs::write(dir.path("l.vow"), vow_source).expect("write");
+    let c = "#include \"l.h\"\n#include <stdio.h>\n#include <string.h>\n\
+        static l_L turn(void *data, l_L l) { (void)data; l_L r = {l.a, (long)l.c, 1}; return r; }\n\
+        int main(int argc, char **argv) {\n    int64_t big = (int64_t)1 << 40;\n\
+        \x20   if (argc > 1 && !strcmp(argv[1], \"give\")) { l_L l = l_give(big); printf(\"%d\\n\", (int64_t)l.a == big); return 0; }\n\
+        \x20   if (argc > 1) { printf(\"%d\\n\", l_ask(big, turn, NULL) == big * 100 + 17); return 0; }\n\
+        \x20   l_L a = {3, -1, 4000000000u}, g = l_give(-7);\n\
+        \x20   printf(\"%lld %d %lld\\n\", (long long)l_sum(5, a), g.a == -7 && g.b == 2 && g.c == -7,\n\
+        \x20          (long long)l_ask(-3, turn, NULL));\n}\n";
+    std::fs::write(dir.path("main.c"), c).expect("write");
+    for target in targets() {
+        for options in [&[][..], &["--no-opt"]] {
+            let object = emit(target, &dir, "l.vow", options);
+            let exe = compile(target, &dir, &dir.path("main.c"), &object, "main", &["-O1"]);
+            let run = |arguments: &[&str]| {
+                let out = run_cmd(c::command(target, &exe).args(arguments), TIME);
+                (out.status, out.stdout, out.stderr)
+            };
+            assert_eq!(run(&[]), (Some(0), "40000000304 1 -283\n".to_string(), String::new()), "{target} {options:?}");
+            for what in ["give", "ask"] {
+                let far = "a number does not fit into a `long` of C, which has 32 bits on Windows\n";
+                let want = if c::system(target) == "windows" { (Some(133), "", far) } else { (Some(0), "1\n", "") };
+                let (status, out, err) = run(&[what]);
+                assert_eq!((status, &out[..], &err[..]), want, "{target} {what} {options:?}");
+            }
+        }
+        let row =
+            format!("{vow_source}export proc l.first(n: i64, ref a: Array(l.L, n)) -> i64 {{ if 0 < n {{ weigh(a[0]) }} else {{ 0 }} }}\n");
+        std::fs::write(dir.path("row.vow"), row).expect("write");
+        let out = vow(&["build", s(&dir.path("row.vow")), "--emit", "obj", "--target", target]);
+        let refused = out.stderr.contains("error[E3015]") && out.stderr.contains("the fields of a `l.L` are in other places than in C");
+        assert_eq!(
+            (out.status, refused),
+            if c::system(target) == "windows" { (Some(1), true) } else { (Some(0), false) },
+            "{}",
+            out.stderr
+        );
+    }
 }
 
 /// Names of fields and parameters that are macros in some header of C, or the name of a type, in a program that includes them all.
+#[cfg(unix)]
 #[test]
 fn names_that_c_has() {
     if none_here() {
         return;
     }
+    let target = native();
     let dir = TempDir::new("names");
     let names = ["errno", "I", "M_PI", "stdin", "stdout", "si_pid", "st_atime", "s6_addr", "sa_handler", "h_errno", "EOF", "complex", "N"];
     let fields: Vec<String> = names.iter().map(|n| format!("{n}: i64")).collect();
@@ -700,7 +759,7 @@ fn names_that_c_has() {
          export proc name.back(f: proc(name_Point: i64, p: name.Point, errno: i64) -> i64) -> i64 {{ f(1, name.Point.point(2.0), 3) }}\n"
     );
     std::fs::write(dir.path("name.vow"), vow_source).expect("write");
-    let object = emit(&dir, "name.vow", &[]);
+    let object = emit(target, &dir, "name.vow", &[]);
     let mut c = String::new();
     let headers = "assert complex ctype errno fenv float inttypes iso646 limits locale math setjmp signal stdarg stdio stdlib string time wchar wctype \
                    fcntl netdb netinet/in poll pthread pwd sched sys/mman sys/socket sys/stat sys/time sys/types sys/wait termios unistd";
@@ -710,8 +769,8 @@ fn names_that_c_has() {
     c.push_str("#include \"name.h\"\nint main(void) {\n    name_All a = {7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};\n");
     c.push_str("    name_Held o = {{1}, 2, 3};\n    printf(\"%d %d\\n\", (int)name_all(a), (int)name_own(o, 5));\n}\n");
     std::fs::write(dir.path("main.c"), &c).expect("write");
-    let exe = compile(&dir, &dir.path("main.c"), &object, "main", &["-D_GNU_SOURCE"]);
-    assert_eq!(done(&mut Command::new(exe)).stdout, "7 7\n");
+    let exe = compile(target, &dir, &dir.path("main.c"), &object, "main", &["-D_GNU_SOURCE"]);
+    assert_eq!(done(&mut c::command(target, &exe)).stdout, "7 7\n");
     // C++ has another `<complex.h>`, and with it the names of types matter.
     std::fs::write(dir.path("main.cc"), c.replace("#include <complex.h>\n", "")).expect("write");
     let mut cc = Command::new("cc");
@@ -719,18 +778,20 @@ fn names_that_c_has() {
 }
 
 /// What a result is in C can be seen at the export: `ptr.Parts`, or an array that has to come back. No other export changes it.
+#[cfg(unix)]
 #[test]
 fn a_result_has_parts_if_the_export_says_so() {
     if none_here() {
         return;
     }
+    let target = native();
     let dir = TempDir::new("parts");
     let types = "import \"std/vec.vow\";\nimport \"std/ptr.vow\";\ntype t.P : Own { p(v: vec.Vec(i64), closed: Bool) }\ntype t.W : Own { w(v: vec.Vec(i64)) }\n";
     let wrap = "export fn t.wrap(v: vec.Vec(i64)) -> t.W { t.W.w(v) }\nexport fn t.path(v: vec.Vec(i64), closed: Bool) -> t.P { t.P.p(v, closed) }\n";
     let parts = "export fn t.parts(v: vec.Vec(i64), closed: Bool) -> ptr.Parts(t.P) { ptr.Parts.parts(t.P.p(v, closed)) }\n";
     for more in ["", parts] {
         std::fs::write(dir.path("t.vow"), format!("{types}{wrap}{more}")).expect("write");
-        emit(&dir, "t.vow", &[]);
+        emit(target, &dir, "t.vow", &[]);
         let header = std::fs::read_to_string(dir.path("t.h")).expect("read");
         for prototype in ["\nt_W *t_wrap(t_vec_Vec_i64 *v);\n", "\nt_P *t_path(t_vec_Vec_i64 *v, bool closed);\n"] {
             assert!(header.contains(prototype), "{prototype}{header}");

@@ -16,6 +16,9 @@ use vow_core::foreign::{message, Message};
 use vow_ir::foreign::{CNumber, Foreign, Pass, POINTER};
 use vow_ir::{Import, Program, Ty};
 
+/// The C library of Windows, which is a part of the system since Windows 10 and which C programs of today use.
+pub(crate) const UCRT: &str = "ucrtbase.dll";
+
 /// The library of the functions that all code for messages of Objective-C needs.
 pub(crate) const OBJC: &str = "/usr/lib/libobjc.A.dylib";
 
@@ -80,7 +83,7 @@ pub(crate) fn message_of(import: &Import) -> Option<Message<'_>> {
 /// Whether nobody knows how much stack a call of `import` takes. It is known of the functions that `vow-lower` calls itself to copy
 /// texts: they call nothing back, and what they need is a part of `stack::ROUTINES_SYSTEM`.
 pub(crate) fn takes_any_stack(import: &Import) -> bool {
-    let of_the_system = ["c", "libc.so.6", "/usr/lib/libSystem.B.dylib"].contains(&&import.module[..]);
+    let of_the_system = ["c", "libc.so.6", "/usr/lib/libSystem.B.dylib", UCRT].contains(&&import.module[..]);
     import.c.is_some() && !(of_the_system && ["strlen", "memcpy", "memset", "malloc"].contains(&&import.name[..]))
 }
 
@@ -163,15 +166,13 @@ pub(crate) fn supported(program: &Program, uses: &Uses, target: Target) -> Resul
     if !uses.foreign {
         return Ok(());
     }
-    if target == Target::X86_64Windows {
-        return Err(BackendError::unsupported("on Windows a program cannot call C yet"));
-    }
     let macos = target.macos();
     if let (Some(m), false) = (program.imports.iter().find(|i| i.c.is_some() && message_of(i).is_some()), macos) {
         return Err(BackendError::unsupported(format!("{} is a message of Objective-C, which {} does not have", m.name, target.name())));
     }
     // [`library`] says it of a library.
-    if !macos && (uses.threads() || uses.sync) && library::functions(program).is_none() {
+    let linux = !macos && target != Target::X86_64Windows;
+    if linux && (uses.threads() || uses.sync) && library::functions(program).is_none() {
         // They are made without the C library, which has to know every thread that calls it.
         return Err(BackendError::unsupported(format!("on {} a program that calls C cannot use threads or locks", target.name())));
     }
@@ -190,9 +191,6 @@ pub(crate) fn library(program: &Program, uses: &Uses, target: Target, options: &
     if target == Target::X86_64Macos {
         return Err(BackendError::unsupported("on macOS a library can only be made for Apple processors"));
     }
-    if target == Target::X86_64Windows {
-        return Err(BackendError::unsupported("a library cannot be made for Windows yet"));
-    }
     if uses.threads() || uses.sync {
         return Err(BackendError::unsupported("a library for C cannot use threads, channels or locks"));
     }
@@ -201,6 +199,10 @@ pub(crate) fn library(program: &Program, uses: &Uses, target: Target, options: &
 
 /// The pointers of an executable that calls C, with the library of the runtime's own functions in front.
 pub(crate) fn imports(target: Target) -> Imports {
-    let runtime = if target.macos() { "/usr/lib/libSystem.B.dylib" } else { "libc.so.6" };
+    let runtime = match target {
+        Target::X86_64Windows => UCRT,
+        _ if target.macos() => "/usr/lib/libSystem.B.dylib",
+        _ => "libc.so.6",
+    };
     Imports { libraries: vec![runtime.into()], functions: Vec::new() }
 }

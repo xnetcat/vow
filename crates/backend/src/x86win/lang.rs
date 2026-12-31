@@ -26,8 +26,8 @@
 //!   `u64` that all of it does.
 //! - `swap(p, v)` and `cas(p, old, new)` change 32 bits at once and give what was there.
 //! - `invoke(f, a, ..)` calls the function at the address `f`, which Windows checks first (Control Flow Guard).
-//! - `if` with a condition that is known to be 0 leaves nothing behind. `SOCKETS`, `LOCKS`, `TERMINAL` and `TERMINALS` are such constants: whether the
-//!   program has them ([`Has`]).
+//! - `if` with a condition that is known to be 0 leaves nothing behind. `SOCKETS`, `LOCKS`, `TERMINAL`, `TERMINALS` and `LIBRARY` are such constants: what
+//!   the program has or is ([`Has`]).
 //! - A function without a `return` gives 0. A constant is above its first use; functions are in any order.
 //!
 //! Functions here have the calling convention of Windows, so Windows can call them, too. The translation is the plainest there
@@ -448,12 +448,14 @@ pub(crate) struct Has {
     pub terminal: bool,
     /// Whether it makes some for others.
     pub terminals: bool,
+    /// The code is one of a library in the process of somebody else.
+    pub library: bool,
 }
 
 #[cfg(test)]
 impl Has {
-    pub(crate) const ALL: Has = Has { sockets: true, locks: true, terminal: true, terminals: true };
-    pub(crate) const NOTHING: Has = Has { sockets: false, locks: false, terminal: false, terminals: false };
+    pub(crate) const ALL: Has = Has { sockets: true, locks: true, terminal: true, terminals: true, library: false };
+    pub(crate) const NOTHING: Has = Has { sockets: false, locks: false, terminal: false, terminals: false, library: false };
 }
 
 impl Module {
@@ -467,6 +469,7 @@ impl Module {
                 ("LOCKS".into(), has.locks.into()),
                 ("TERMINAL".into(), has.terminal.into()),
                 ("TERMINALS".into(), has.terminals.into()),
+                ("LIBRARY".into(), has.library.into()),
             ]),
             state: HashMap::new(),
             state_size: 0,
@@ -510,7 +513,7 @@ impl Module {
         assert_eq!(frame, again);
         // What is pushed, too.
         super::used(asm).frames.entry(name.into()).or_default().0 = frame as u64 + 16;
-        super::used(asm).unwind.push(Unwind { start, end, steps: vec![(pushed, Step::Push(RBP)), (framed, Step::Frame)] });
+        super::used(asm).unwind.push(Unwind { start, end, steps: vec![(pushed, Step::Push(RBP)), (framed, Step::Frame)], guard: false });
     }
 }
 
@@ -884,6 +887,11 @@ impl<'a, 'b> Writer<'a, 'b> {
             }
         };
         match name {
+            // Where the part of the stack ends that is in use: mov rax, gs:[0x10]
+            "stack_end" => {
+                count(self, 0);
+                self.asm.bytes(&[0x65, 0x48, 0x8B, 0x04, 0x25, 0x10, 0, 0, 0]);
+            }
             "swap" => {
                 count(self, 2);
                 enc(self.asm, false, false, &[0x87], RDX, based(RCX, 0)); // xchg [rcx], edx

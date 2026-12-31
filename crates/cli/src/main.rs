@@ -235,7 +235,7 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
     if let (Some(_), Some(target)) = (args.emit, args.target) {
         if web || !library::possible(target) {
             let name = if web { "web" } else { target.name() };
-            return Err(format!("--emit makes libraries for linux-x86_64, linux-arm64 and macos-arm64, not for {name}"));
+            return Err(format!("--emit makes libraries for linux-x86_64, linux-arm64, macos-arm64 and windows-x86_64, not for {name}"));
         }
     }
     if (args.no_simd || args.no_opt) && args.cpu.is_some() {
@@ -506,8 +506,11 @@ fn repeat(args: &Args, again: &Again) -> Option<ExitCode> {
 /// Whether `vow build` would write over the root or a file that it imports. Then it says so.
 fn replaces_an_input(args: &Args, inputs: &[PathBuf]) -> bool {
     let (Cmd::Build, Some(target)) = (args.cmd, args.target) else { return false };
-    let out = output_path(args, target);
-    let input = std::iter::once(Path::new(&args.file)).chain(inputs.iter().map(PathBuf::as_path)).find(|i| same_file(i, &out));
+    replaces(args, inputs, &output_path(args, target))
+}
+
+fn replaces(args: &Args, inputs: &[PathBuf], out: &Path) -> bool {
+    let input = std::iter::once(Path::new(&args.file)).chain(inputs.iter().map(PathBuf::as_path)).find(|i| same_file(i, out));
     if let Some(input) = input {
         complain!("vow: the output {} is the input file {}; choose another -o\n{}", out.display(), input.display(), help::usage("build"));
     }
@@ -838,7 +841,12 @@ fn make(args: &Args, c: &mut Checked, page: Option<&(Part, Part)>) -> Result<Res
     if let Some(kind) = args.emit {
         let name = library_name(args);
         let built = library::build(c, target, kind, (&name, &library_file(args, target)), &options(args));
-        return Ok(built.map(|b| vec![(String::new(), b.bytes), (format!("{name}.h"), b.header.into_bytes())]));
+        // The import library stands beside the DLL as `NAME.dll.lib`, since `NAME.lib` is the static one.
+        let import = format!("{}.lib", library_file(args, target));
+        return Ok(built.map(|b| {
+            let import = b.import.map(|bytes| (import, bytes));
+            [(String::new(), b.bytes), (format!("{name}.h"), b.header.into_bytes())].into_iter().chain(import).collect()
+        }));
     }
     let Some((site, (style, script))) = args.site.as_ref().zip(page) else {
         return Ok(program(args, c, target));
@@ -879,6 +887,13 @@ fn deliver(args: &Args, ran: &Ran, there: Option<usize>) -> ExitCode {
             return ExitCode::from(2);
         }
     }
+    // What is written beside the output has names of its own. The files of `--site` go into a directory that has nothing else in it.
+    if let (Cmd::Build, Some(target), None) = (args.cmd, args.target, &args.site) {
+        let out = output_path(args, target);
+        if ran.files.iter().skip(1).any(|(name, _)| replaces(args, &ran.inputs, &out.with_file_name(name))) {
+            return ExitCode::from(2);
+        }
+    }
     match (args.cmd, args.target) {
         (Cmd::Check, _) => show(ran),
         (Cmd::Run, _) => return start(args, ran),
@@ -899,8 +914,8 @@ fn deliver(args: &Args, ran: &Ran, there: Option<usize>) -> ExitCode {
         }
         (Cmd::Build, Some(target)) => {
             return match (args.emit, ran.files.as_slice()) {
-                (Some(kind), [(_, bytes), (name, header)]) => {
-                    write_library(args, ran, (kind, bytes), (name, header), &output_path(args, target))
+                (Some(kind), [(_, bytes), (name, header), import @ ..]) => {
+                    write_library(args, ran, (kind, bytes), (name, header), import, &output_path(args, target))
                 }
                 _ => write(args, ran, target, there),
             }
@@ -956,8 +971,15 @@ fn write(args: &Args, ran: &Ran, target: Target, there: Option<usize>) -> ExitCo
     ExitCode::SUCCESS
 }
 
-/// Writes a library, and its header beside it.
-fn write_library(args: &Args, ran: &Ran, (kind, bytes): (library::Kind, &[u8]), (name, text): (&str, &[u8]), out: &Path) -> ExitCode {
+/// Writes a library, and beside it its header and what else a linker needs, the `import` library of a DLL.
+fn write_library(
+    args: &Args,
+    ran: &Ran,
+    (kind, bytes): (library::Kind, &[u8]),
+    (name, text): (&str, &[u8]),
+    import: &[(String, Vec<u8>)],
+    out: &Path,
+) -> ExitCode {
     let header = out.with_file_name(name);
     if header == out {
         complain!("vow: {} is where the header goes; choose another -o", out.display());
@@ -969,15 +991,17 @@ fn write_library(args: &Args, ran: &Ran, (kind, bytes): (library::Kind, &[u8]), 
         return ExitCode::from(2);
     }
     let mode = if kind == library::Kind::Shared { 0o755 } else { 0o644 };
-    for (path, bytes, mode) in [(out, bytes, mode), (&header, text, 0o644)] {
-        if let Err(e) = write_file(path, bytes, mode) {
+    let import: Vec<_> = import.iter().map(|(name, bytes)| (out.with_file_name(name), &bytes[..], 0o644)).collect();
+    for (path, bytes, mode) in [(out.to_path_buf(), bytes, mode), (header, text, 0o644)].iter().chain(&import) {
+        if let Err(e) = write_file(path, bytes, *mode) {
             complain!("vow: cannot write {}: {e}", path.display());
             return ExitCode::from(2);
         }
     }
     show(ran);
     if !args.json {
-        say!("wrote {} ({} bytes), and {name} beside it", out.display(), bytes.len());
+        let more: String = ran.files.iter().skip(2).map(|(name, _)| format!(" and {name}")).collect();
+        say!("wrote {} ({} bytes), and {name}{more} beside it", out.display(), bytes.len());
     }
     say_counts(args);
     ExitCode::SUCCESS

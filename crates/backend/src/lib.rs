@@ -153,6 +153,7 @@ pub use vow_core::workers::Workers;
 pub use interp::{interpret, Exit, HostCall, Interpreter, Run, ValidProgram, DEFAULT_MAX_MEMORY, DEFAULT_SECRET};
 pub use library::{lent_memory, Kind, Library};
 pub use world::{Connection, Event, World};
+pub use x86win::import_library;
 
 /// Why a program was rejected or could not be run or compiled.
 #[derive(Clone, Debug, PartialEq, Eq)]
