@@ -1,0 +1,30 @@
+// Lists in lists in constants: the interpreter has to give what the generated code does.
+import "std/vec.vow";
+import "std/u8.vow";
+const T: vec.Table(vec.Vec(i64), _) = [[1, 2], [], [3]];
+const A: vec.Table(Array(u8, _), _) = [[1, 2], [3, 4]];
+type S : Own { s(name: Str, rows: vec.Vec(vec.Vec(i64))) }
+const Q: S = S.s("q", [[7], [8, 9]]);
+proc main() {
+  for r in T {
+    for x in r {
+      print_line(x);
+    }
+  }
+  for i in 0..2 {
+    for j in 0..2 {
+      print_line(A[i][j]);
+    }
+  }
+  for r in Q.rows {
+    for x in r {
+      print_line(x);
+    }
+  }
+  let own = vec.clone(T, fn(ref r) => vec.clone(r, fn(ref x) => x));
+  let own = vec.push(own, vec.push(vec.new(i64), 77));
+  for r in own {
+    print_line(vec.len(r));
+  }
+  vec.free_all(own, fn(r) => vec.drop(r));
+}

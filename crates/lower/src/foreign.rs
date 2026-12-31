@@ -14,7 +14,7 @@ use vow_ir::foreign::{self as abi, CNumber, CValue, Pass};
 use vow_ir::{CtorDef, Expr, FuncId, Import, ImportId, LocalId, MatchArm, PrimOp, SysOp, Ty, TypeDef, TypeId};
 
 use crate::codes::*;
-use crate::rt::{add, call, eq, if_, int, load, lt, prim, store8, Fb, FnTable, STR_BYTES};
+use crate::rt::{add, call, eq, if_, int, load, load8, lt, prim, store8, Fb, FnTable, STR_BYTES};
 use crate::types::Declared;
 use crate::{err, internal, ir, ArgPos, Cx, LResult, Lowerer, Rt};
 
@@ -704,7 +704,10 @@ impl FnTable {
                 });
                 let room = lt(len.clone(), load(add(s.clone(), int(8))));
                 fb.let_(Ty::I64, if_(room, s.clone(), new, Ty::I64), |fb, ready| {
-                    let zero = store8(add(data(&ready), len.clone()), int(0));
+                    // Not where there is one: a text that the program was compiled with has one, and may lie in memory
+                    // that nobody can write to.
+                    let end = add(data(&ready), len.clone());
+                    let zero = if_(eq(load8(end.clone()), int(0)), Expr::Unit, store8(end, int(0)), Ty::Unit);
                     let found = Expr::CallImport { import: strlen, args: vec![data(&ready)] };
                     let whole = if_(eq(found, len.clone()), ready, call(wrong, Vec::new()), Ty::I64);
                     fb.seq(zero, whole)

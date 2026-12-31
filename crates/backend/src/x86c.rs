@@ -1238,7 +1238,7 @@ pub(crate) fn finish_library(mut asm: Asm, library: &Library) -> Result<Vec<u8>,
         return Ok(elfdyn::library(&code, &imports, &place, &library.name, &symbols));
     }
     let refs = refs.iter().map(|(at, to)| Ref { at: *at as u64, to: Data::of(*to, ROOM as u64) }).collect();
-    let code = Code { bytes: code, symbols, refs, imports, state: library::STATE };
+    let code = Code { bytes: code, align: library::ALIGN, symbols, refs, imports, state: library::STATE };
     let object = object::elf(Machine::X86_64, &code);
     Ok(if library.kind == Kind::Archive { object::archive(&object, &code.symbols, false) } else { object })
 }

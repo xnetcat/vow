@@ -4,10 +4,10 @@ A program that `vow check` accepts is right as far as these parts are right. Lin
 
 | Part | Size | What a mistake in it can do |
 |---|---:|---|
-| `crates/kernel`, the type checker | 14,161 lines | accept a false proof, if the second checker does too |
+| `crates/kernel`, the type checker | 14,205 lines | accept a false proof, if the second checker does too |
 | the search for proofs, in `crates/kernel` too (not trusted) | 2,878 lines | miss a proof; the kernel and the second checker check each proof that it finds |
 | what writes out `x with { .. }`, `match ref x` and a last arm `other => ..`, in `crates/kernel` too | 444 lines | change what a program means, such as copy the wrong field: neither checker notices. No false proof gets through, because both check what it writes |
-| `crates/recheck`, the second checker | 10,770 lines | written separately; it checks every declaration that the first one accepts |
+| `crates/recheck`, the second checker | 10,806 lines | written separately; it checks every declaration that the first one accepts |
 | `crates/arith`, the solver behind `auto` | 5,049 lines | accept a false fact, if the reader of certificates does too |
 | what writes certificates, in `crates/arith` too (not trusted) | 2,436 lines | give a proof that the second checker does not follow, which refuses the program |
 | the reader of certificates, in `crates/recheck` (`READER` in `ci/trusted.py`) | 1,092 lines | nothing alone: the solver has to claim the same false fact |
@@ -15,7 +15,7 @@ A program that `vow check` accepts is right as far as these parts are right. Lin
 | `crates/linear`, ownership | 1,555 lines | use after free, double free, a leak, if the second ownership checker does too |
 | the second ownership checker, in `crates/recheck` too | 1,331 lines | nothing alone; both have to accept a program |
 | `crates/validate`, the check of the machine code | 8,941 lines | miss a mistake in the allocation of registers; it only ever refuses programs |
-| the code between a program and C: calls, libraries, the tables of the loader (`TO_C` in `ci/trusted.py`) | 5,143 lines | read or write anywhere, in a program that calls C or in a library |
+| the code between a program and C: calls, libraries, the tables of the loader (`TO_C` in `ci/trusted.py`) | 5,145 lines | read or write anywhere, in a program that calls C or in a library |
 | `axiom`s in `std/` | 38 | 6 on what memory does, 7 on strings, 9 on `vec.Vec`, 3 on `i64.ctz`; 13 on vector instructions, in a file that only programs with proofs about them import |
 | trusted `builtin`s in `std/` | 485 functions, 27 types; 295 and 12 of them are vectors, about which only the 13 axioms of `std/laws/simd.vow` say something | a signature that promises more than the code does |
 | functions that run in another way on some processors (`crates/lower/src/quick.rs`): CRC, SHA-1, SHA-2, base64 | 6 | another result than the body that the proofs are about. Four of them are, on such a processor, machine code written by hand (`crates/backend/src/crypt`), and a mistake there can also read or write memory that is not its own |
@@ -50,6 +50,9 @@ Also trusted:
 - What that check does not compare. It tries the code of an instruction with 2 to 14 choices of numbers, so a mistake for other numbers only passes
   ([the whole list](internals/validate.md#what-it-does-not-check)). It believes the program that a `match` without a last arm gets no other number, and it takes any end of the program as that of a bounds check. It does not check that an address is
   in bounds, what vector loops compute and do with memory, the runtime, nor the passes before the allocation. Tests alone stand behind all of these.
+- That nothing writes to a constant or a text of the program: the checkers lend them, and the rest rests on the compiler. The first 16 KiB of them are copied when
+  a native program starts and can be written like any other memory. The others are pages of the program file, or a copy on Windows and where the system refuses to map
+  them, and a write to one ends the program. The code that maps them (`map_constants` in `crates/backend/src/x86.rs` and `a64rt.rs`) is a part of the runtime.
 - That no vector, string or `Bytes` has more than 2^40 elements. The allocator gives no block above 2^40 bytes, and each element takes one or more. The laws of
   the library do not say it: `vec.push_is` allows a length up to the largest `i64`. The code generators use it to tell which sums of lengths fit. The interpreter in the tests looks at each length
   that is read.
@@ -62,7 +65,7 @@ Also trusted:
 - Which function runs instead of which, after `compile fn` ([Language](LANGUAGE.md#515-a-function-that-runs-as-another)): both checkers accept the proof and compare
   the types, and the lowering reads the two names from the statement that they checked. For a proof a sum that ends the program is the one that wraps around, so
   no checker says whether `g` can end a program where `f` does not. The lowering does (`E3072`), and it lets nobody replace a function of another package (`E3071`).
-- In a program for Windows, `system.rt` in `crates/backend/src/x86win`: 4,385 lines that do there what the kernel does on Linux.
+- In a program for Windows, `system.rt` in `crates/backend/src/x86win`: 4,391 lines that do there what the kernel does on Linux.
 - In a program for FreeBSD, `system.rt` in `crates/backend/src/x86bsd`: 2,016 lines that turn the calls, structs, flags, signals and errors of Linux into those of FreeBSD, and
   `x86bsd.rs`, which starts the program and its threads. A C compiler has compared their numbers with the headers of FreeBSD 14.5 and 15.2 (`ci/freebsd_constants.py`).
 - In a program that calls C ([FFI](FFI.md)): each `extern "C"` declaration, which `vow check` lists, and the C library itself. A program with `--window` calls C, too: the declarations are those of

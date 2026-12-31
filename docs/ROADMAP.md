@@ -41,11 +41,14 @@ links. The order within a part is not a schedule. Times compared with other lang
 - **Stored pure functions.** `std/fun.vow` stores functions with effects. One that proofs may call would need a rule in both checkers: a type `Fun(A, R)` with
   `Fun.make(E, env, f)` for `f: (ref e: E, a: A) -> R`, where `Fun.call(Fun.make(E, env, f), a)` computes to `f(env, a)`. `E` is a type hidden in a value, so `E` has to be
   smaller than `Fun(A, R)`: with `Fun` itself in the environment a function could call itself, and one that does not end proves anything.
-- **Constants are numbers, texts, data and tables.** There is no list in a list and no `Array`. On ARM64, and below 32 KiB on every processor, a
-  table is copied when the program starts. The compiler takes about 22 KB of memory for each element of one.
+- **A constant has at most about 400,000 numbers.** The kernel gives up after 20 million steps for a declaration. `vow check` takes about 2 KB of memory for each `i64` or text in a
+  list, 5 KB for each `u8` and 11 KB for a row of three numbers. An
+  empty `Array` cannot be written, a list stands only in a constant, and `T.unfold()` says what a table is, but `auto` does not read an element off it. On Windows the constants behind the first 16 KiB
+  are copied when the program starts.
 - **An `f32` outside of vector loops is computed with 64 bits** and a conversion on both sides of each operation. A sum in which each step waits for the last one takes three times as long as with `f64`.
   The code generators have instructions for 32 bits in vectors only.
-- **A field `Half(100)` takes 8 bytes** with `type Half(n: i64) = i64 where self * 2 in 0..n`: what a condition that computes something says is worked out once for a type, for all `n`.
+- **A type argument `Half(100)` takes 8 bytes** with `type Half(n: i64) = i64 where 0 <= self && self * 2 in 0..n`: a field `x: Half(100)` takes one, but the elements of a `vec.Vec(Half(100))` have the
+  layout for all `n`.
 
 ## The library
 

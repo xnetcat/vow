@@ -32,7 +32,7 @@ RELEASES = {
 }
 # The tests that ask the system for something, by package.
 TESTS = {
-    "vow-backend": "ends halves host limits memory par programs room stack stops sys".split(),
+    "vow-backend": "data ends halves host limits memory par programs room stack stops sys".split(),
     "vow-cli": "crypto db dirs freebsd http http2 http_more io net order parallel processors sqlite stack tasks term threads tls websocket work".split(),
 }
 # What the tests use beside the system, from the packages of FreeBSD.

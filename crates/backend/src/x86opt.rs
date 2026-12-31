@@ -2686,7 +2686,6 @@ pub(crate) fn emit(
     let around = Around { uses: &uses, io: &rt.io, place: x86rt::Place::Fixed, fault: rt.fault, handler: true, records: &records };
     let (on_fault, end_of_handler) = (asm.label(), asm.label());
     let mut data = Vec::new();
-    let moves = asm.foreign.is_none() && mac.is_none() && !windows && !bsd;
     let segment = x86rt::segment(&uses, uses.memory || uses.crypt() || uses.secret != 0 || threads.is_some());
     let origin = if windows {
         x86win::ORIGIN
@@ -2717,7 +2716,7 @@ pub(crate) fn emit(
         } else {
             emit_memory_setup(&mut asm, abort_134, program.initial_memory());
         }
-        data = x86::emit_data(&mut asm, program, moves, |asm, at| address(asm, RDI, i64::from(HEAP) + at));
+        data = x86::emit_data(&mut asm, program, |asm, at| address(asm, RDI, i64::from(HEAP) + at));
     }
     x86rt::emit_draw_secret(&mut asm, &uses);
     if uses.crypt() {
@@ -2892,7 +2891,7 @@ pub(crate) fn emit(
         x86bsd::routines(&mut asm);
     }
     // Functions no longer called have no code; nothing refers to them either.
-    x86::emit_data_bytes(&mut asm, program, &data, moves.then_some(origin));
+    x86::emit_data_bytes(&mut asm, program, &data, origin);
     if options.validate {
         let ends = [rt.fault, rt.io.quit, abort_134];
         let gs = asm.gs();

@@ -296,6 +296,11 @@ pub(crate) fn kernel(asm: &mut Asm, number: i64) {
     request(asm, name);
 }
 
+/// Nobody can write to the `rsi` bytes at `rdi` from here on.
+pub(crate) fn protect(asm: &mut Asm) {
+    request(asm, "protect");
+}
+
 /// `futex`, which waits or wakes: `rdi` = the word, `edx` = its value or how many threads, and `r10` = where the time
 /// limit is, or 0.
 pub(crate) fn futex(asm: &mut Asm, wait: bool) {
@@ -580,7 +585,7 @@ mod tests {
             // None of them that a program calls goes round in a circle, and all leave the stack to Windows in time.
             let mut calls: Vec<String> = names.iter().filter(|n| n.starts_with("sys_")).cloned().collect();
             calls.extend(
-                ["say", "pause", "map", "commit", "terminal", "quit", "park", "wake", "launch", "first_block", "processors"]
+                ["say", "pause", "map", "commit", "protect", "terminal", "quit", "park", "wake", "launch", "first_block", "processors"]
                     .map(String::from),
             );
             for name in calls {

@@ -167,6 +167,12 @@ pub(crate) fn start(asm: &mut Asm, uses: &Uses, settings: Settings) {
     request(asm, "start");
 }
 
+/// Nobody can write to the `rsi` bytes at `rdi` from here on.
+pub(crate) fn protect(asm: &mut Asm) {
+    mov_r_imm(asm, RDX, 1, false); // PROT_READ
+    request(asm, "protect");
+}
+
 /// `x86opt::emit_handle_faults`
 pub(crate) fn handle_faults(asm: &mut Asm, handler: Label, threads: bool) {
     asm.address(RDI, handler);
