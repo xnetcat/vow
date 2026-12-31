@@ -855,8 +855,7 @@ fn lower_with(
     if !l.diags.is_empty() {
         return Err(l.diags);
     }
-    // In a component there are no signals.
-    if !l.concurrency.socket || l.fns.host_of_two {
+    if !l.concurrency.socket {
         l.fns.without_limits();
     }
     let mut filled = if view.holes { holes::fill(&mut l.fns, &l.types, &l.imports) } else { Vec::new() };

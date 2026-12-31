@@ -28,10 +28,21 @@ fn sys(op: SysOp, args: Vec<Expr>) -> Expr {
     prim(PrimOp::Sys(op), args)
 }
 
+/// The body of `Io.failed` where nothing waits.
+fn number_only() -> Func {
+    let fb = Fb::new(&[Ty::I64, Ty::I64, Ty::Bool]);
+    let body = sub(int(0), fb.p(1));
+    fb.finish(FAILED, Ty::I64, body)
+}
+
 impl FnTable {
     /// `Io.failed(h, r, writing)`: the number of the error of an operation on `h` that gave `r`, which is negative. After a signal it is `EINTR`
     /// when the operation is to be done again, and `EAGAIN` when its time is over.
     pub(crate) fn failed(&mut self) -> FuncId {
+        // In a component there are no signals, and it imports no clock for them.
+        if self.host_of_two {
+            return self.memo(FAILED, |_, _| number_only());
+        }
         let (block, free) = (self.alloc_known(BLOCK), self.free());
         // (block, what is asked, when it is over)
         let until = self.memo("Io.until", |_, me| {
@@ -92,12 +103,10 @@ impl FnTable {
         })
     }
 
-    /// In a program without sockets nothing has a time limit, and in a component nothing is interrupted. This gives [`FnTable::failed`] a body that says only the number of the error.
+    /// In a program without sockets nothing has a time limit, and this gives [`FnTable::failed`] a body that says only the number of the error.
     pub(crate) fn without_limits(&mut self) {
         if let Some(f) = self.memo.get(FAILED).copied() {
-            let fb = Fb::new(&[Ty::I64, Ty::I64, Ty::Bool]);
-            let body = sub(int(0), fb.p(1));
-            self.define(f, fb.finish(FAILED, Ty::I64, body));
+            self.define(f, number_only());
         }
     }
 }
