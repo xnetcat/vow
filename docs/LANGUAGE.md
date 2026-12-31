@@ -2,7 +2,7 @@
 
 Vow is a programming language written by AI agents. Every program is checked by a small
 dependent type theory before it is compiled, and proofs are ordinary terms of that theory.
-The compiler emits WebAssembly modules and executables for Linux, macOS and Windows on x86-64 and ARM64
+The compiler emits WebAssembly modules and executables for Linux, macOS and Windows on x86-64 and ARM64 and for FreeBSD on x86-64
 directly, with no external toolchain. There is no garbage collector.
 
 This document is the contract between the parser, the checkers and the backends. To learn to
@@ -2711,7 +2711,7 @@ Lowering (`crates/lower`) does this:
 - A `const` of linear type (3.7) is in the memory when the program starts, in the same form as other values of its type but never freed or
   written: in WebAssembly the engine puts it there from the data of the module. In a native program the first 16 KiB of constants and string literals are
   copied when it starts, which takes less time than a system call for them. The rest is not copied on Linux and macOS: its pages in the file become pages of the memory that cannot be
-  written. On Windows it is copied, and its pages are made read-only then. One whose type may be copied
+  written. On Windows and FreeBSD it is copied, and its pages are made read-only then. One whose type may be copied
   is computed when the program is compiled and written where it is used.
 - A `fun.Proc(A, R)` or `fun.Once(A, R)` is one word: `2 k + 1` for a function that place `k` made and that holds
   nothing, otherwise a pointer to `[k][env][captured variables]`. The places are numbered for each pair of
@@ -2753,20 +2753,20 @@ Lowering (`crates/lower`) does this:
 
 ### 9.5 Targets and optimisation
 
-| | `linux-x86_64` | `linux-arm64`, `macos-arm64`, `macos-x86_64` | `windows-x86_64`, `windows-arm64` | `wasm` in Node | `wasm` in a browser |
-|---|---|---|---|---|---|
-| Streams, arguments, environment | yes | yes | yes | yes | those given to `loadVow` |
-| Files and directories | yes | yes | yes | yes | `io.unsupported()` |
-| Locks of files: `fs.lock`, so `std/sqlite.vow` and `std/kv.vow` | yes | yes | yes, with [differences](internals/windows.md) | `io.unsupported()` | `io.unsupported()` |
-| Other programs and terminals: `std/process.vow`, `std/term.vow`, `std/pty.vow` | yes | yes | yes | `io.unsupported()` | `io.unsupported()` |
-| Clocks, random bytes | yes | yes | yes | yes | yes |
-| Waiting | yes | yes | yes | yes | in a worker |
-| Sockets, so `net` and `http` | yes | yes | yes | in workers | `io.unsupported()` |
-| `extern proc` | `E3900` when reached | `E3900` when reached | `E3900` when reached | yes | yes |
-| `extern "C" proc` ([`FFI.md`](FFI.md)) | yes, without threads | yes, on Linux without threads | yes | `E3900` when reached | `E3900` when reached |
-| `export` | in a library (`--emit`) | in a library, but not for `macos-x86_64` | in a library | yes | yes |
-| `spawn`, channels | yes | yes | yes | in workers | in workers, on a page that may share memory |
-| `par let` | in threads | in threads | in threads | runs in order, or in workers (`--threads`) | runs in order, or in workers (`--threads`) |
+| | `linux-x86_64` | `linux-arm64`, `macos-arm64`, `macos-x86_64` | `windows-x86_64`, `windows-arm64` | `freebsd-x86_64` | `wasm` in Node | `wasm` in a browser |
+|---|---|---|---|---|---|---|
+| Streams, arguments, environment | yes | yes | yes | yes | yes | those given to `loadVow` |
+| Files and directories | yes | yes | yes | yes | yes | `io.unsupported()` |
+| Locks of files: `fs.lock`, so `std/sqlite.vow` and `std/kv.vow` | yes | yes | yes, with [differences](internals/windows.md) | yes | `io.unsupported()` | `io.unsupported()` |
+| Other programs and terminals: `std/process.vow`, `std/term.vow`, `std/pty.vow` | yes | yes | yes | yes | `io.unsupported()` | `io.unsupported()` |
+| Clocks, random bytes | yes | yes | yes | yes | yes | yes |
+| Waiting | yes | yes | yes | yes | yes | in a worker |
+| Sockets, so `net` and `http` | yes | yes | yes | yes | in workers | `io.unsupported()` |
+| `extern proc` | `E3900` when reached | `E3900` when reached | `E3900` when reached | `E3900` when reached | yes | yes |
+| `extern "C" proc` ([`FFI.md`](FFI.md)) | yes, without threads | yes, on Linux without threads | yes | `E3900` when reached | `E3900` when reached | `E3900` when reached |
+| `export` | in a library (`--emit`) | in a library, but not for `macos-x86_64` | in a library | no | yes | yes |
+| `spawn`, channels | yes | yes | yes | yes | in workers | in workers, on a page that may share memory |
+| `par let` | in threads | in threads | in threads | in threads | runs in order, or in workers (`--threads`) | runs in order, or in workers (`--threads`) |
 
 `--target wasi` makes a module for hosts of WASI preview 1, such as wasmtime. It has files, streams, clocks, waiting and random bytes
 as `wasm` in Node does. A program that reaches a socket, a `spawn` or a channel is `E3900` there, and a `par let` runs in order
@@ -2786,6 +2786,7 @@ demands of every program for ARM64; a changed byte in it makes the system refuse
 [`internals/arm64.md`](internals/arm64.md) lists the few things of macOS that show through. On an Intel Mac the memory of a program
 grows to 32 GiB at most ([`internals/macos-x86.md`](internals/macos-x86.md)). One for Windows needs Windows 10 (version 1809) or later, on ARM64 Windows 11, and
 libraries of the system only; its default name ends in `.exe`. [`internals/windows.md`](internals/windows.md) says what of Windows shows through.
+One for FreeBSD is static and needs FreeBSD 14.4 or later ([`internals/freebsd.md`](internals/freebsd.md)).
 
 `vow build --target web` writes a page: the module, the JavaScript that runs it and `index.html`
 ([`WEB.md`](WEB.md)). A WebAssembly module needs an engine with multi-value functions, saturating
@@ -2871,7 +2872,7 @@ unless `VOW_THREADS` is set. `vow lsp` uses one thread.
 
 ```sh
 vow check FILE|URL [--window] [--ends] [--waits] [--stack [--most BYTES] [--no-validate]] [--json] [--watch] [--no-cache] [--no-recheck]
-vow build FILE [--target wasm|wasi|wasi2|component|linux-x86_64|linux-arm64|macos-arm64|macos-x86_64|windows-x86_64|windows-arm64] [-o OUT] [--window] [--json] [--no-opt] [--no-simd] [--no-validate] [--counts] [--cpu native|avx2] [--threads] [--small] [--stoppable] [--loader] [--symbols] [--no-cache] [--no-recheck]
+vow build FILE [--target wasm|wasi|wasi2|component|linux-x86_64|linux-arm64|macos-arm64|macos-x86_64|windows-x86_64|windows-arm64|freebsd-x86_64] [-o OUT] [--window] [--json] [--no-opt] [--no-simd] [--no-validate] [--counts] [--cpu native|avx2] [--threads] [--small] [--stoppable] [--loader] [--symbols] [--no-cache] [--no-recheck]
 vow build FILE --emit obj|lib|shared [--target linux-x86_64|linux-arm64|macos-arm64|windows-x86_64|windows-arm64] [-o OUT] [--json] [--no-opt] [--no-simd] [--no-validate] [--cpu native|avx2]
 vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [--threads] [--small]
 vow run FILE|URL [--window] [--no-opt] [--no-simd] [--no-validate] [--cpu native|avx2] [--no-cache] [--no-recheck] [-- ARG...]
@@ -3618,7 +3619,7 @@ code is missing here):
 - In `auto`: a more general statement for an induction than the one that was asked (8.3), division by a number that may be
   negative, products of three unknowns. Floats are opaque to proofs.
 - Protection against deadlock, but for the locks, channels and shapes of `std/order.vow`, and against endless loops in a `proc` that does not say `ends`. Of the stack, only a program whose recursion has a bound is safe (9.1).
-- Native targets other than Linux, macOS and Windows on x86-64 and ARM64; sockets in a browser.
+- Native targets other than Linux, macOS and Windows on x86-64 and ARM64 and FreeBSD on x86-64; sockets in a browser.
 
 ## Reference: every operator, builtin and form
 

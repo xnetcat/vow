@@ -135,6 +135,7 @@ mod wasmpar;
 mod wide;
 mod world;
 mod x86;
+mod x86bsd;
 mod x86c;
 mod x86mac;
 mod x86opt;
@@ -252,12 +253,20 @@ pub enum Target {
     X86_64Macos,
     X86_64Windows,
     Arm64Windows,
+    X86_64FreeBsd,
 }
 
 impl Target {
     /// Those that are programs for a machine.
-    pub const NATIVE: [Target; 6] =
-        [Target::X86_64Linux, Target::Arm64Linux, Target::Arm64Macos, Target::X86_64Macos, Target::X86_64Windows, Target::Arm64Windows];
+    pub const NATIVE: [Target; 7] = [
+        Target::X86_64Linux,
+        Target::Arm64Linux,
+        Target::Arm64Macos,
+        Target::X86_64Macos,
+        Target::X86_64Windows,
+        Target::Arm64Windows,
+        Target::X86_64FreeBsd,
+    ];
 
     /// The one whose programs run where this code runs, if there is one.
     pub fn host() -> Option<Target> {
@@ -268,6 +277,7 @@ impl Target {
             ("macos", "x86_64") => Some(Target::X86_64Macos),
             ("windows", "x86_64") => Some(Target::X86_64Windows),
             ("windows", "aarch64") => Some(Target::Arm64Windows),
+            ("freebsd", "x86_64") => Some(Target::X86_64FreeBsd),
             _ => None,
         }
     }
@@ -287,6 +297,7 @@ impl Target {
             Target::X86_64Macos => "x86-64 macOS",
             Target::X86_64Windows => "x86-64 Windows",
             Target::Arm64Windows => "ARM64 Windows",
+            Target::X86_64FreeBsd => "x86-64 FreeBSD",
         }
     }
 
@@ -579,7 +590,7 @@ pub fn emit_native_and_stack(program: &Program, options: &Options, target: Targe
         Target::Arm64Linux => emit_arm64(program, options, a64rt::Os::Linux, a64::Reach::FULL),
         Target::Arm64Macos => emit_arm64(program, options, a64rt::Os::Mac, a64::Reach::FULL),
         Target::Arm64Windows => emit_arm64(program, options, a64rt::Os::Windows, a64::Reach::FULL),
-        Target::X86_64Macos | Target::X86_64Windows => emit_x86_64(program, options, target),
+        Target::X86_64Macos | Target::X86_64Windows | Target::X86_64FreeBsd => emit_x86_64(program, options, target),
     }
 }
 
@@ -665,10 +676,11 @@ fn emit_x86_64(program: &Program, options: &Options, target: Target) -> Result<N
     let system = match target {
         Target::X86_64Macos => x86::System::Mac(x86mac::Settings::new(options)),
         Target::X86_64Windows => x86::System::Windows(x86win::Settings::new(options)),
+        Target::X86_64FreeBsd => x86::System::FreeBsd(x86bsd::Settings::new(options)),
         _ => x86::System::Linux,
     };
     let intel = |origin: Vec<u32>, emit: &dyn Fn(&Nested) -> Result<Native, BackendError>| match system {
-        x86::System::Linux => nested(origin, options).emit(emit),
+        x86::System::Linux | x86::System::FreeBsd(_) => nested(origin, options).emit(emit),
         // The file says how much `main` needs.
         _ => emit(&nested(origin, options)),
     };

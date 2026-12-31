@@ -85,6 +85,7 @@ fn system(target: Target) -> Option<&'static str> {
         Target::LinuxX86_64 | Target::LinuxArm64 => Some("linux"),
         Target::MacosArm64 | Target::MacosX86_64 => Some("macos"),
         Target::WindowsX86_64 | Target::WindowsArm64 => Some("windows"),
+        Target::FreebsdX86_64 => Some("freebsd"),
     }
 }
 
@@ -162,4 +163,11 @@ pub(crate) fn no_c(checked: &Checked, target: Target, library: &str, symbol: &st
         format!("{what} is a function of C and is reachable at run time, but {} has no C", target.name()),
     )
     .note("build for a native target, or do not call it from `main`")
+}
+
+/// `E3900` for a program that calls C and is built for FreeBSD.
+pub(crate) fn not_on_freebsd(checked: &Checked, library: &str, symbol: &str) -> Diag {
+    let (span, what) = declared(checked, library, symbol);
+    Diag::new(codes::E_UNSUPPORTED_ON_TARGET, span, format!("{what} is a function of C, and a program for FreeBSD cannot call C yet"))
+        .note("build for Linux or macOS, or do not call it from `main`")
 }

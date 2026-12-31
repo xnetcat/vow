@@ -4,7 +4,7 @@
 [![License: Apache-2.0 with LLVM exception](https://img.shields.io/badge/license-Apache--2.0%20WITH%20LLVM--exception-blue)](LICENSE)
 
 Vow is a programming language whose compiler proves that every array index is in range, that no divisor is zero, and that all memory is freed
-exactly once. It finds most of these proofs itself, and it writes executables for Linux, macOS and Windows, WebAssembly and web pages without another compiler or linker.
+exactly once. It finds most of these proofs itself, and it writes executables for Linux, macOS, Windows and FreeBSD, WebAssembly and web pages without another compiler or linker.
 
 It is made for code that AI agents write: when something cannot be proved, the message says what, and for which values it is false.
 
@@ -82,7 +82,7 @@ end at such a sum, but behind `&&` a sum need not have been computed, so no proo
 | [Tests](docs/TESTING.md) | made-up values that shrink when a test fails, a clock and files that a test sets, every order of threads, [benchmarks](docs/TOOLS.md) |
 | [`derive`](docs/DERIVE.md) | JSON, a command line, equality and more from a type; write your own in Vow: it runs in the compiler and cannot reach the system |
 | [Tools](docs/LANGUAGE.md#10-tools) | formatter, packages, [lint, profiler, documentation](docs/TOOLS.md), [language server](docs/EDITORS.md), and for [agents](docs/AGENT_SETUP.md) a guide in the compiler, a skill and `vow mcp` |
-| [Targets](docs/LANGUAGE.md#9-runtime-and-targets) | Linux, macOS and Windows on x86-64 and ARM64, WebAssembly, a browser page; each machine builds for all |
+| [Targets](docs/LANGUAGE.md#9-runtime-and-targets) | Linux, macOS and Windows on x86-64 and ARM64, FreeBSD on x86-64, WebAssembly, a browser page; each machine builds for all |
 
 The [cookbook](docs/COOKBOOK.md) has 30 short programs to copy.
 
@@ -91,7 +91,7 @@ The [cookbook](docs/COOKBOOK.md) has 30 short programs to copy.
 - A sum that does not fit into an `i64` ends the program where nothing proves that it fits. With `overflow prove` in `vow.pkg` it does not compile.
 - A loop may run for ever, and threads may wait for each other for ever.
 - Arithmetic is on `i64`, and on `u64` and `i128` of the library; `u8` to `usize` are ranges of `i64`. There are no methods or exceptions.
-- Nothing proves what a C library does. WebAssembly in a browser has no sockets. A program for Windows has no windows of its own (`--window`). There is no package registry.
+- Nothing proves what a C library does. WebAssembly in a browser has no sockets. A program for FreeBSD cannot call C yet, and one for Windows or FreeBSD has no windows of its own (`--window`). There is no package registry.
 - The cryptography for TLS is written in Vow and tested against OpenSSL, but not audited.
 
 [Roadmap](docs/ROADMAP.md) has what is missing.

@@ -1,7 +1,7 @@
 # The check of the machine code
 
 `crates/validate` compares the finished machine code of a program with the graph that the register allocator was
-given. It does so for x86-64 and ARM64, for programs for Linux, macOS and Windows, programs that call C, and libraries. If the two do not fit, the build ends with `E4120` and writes
+given. It does so for x86-64 and ARM64, for programs for Linux, macOS, Windows and FreeBSD, programs that call C, and libraries. If the two do not fit, the build ends with `E4120` and writes
 nothing.
 
 What is not compared:

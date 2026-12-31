@@ -89,7 +89,7 @@ use crate::x86opt::{
 };
 use crate::x86par::{self, Around, Records, Routine, Threads};
 use crate::x86rt::{self, Labels, Place};
-use crate::{x86c, x86mac, x86win, BackendError, Library};
+use crate::{x86bsd, x86c, x86mac, x86win, BackendError, Library};
 use vow_ir::{Expr, Func, FuncId, ParCall, PrimOp, Program, Ty, CONSTANTS};
 
 /// The address space reserved for the linear memory when the kernel allows it.
@@ -120,6 +120,8 @@ pub(crate) struct Asm {
     pub(crate) mac: Option<x86mac::Mac>,
     /// Only in a program for Windows.
     pub(crate) windows: Option<x86win::Windows>,
+    /// Only in a program for FreeBSD.
+    pub(crate) bsd: Option<x86bsd::Bsd>,
     /// In a library: each distance to its data, by its place in the code, and which byte of the data it is.
     pub(crate) data_refs: Vec<(usize, u64)>,
     /// [`crate::library::is_lent_memory`].
@@ -163,6 +165,8 @@ impl Asm {
     pub(crate) fn bytes(&mut self, b: &[u8]) {
         // Windows would take the numbers of Linux for calls of its own, which are others in every version.
         assert!(self.windows.is_none() || b != [0x0F, 0x05], "a `syscall` in a program for Windows");
+        // The numbers of Linux are other calls on FreeBSD: see `x86bsd::enter_kernel`.
+        assert!(self.bsd.is_none() || b != [0x0F, 0x05], "a `syscall` of Linux in a program for FreeBSD");
         self.code.extend_from_slice(b);
     }
 
@@ -323,6 +327,7 @@ pub(crate) enum System {
     Linux,
     Mac(x86mac::Settings),
     Windows(x86win::Settings),
+    FreeBsd(x86bsd::Settings),
 }
 
 impl System {
@@ -350,6 +355,9 @@ pub(crate) fn emit(
     let mut asm = Asm { anywhere: crate::library::is_lent_memory(program), ..Asm::default() };
     if let System::Windows(settings) = system {
         x86win::start(&mut asm, &uses, settings, program.initial_memory(), library.is_some());
+    }
+    if let System::FreeBsd(settings) = system {
+        x86bsd::start(&mut asm, &uses, settings);
     }
     let mut func_labels: Vec<Label> = program.funcs.iter().map(|_| asm.label()).collect();
     if program.calls_c() {
@@ -395,6 +403,8 @@ pub(crate) fn emit(
             x86mac::memory_setup(&mut asm, Place::Registers, abort_134, program.initial_memory());
         } else if asm.windows.is_some() {
             x86win::memory_setup(&mut asm, Place::Registers, program.initial_memory());
+        } else if asm.bsd.is_some() {
+            x86bsd::memory_setup(&mut asm, Place::Registers, abort_134, program.initial_memory());
         } else {
             emit_memory_setup(&mut asm, abort_134, program.initial_memory());
         }
@@ -484,6 +494,16 @@ pub(crate) fn emit(
     }
     if asm.windows.is_some() {
         x86win::routines(&mut asm, &uses, &rt.io, threads.map(|t| (t, &around)));
+    }
+    if asm.bsd.is_some() {
+        x86bsd::routines(&mut asm);
+    }
+    if asm.bsd.is_some() {
+        emit_data_bytes(&mut asm, program, &data, 0);
+        let need = nested.need(&frames, program, x86bsd::needs(&asm));
+        crate::x86opt::emit_thread_stack(&mut asm, &need, threads);
+        let segment = x86bsd::segment(&asm);
+        return Ok((x86bsd::executable(&asm.finish()?, segment), need));
     }
     let segment = x86rt::segment(&uses, uses.crypt() || uses.secret != 0 || threads.is_some());
     let origin = if asm.foreign.is_some() { x86c::code_address(&asm, segment.is_some()) } else { code_address(segment.is_some()) };
@@ -600,18 +620,23 @@ fn copy(asm: &mut Asm, bytes: usize) {
     asm.bytes(&[0xF3, 0xA4]); // rep movsb
 }
 
+/// Whether the system, Windows or FreeBSD, cannot make a page of the file one of the memory as well.
+fn copies_constants(asm: &Asm) -> bool {
+    asm.windows.is_some() || asm.bsd.is_some()
+}
+
 /// Makes the pages with these `bytes` at `rsi` those at `rdi`, which are new and can be written to.
 fn map_constants(asm: &mut Asm, bytes: usize) {
     let len = ((bytes as u64).next_multiple_of(page(asm)) as u32).to_le_bytes();
     let done = asm.label();
-    if asm.windows.is_some() {
-        // Windows has no call that does it. What is copied can be protected.
+    if copies_constants(asm) {
+        // There is no call that does it. What is copied can be protected.
         asm.bytes(&[0x57]); // push rdi
         copy(asm, bytes);
         asm.bytes(&[0x5F]); // pop rdi
         asm.bytes(&[0xBE]); // mov esi, len
         asm.bytes(&len);
-        return x86win::protect(asm);
+        return if asm.bsd.is_some() { x86bsd::protect(asm) } else { x86win::protect(asm) };
     }
     if x86mac::is_mac(asm) {
         asm.bytes(&[0x57, 0x56]); // push rdi; push rsi
@@ -664,7 +689,7 @@ fn map_constants(asm: &mut Asm, bytes: usize) {
 /// `origin`, or as far into a page.
 pub(crate) fn emit_data_bytes(asm: &mut Asm, program: &Program, labels: &[Label], origin: u64) {
     for ((at, bytes), label) in program.data.iter().zip(labels) {
-        let whole = *at == CONSTANTS && program.constants().is_some() && asm.windows.is_none();
+        let whole = *at == CONSTANTS && program.constants().is_some() && !copies_constants(asm);
         let fill = |asm: &mut Asm| {
             let here = origin + asm.code.len() as u64;
             asm.bytes(&vec![0; (here.next_multiple_of(page(asm)) - here) as usize]);

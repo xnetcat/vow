@@ -195,7 +195,7 @@ pub(crate) fn made(asm: &mut Asm, k: usize) -> Option<(String, Label)> {
     used(asm).made.get(k).cloned()
 }
 
-/// What `bind` in `system.rt` reads.
+/// What `bind_libraries` in `system.rt` reads.
 pub(crate) fn list_of_functions(asm: &mut Asm) -> Vec<u8> {
     x86win::list_of(&used(asm).imports)
 }

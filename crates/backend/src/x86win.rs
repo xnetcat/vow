@@ -47,7 +47,7 @@ mod coff;
 #[cfg(test)]
 mod eval;
 mod foreign;
-mod lang;
+pub(crate) mod lang;
 mod library;
 #[cfg(test)]
 mod locked;

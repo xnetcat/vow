@@ -402,7 +402,7 @@ const USUAL = 0x1000;             // LOAD_LIBRARY_SEARCH_DEFAULT_DIRS: beside th
 
 // Fills the table at `to`. In `list` is the name of each library, and behind it its functions: the place in the table plus 1 in 16 bits, and the name.
 // A number 0 is behind the last function, and an empty name behind the last library.
-fn bind(list, to) {
+fn bind_libraries(list, to) {
   while u8[list] {
     let name = list;
     let library = open_library(name);
@@ -2197,8 +2197,8 @@ fn rename_handle(handle, from, info, slash) {
   let directory = u32[mine] & IS_DIRECTORY && !(u32[mine] & IS_LINK && is_link(handle));
   if slash && !directory { return -ENOTDIR; }
   // Into itself, or over a directory that it is in?
-  if directory && inside(from, to) { return -EINVAL; }
-  if inside(to, from) { return -ENOTEMPTY; }
+  if directory && lies_inside(from, to) { return -EINVAL; }
+  if lies_inside(to, from) { return -ENOTEMPTY; }
   let removed = 0;
   let there = CreateFileW(to, ATTRIBUTES, SHARE, 0, EXISTING, ANY_KIND | LINK_ITSELF, 0);
   if there != -1 {
@@ -2248,7 +2248,7 @@ fn other_capitals(a, b) {
 }
 
 // Whether the path `b` is in the directory `a`, for which capitals and small letters are the same.
-fn inside(a, b) {
+fn lies_inside(a, b) {
   let n = wide_length(a);
   return wide_length(b) > n && u16[b + 2 * n] == '\' && CompareStringOrdinal(a, n, b, n, 1) == 2;
 }
@@ -4072,7 +4072,7 @@ const LAST = 24;
 const STRONG = 32;                // 1 for `write`
 const MARK = 36;
 
-const NEW = 1;                    // it is not certain yet
+const UNSURE = 1;                 // it is not certain yet
 const AWAY = 2;                   // it has been given back, and is taken again if a `write` lock cannot be had
 
 // The first and the last byte that `struct flock` means.
@@ -4246,7 +4246,7 @@ fn strengthen(d, first, last) {
   }
   let new = add(d, first, last, 1);
   if new < 0 { return new; }
-  u32[new + MARK] = NEW;
+  u32[new + MARK] = UNSURE;
   return 0;
 }
 
@@ -4268,7 +4268,7 @@ fn settle(d, e) {
   l = u64[held];
   while l {
     let next = u64[l + NEXT];
-    if u64[l + OWNER] == d && u32[l + MARK] == NEW {
+    if u64[l + OWNER] == d && u32[l + MARK] == UNSURE {
       if e { take_out(l); } else { u32[l + MARK] = 0; }
     }
     l = next;
@@ -5128,9 +5128,9 @@ fn has(set, s) {
   return 0;
 }
 
-const THERE = 0x100;              // the numbers of `WSAPoll`: something to read, but not what is out of band
+const TO_READ = 0x100;            // the numbers of `WSAPoll`: something to read, but not what is out of band
 const ROOM = 0x10;
-const GONE = 2;                   // the other side sends nothing more
+const ENDED = 2;                  // the other side sends nothing more
 
 // Many at once, for as long as `time` says. `WSAPoll` answers where it is asked, so nobody has to search: with `select` that would take a time
 // that grows with the square of their number.
@@ -5178,10 +5178,10 @@ fn watch_all(asked, count, d, end) {
         if waits_in_select(x) && !(u32[x + FLAGS] & CONNECTING) {
           u64[places + 8 * k] = sockets + 1;
           let what = 0;
-          if u16[p + 4] & IN { what = THERE; }
+          if u16[p + 4] & IN { what = TO_READ; }
           if u16[p + 4] & OUT { what = what | ROOM; }
           sockets = question(polled, sockets, u64[x + HANDLE], what);
-          if u32[x + KIND] == SOCKET && u64[x + STOP] { sockets = question(polled, sockets, u64[x + STOP], THERE); }
+          if u32[x + KIND] == SOCKET && u64[x + STOP] { sockets = question(polled, sockets, u64[x + STOP], TO_READ); }
         } else {
           u16[p + 6] = look_once(p, x);
           looks = 1;
@@ -5228,15 +5228,15 @@ fn question(polled, k, s, what) {
 fn answer(x, got, asked) {
   if u32[x + FLAGS] & STOPPED { return asked & OUT | OVER; }
   let so = 0;
-  if got & (THERE | GONE) { so = asked & IN; }
+  if got & (TO_READ | ENDED) { so = asked & IN; }
   if got & ROOM { so = so | OUT; }
-  if got & ~(THERE | ROOM | GONE) { so = asked & (IN | OUT) | ERROR | OVER; }
+  if got & ~(TO_READ | ROOM | ENDED) { so = asked & (IN | OUT) | ERROR | OVER; }
   if SOCKETS && u32[x + KIND] == PAIR && so & IN {
     let one[8];
     if recv(u64[x + HANDLE], one, 1, 2) == 0 { so = so & OUT | OVER; }
   }
   // Nobody reads from this pipe any more. Who only wants to write to a socket hears nothing of the end of what comes from there.
-  if u32[x + KIND] == PAIR && got & GONE && !(asked & IN) {
+  if u32[x + KIND] == PAIR && got & ENDED && !(asked & IN) {
     if u32[x + FLAGS] & 3 == WRITE_ONLY { so = so | ERROR; } else { so = so | OVER; }
   }
   return so;

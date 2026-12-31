@@ -26,7 +26,7 @@ use vow_core::Diag;
 static MEMORY: vow_cli::pool::Pools = vow_cli::pool::Pools;
 
 const TARGETS: &str =
-    "wasm, wasi, wasi2, component, linux-x86_64, linux-arm64, macos-arm64, macos-x86_64, windows-x86_64, windows-arm64 or web";
+    "wasm, wasi, wasi2, component, linux-x86_64, linux-arm64, macos-arm64, macos-x86_64, windows-x86_64, windows-arm64, freebsd-x86_64 or web";
 
 /// `vow run` statuses that are not the program's own.
 const RUN_NOT_BUILT: u8 = 125;
@@ -251,8 +251,8 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
         return Err("--no-validate is an option of --stack: `vow check` makes machine code for nothing else".into());
     }
     let target = args.target.or(Target::host());
-    if args.cpu == Some(Cpu::Avx2) && !matches!(target, Some(Target::LinuxX86_64 | Target::WindowsX86_64)) {
-        return Err("--cpu avx2 is an option of --target linux-x86_64 and --target windows-x86_64".into());
+    if args.cpu == Some(Cpu::Avx2) && !matches!(target, Some(Target::LinuxX86_64 | Target::WindowsX86_64 | Target::FreebsdX86_64)) {
+        return Err("--cpu avx2 is an option of --target linux-x86_64, --target windows-x86_64 and --target freebsd-x86_64".into());
     }
     if args.cpu == Some(Cpu::Native) && target != Target::host() {
         return Err("--cpu native is for a program that runs on this machine, and --target names another one".into());

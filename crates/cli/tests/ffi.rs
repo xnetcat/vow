@@ -262,7 +262,7 @@ proc main() {
 /// Threads of the program call C, which calls back on the same thread: the proc allocates large blocks, which a thread may
 /// keep for itself, calls C again, and what the callers had is still there afterwards.
 #[test]
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 fn threads_call_c_and_are_called_back() {
     let src = r#"
 import "std/vec.vow";
@@ -310,6 +310,49 @@ proc main() {
 }
 "#;
     Project::with_library(src).gives(Some(0), "320400.0\n9000.0\n", "");
+}
+
+/// The same on threads that start while C runs: a proc that C calls divides its work among threads and starts one, and the first thing that
+/// each of these does is a call of C that calls back.
+#[test]
+#[cfg(any(target_os = "macos", windows))]
+fn threads_that_start_within_a_call_back_call_c() {
+    let src = r#"
+import "std/vec.vow";
+import "std/chan.vow";
+extern "C" proc t.each(ghost T: Own, n: c.int, ref data: c.data(T), step: proc(ref data: c.data(T), n: c.int, x: c.float) -> c.int) -> c.long = "test" "each";
+
+proc first(ref data: vec.Vec(i64), n: i64, x: f64) -> i64 { if 0 < vec.len(data) && 0 <= data[0] && data[0] < 1000 { data[0] + 1 } else { 0 } }
+proc work(k: i64) -> i64 {
+  let v = vec.push(vec.new(i64), k);
+  let n = t.each(2, v, first);
+  vec.drop(v);
+  if 0 <= n && n < 10000 { n } else { 0 }
+}
+proc many(from: i64, to: i64) -> i64 {
+  if to - from < 2 { work(from) } else {
+    let middle = from + i64.div(to - from, 2);
+    par let a = many(from, middle), b = many(middle, to);
+    a +% b
+  }
+}
+proc send(c: chan.Sender(i64), k: i64) { chan.put(c, work(k)); chan.close(c); }
+proc outer(ref data: vec.Vec(i64), n: i64, x: f64) -> i64 {
+  let ends(s, r) = chan.new(i64, 1);
+  spawn send(s, 9);
+  let sum = many(0, 100);
+  let last = match chan.recv(r) { got(x) => x, closed => 0 };
+  chan.drop(r);
+  let all = sum +% last;
+  if 0 <= all && all < 100000 { all } else { 0 - 1 }
+}
+proc main() {
+  let v = vec.new(i64);
+  print_line(t.each(3, v, outer));
+  vec.drop(v);
+}
+"#;
+    Project::with_library(src).gives(Some(0), "30360\n", "");
 }
 
 /// The compiler finds out what a number may be from all calls of the program, and divides one that is not negative with
@@ -913,6 +956,9 @@ fn other_targets() {
     let build = |target: &str| p.vow(&["build", "--target", target, "-o", s(&p.0.path("other"))]);
     let out = build("wasm");
     assert!(out.status == Some(1) && out.stderr.contains("error[E3900]"), "{}", out.stderr);
+    let out = build("freebsd-x86_64");
+    let said = "error[E3900]: `t.abs` is a function of C, and a program for FreeBSD cannot call C yet";
+    assert!(out.status == Some(1) && out.stderr.contains(said), "{}", out.stderr);
     for target in ["windows-x86_64", "windows-arm64", "linux-x86_64", "linux-arm64", "macos-arm64", "macos-x86_64"] {
         let out = build(target);
         assert_eq!(out.status, Some(0), "{target}: {}", out.stderr);

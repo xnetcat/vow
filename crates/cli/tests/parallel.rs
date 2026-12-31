@@ -1483,12 +1483,12 @@ proc main() -> i64 {
     let program = built.dir.path("fast");
     let start = std::time::Instant::now();
     // How often a page came from the system, and the size of one.
-    let (faults, page) = if cfg!(target_os = "macos") {
+    let (faults, page) = if cfg!(any(target_os = "macos", target_os = "freebsd")) {
         let o = Command::new("/usr/bin/time").arg("-l").arg(program).stdin(Stdio::null()).output().expect("time");
         assert_eq!(String::from_utf8_lossy(&o.stdout), "210\n");
         let text = String::from_utf8_lossy(&o.stderr).into_owned();
         let line = text.lines().find(|l| l.ends_with("page reclaims")).expect("a line for them").trim();
-        (line.split(' ').next().expect("a word").parse::<u64>().expect("a number"), 16384)
+        (line.split(' ').next().expect("a word").parse::<u64>().expect("a number"), if cfg!(target_os = "macos") { 16384 } else { 4096 })
     } else {
         let mut child = Command::new(program).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("the program starts");
         let mut lines = BufReader::new(child.stdout.take().expect("a pipe")).lines();

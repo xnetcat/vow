@@ -379,8 +379,8 @@ fn constants_and_tables() {
 /// A function that C calls ends the process like a program of its own: with the place in the text, in every kind of file.
 #[test]
 fn a_library_for_c() {
-    if native() == "macos-x86_64" || cfg!(windows) {
-        return; // The first has no libraries, and there is no `cc` on the other.
+    if ["macos-x86_64", "freebsd-x86_64"].contains(&native()) {
+        return; // They have no libraries.
     }
     let text = "export fn t.next(a: i64) -> i64 { a + 1 }\nexport fn t.wraps(a: i64) -> i64 { a +% 1 }\n";
     let c = "#include <stdint.h>\n#include <stdio.h>\nint64_t t_next(int64_t); int64_t t_wraps(int64_t);\n\
@@ -392,13 +392,13 @@ fn a_library_for_c() {
             let built = vow(&[&["build", s(&dir.path("t.vow")), "--emit", kind, "--no-cache"], options].concat());
             assert_eq!(built.status, Some(0), "{}", built.stderr);
             let file = match kind {
+                "obj" if cfg!(windows) => "t.obj",
                 "obj" => "t.o",
+                _ if cfg!(windows) => "t.dll",
                 _ if cfg!(target_os = "macos") => "libt.dylib",
                 _ => "libt.so",
             };
-            let (exe, here) = (dir.path("main"), format!("-Wl,-rpath,{}", s(&dir.path(""))));
-            let linked = run_cmd(Command::new("cc").arg(dir.path("main.c")).arg(dir.path(file)).arg(here).arg("-o").arg(&exe), minute);
-            assert_eq!(linked.status, Some(0), "{}", linked.stderr);
+            let exe = c::program(native(), &dir.path(""), "main", &[&dir.path("main.c"), &dir.path(file)], &[]);
             let out = run_cmd(&mut Command::new(&exe), minute);
             let says = "t.vow:1:35: the sum does not fit into an `i64`\n";
             assert_eq!((out.stdout.as_str(), out.status), ("42 1\n", Some(134)), "{kind} {options:?}: {}", out.stderr);
@@ -412,7 +412,9 @@ fn a_library_for_c() {
 fn every_target_is_built() {
     let dir = files("overflow-targets", &[("main.vow", GROWS)]);
     let (main, to) = (dir.path("main.vow"), dir.path("out"));
-    for target in ["linux-x86_64", "linux-arm64", "macos-arm64", "macos-x86_64", "windows-x86_64", "windows-arm64", "wasm"] {
+    for target in
+        ["linux-x86_64", "linux-arm64", "macos-arm64", "macos-x86_64", "windows-x86_64", "windows-arm64", "freebsd-x86_64", "wasm"]
+    {
         for options in [&[][..], &["--no-opt"]] {
             let args = ["build", s(&main), "--target", target, "-o", s(&to), "--no-cache"];
             let built = vow(&[&args[..], options].concat());

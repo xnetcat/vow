@@ -42,7 +42,7 @@ pub(crate) struct Foreign {
     /// In a library, before and after a function of it that C calls.
     enter: Label,
     leave: Label,
-    /// On Windows: the functions of C, for `bind` in `system.rt`.
+    /// On Windows: the functions of C, for `bind_libraries` in `system.rt`.
     pub(crate) list: Label,
     /// The code of each function of a library that C may call, in their order.
     pub(crate) functions: Vec<Label>,

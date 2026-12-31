@@ -550,7 +550,7 @@ fn out_of_range_addresses_fail_instead_of_wrapping() {
 
 #[test]
 fn programs_without_memory_pay_nothing_for_it() {
-    if matches!(host(), Target::X86_64Windows | Target::Arm64Windows) {
+    if matches!(host(), Target::X86_64Windows | Target::Arm64Windows | Target::X86_64FreeBsd) {
         // What the runtime keeps is in front of the memory there, so every program has some.
         return;
     }

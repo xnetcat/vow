@@ -1,4 +1,4 @@
-//! Functions of C in a program for Windows: the table of pointers to them, which `bind` in `system.rt` fills before the program starts, and
+//! Functions of C in a program for Windows: the table of pointers to them, which `bind_libraries` in `system.rt` fills before the program starts, and
 //! those that the C library of Windows does not have.
 //!
 //! The table of a program is not one that the loader of Windows fills, as that of `system.rt` is. If a library or a function were missing, Windows would
@@ -49,7 +49,7 @@ const NAMES: [(&str, &str); 6] = [
     ("ctime", "_ctime64"),
 ];
 
-/// What `bind` in `system.rt` reads: every library that has functions here, each with their places in the table.
+/// What `bind_libraries` in `system.rt` reads: every library that has functions here, each with their places in the table.
 pub(crate) fn list_of(imports: &Imports) -> Vec<u8> {
     let mut out = Vec::new();
     for (l, library) in imports.libraries.iter().enumerate() {
@@ -125,7 +125,7 @@ pub(crate) fn functions_of_c(asm: &mut Asm, start: Label, calls: bool) {
     if !x86c::is_library(asm) {
         asm.address(RCX, list);
         data(asm, &[0x48, LEA], RDX, TABLE);
-        let bind = routine(asm, "bind");
+        let bind = routine(asm, "bind_libraries");
         asm.call(bind);
     }
     // The start of a library may have changed it.

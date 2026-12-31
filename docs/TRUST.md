@@ -43,7 +43,7 @@ Also trusted:
 - What gives `vow` its own memory: `crates/cli/src/pool.rs`, and for large blocks the system.
 - The compiler after the checkers: lowering, optimiser and code generators. They are tested against an interpreter with random programs. Optimised code has no bounds
   checks, so a mistake there can corrupt memory.
-- Not the allocation of registers for x86-64 and ARM64, on Linux, macOS and Windows alike: [a separate check](internals/validate.md), which runs in all builds [but these](internals/validate.md#the-check-of-the-machine-code), follows the finished machine code and refuses it if a
+- Not the allocation of registers for x86-64 and ARM64, on Linux, macOS, Windows and FreeBSD alike: [a separate check](internals/validate.md), which runs in all builds [but these](internals/validate.md#the-check-of-the-machine-code), follows the finished machine code and refuses it if a
   value is not where it is needed, a call destroys a register that is still in use, a jump goes elsewhere, also by a table, a load or store uses another address or fills the register in another way, a comparison of
   64-bit integers asks something else, a word of the runtime is read from another place, the kind of step that an instruction is for, such as a multiplication, is not in its code,
   or its code gives another result than the instruction means for some chosen numbers.
@@ -68,6 +68,8 @@ Also trusted:
 - In a program for Windows, `system.rt` in `crates/backend/src/x86win`: 4,627 lines that do there what the kernel does on Linux, and the two translations of it to
   machine code (`x86win/lang.rs`, and `x86win/arm64` for ARM64 with the code around it). The check of the registers does not follow these, nor any other part of the runtime. A test runs random
   texts through both and compares what they do, and another one the unwind data with the instructions.
+- In a program for FreeBSD, `system.rt` in `crates/backend/src/x86bsd`: 2,022 lines that turn the calls, structs, flags, signals and errors of Linux into those of FreeBSD, and
+  `x86bsd.rs`, which starts the program and its threads. A C compiler has compared their numbers with the headers of FreeBSD 14.5 and 15.2 (`ci/freebsd_constants.py`).
 - In a component and in a program for WASI 0.2: `crates/lower/src/wasi/two.rs`, which calls the host for files, streams, clocks and sockets, and
   `crates/cli/src/component.rs` and `wit.rs`, which describe the module. A mistake in the first can give a wrong answer, use the file or connection of
   another handle, or write outside of a buffer, but not outside of the memory of the module, which the engine keeps. It relies on the conditions of the builtins in `std/` for the ranges of

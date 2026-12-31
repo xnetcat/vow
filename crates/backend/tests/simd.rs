@@ -311,7 +311,12 @@ fn constants_with_two_halves() {
     // What does not run here is made, since `vow-validate` looks at it then.
     for (_, p) in &programs {
         neon(p, Vectors::Auto);
-        let other = [(Vectors::Avx2, Target::X86_64Linux), (Vectors::Auto, Target::X86_64Windows), (Vectors::Auto, Target::Arm64Windows)];
+        let other = [
+            (Vectors::Avx2, Target::X86_64Linux),
+            (Vectors::Auto, Target::X86_64Windows),
+            (Vectors::Auto, Target::Arm64Windows),
+            (Vectors::Avx2, Target::X86_64FreeBsd),
+        ];
         for (vectors, target) in other {
             vow_backend::emit_native(p, &Options { vectors, ..Options::default() }, target).expect("emit");
         }
