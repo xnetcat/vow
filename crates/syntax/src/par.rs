@@ -108,6 +108,7 @@ impl Walk<'_, '_> {
             | ExprKind::Field { scrut: e, .. }
             | ExprKind::Try { value: e, .. }
             | ExprKind::Condition(e)
+            | ExprKind::List(e)
             | ExprKind::Holds(e) => self.expr(e),
             ExprKind::At { base, index } => self.all([&**base, &**index]),
             ExprKind::Pi { binder, dom, cod } => {

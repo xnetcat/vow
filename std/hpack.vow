@@ -271,93 +271,41 @@ proc hpack.push_text(onto: Str, ref s: Str) -> Str {
 
 // ----- The table -----
 
-// The fields that every table has, from 1 to 61 (RFC 7541, appendix A).
-fn hpack.static_name(i: i64) -> Str {
-  match i {
-    1 => ":authority",
-    2 => ":method",
-    3 => ":method",
-    4 => ":path",
-    5 => ":path",
-    6 => ":scheme",
-    7 => ":scheme",
-    8 => ":status",
-    9 => ":status",
-    10 => ":status",
-    11 => ":status",
-    12 => ":status",
-    13 => ":status",
-    14 => ":status",
-    15 => "accept-charset",
-    16 => "accept-encoding",
-    17 => "accept-language",
-    18 => "accept-ranges",
-    19 => "accept",
-    20 => "access-control-allow-origin",
-    21 => "age",
-    22 => "allow",
-    23 => "authorization",
-    24 => "cache-control",
-    25 => "content-disposition",
-    26 => "content-encoding",
-    27 => "content-language",
-    28 => "content-length",
-    29 => "content-location",
-    30 => "content-range",
-    31 => "content-type",
-    32 => "cookie",
-    33 => "date",
-    34 => "etag",
-    35 => "expect",
-    36 => "expires",
-    37 => "from",
-    38 => "host",
-    39 => "if-match",
-    40 => "if-modified-since",
-    41 => "if-none-match",
-    42 => "if-range",
-    43 => "if-unmodified-since",
-    44 => "last-modified",
-    45 => "link",
-    46 => "location",
-    47 => "max-forwards",
-    48 => "proxy-authenticate",
-    49 => "proxy-authorization",
-    50 => "range",
-    51 => "referer",
-    52 => "refresh",
-    53 => "retry-after",
-    54 => "server",
-    55 => "set-cookie",
-    56 => "strict-transport-security",
-    57 => "transfer-encoding",
-    58 => "user-agent",
-    59 => "vary",
-    60 => "via",
-    61 => "www-authenticate",
-    _ => "",
-  }
-}
+// The fields that every table has, from 1 to 61 (RFC 7541, appendix A). There is no field 0.
+type hpack.Field : Own { field(name: Str, value: Str) }
 
-fn hpack.static_value(i: i64) -> Str {
-  match i {
-    2 => "GET",
-    3 => "POST",
-    4 => "/",
-    5 => "/index.html",
-    6 => "http",
-    7 => "https",
-    8 => "200",
-    9 => "204",
-    10 => "206",
-    11 => "304",
-    12 => "400",
-    13 => "404",
-    14 => "500",
-    16 => "gzip, deflate",
-    _ => "",
-  }
-}
+const hpack.STATIC: vec.Table(hpack.Field, _) = [
+  hpack.Field.field("", ""), hpack.Field.field(":authority", ""),
+  hpack.Field.field(":method", "GET"), hpack.Field.field(":method", "POST"),
+  hpack.Field.field(":path", "/"), hpack.Field.field(":path", "/index.html"),
+  hpack.Field.field(":scheme", "http"), hpack.Field.field(":scheme", "https"),
+  hpack.Field.field(":status", "200"), hpack.Field.field(":status", "204"),
+  hpack.Field.field(":status", "206"), hpack.Field.field(":status", "304"),
+  hpack.Field.field(":status", "400"), hpack.Field.field(":status", "404"),
+  hpack.Field.field(":status", "500"), hpack.Field.field("accept-charset", ""),
+  hpack.Field.field("accept-encoding", "gzip, deflate"), hpack.Field.field("accept-language", ""),
+  hpack.Field.field("accept-ranges", ""), hpack.Field.field("accept", ""),
+  hpack.Field.field("access-control-allow-origin", ""), hpack.Field.field("age", ""),
+  hpack.Field.field("allow", ""), hpack.Field.field("authorization", ""),
+  hpack.Field.field("cache-control", ""), hpack.Field.field("content-disposition", ""),
+  hpack.Field.field("content-encoding", ""), hpack.Field.field("content-language", ""),
+  hpack.Field.field("content-length", ""), hpack.Field.field("content-location", ""),
+  hpack.Field.field("content-range", ""), hpack.Field.field("content-type", ""),
+  hpack.Field.field("cookie", ""), hpack.Field.field("date", ""), hpack.Field.field("etag", ""),
+  hpack.Field.field("expect", ""), hpack.Field.field("expires", ""), hpack.Field.field("from", ""),
+  hpack.Field.field("host", ""), hpack.Field.field("if-match", ""),
+  hpack.Field.field("if-modified-since", ""), hpack.Field.field("if-none-match", ""),
+  hpack.Field.field("if-range", ""), hpack.Field.field("if-unmodified-since", ""),
+  hpack.Field.field("last-modified", ""), hpack.Field.field("link", ""),
+  hpack.Field.field("location", ""), hpack.Field.field("max-forwards", ""),
+  hpack.Field.field("proxy-authenticate", ""), hpack.Field.field("proxy-authorization", ""),
+  hpack.Field.field("range", ""), hpack.Field.field("referer", ""),
+  hpack.Field.field("refresh", ""), hpack.Field.field("retry-after", ""),
+  hpack.Field.field("server", ""), hpack.Field.field("set-cookie", ""),
+  hpack.Field.field("strict-transport-security", ""), hpack.Field.field("transfer-encoding", ""),
+  hpack.Field.field("user-agent", ""), hpack.Field.field("vary", ""), hpack.Field.field("via", ""),
+  hpack.Field.field("www-authenticate", "")
+];
 
 // The entries with a name of `n` bytes, each name once.
 fn hpack.static_with(n: i64) -> Str {
@@ -389,13 +337,10 @@ proc hpack.static_named(ref name: Str) -> i64 {
   let those = hpack.static_with(Str.len(name));
   let r = loop (i: i64 = 0) -> i64 {
     let k = text.byte_at(those, i);
-    if k < 0 {
-      break(0)
+    if k in 0..62 {
+      if name == hpack.STATIC[k].name { break(k) } else { continue(i + 1) }
     } else {
-      let other = hpack.static_name(k);
-      let same = text.compare(name, other) == 0;
-      Str.drop(other);
-      if same { break(k) } else { continue(i + 1) }
+      break(0)
     }
   };
   Str.drop(those);
@@ -414,11 +359,8 @@ proc hpack.static_valued(k: i64, ref value: Str) -> i64 {
   } else {
     let end = k + hpack.values(k);
     loop (i: i64 = k) -> i64 {
-      if i < end {
-        let other = hpack.static_value(i);
-        let same = text.compare(value, other) == 0;
-        Str.drop(other);
-        if same { break(i) } else { continue(i + 1) }
+      if i < end && i in 0..62 {
+        if value == hpack.STATIC[i].value { break(i) } else { continue(i + 1) }
       } else {
         break(0)
       }
@@ -692,8 +634,10 @@ type hpack.Read : Own {
 
 // Entry `i` of both tables; an empty name when there is none.
 proc hpack.name_at(ref t: hpack.Table, i: i64) -> Str {
-  if i < 62 {
-    hpack.static_name(i)
+  if i < 0 {
+    ""
+  } else if i < 62 {
+    Str.clone(hpack.STATIC[i].name)
   } else {
     let k = vec.len(t.v) + 61 - i;
     if k < t.first {
@@ -706,8 +650,10 @@ proc hpack.name_at(ref t: hpack.Table, i: i64) -> Str {
 }
 
 proc hpack.value_at(ref t: hpack.Table, i: i64) -> Str {
-  if i < 62 {
-    hpack.static_value(i)
+  if i < 0 {
+    ""
+  } else if i < 62 {
+    Str.clone(hpack.STATIC[i].value)
   } else {
     let entry(at, name, value) = hpack.entry(t.v, vec.len(t.v) + 61 - i);
     text.slice(t.s, at + name, at + name + value)
@@ -719,12 +665,7 @@ proc hpack.weight_at(ref t: hpack.Table, i: i64) -> i64 {
   if i < 1 {
     0
   } else if i < 62 {
-    let name = hpack.static_name(i);
-    let value = hpack.static_value(i);
-    let n = Str.len(name) + Str.len(value) + 32;
-    Str.drop(name);
-    Str.drop(value);
-    n
+    Str.len(hpack.STATIC[i].name) + Str.len(hpack.STATIC[i].value) + 32
   } else {
     let k = vec.len(t.v) + 61 - i;
     if k < t.first { 0 } else { hpack.weight(hpack.entry(t.v, k)) }

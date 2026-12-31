@@ -808,11 +808,22 @@ pub(crate) struct Asm {
     pub(crate) watch: Option<Watch>,
     /// Which words are no code: the first, and how many.
     data: Vec<(u32, u32)>,
+    /// What comes last, in pages of its own.
+    last: Option<Last>,
     /// The code runs on stacks that others made, with a small guard page behind the end.
     pub(crate) on_any_stack: bool,
     /// This is the code of an instruction of the graph, for mistakes on purpose.
     #[cfg(debug_assertions)]
     pub(crate) within: bool,
+}
+
+/// The constants of a program ([`Asm::pages`]).
+struct Last {
+    label: Label,
+    page: u64,
+    bytes: Vec<u8>,
+    /// Where they start, in words of the code, once that is known.
+    start: u64,
 }
 
 /// What [`Asm::parts`] gives: a label by its number, an instruction, four bytes that are none, or an item.
@@ -852,7 +863,20 @@ impl Asm {
             #[cfg(debug_assertions)]
             within: false,
             data: Vec::new(),
+            last: None,
         }
+    }
+
+    /// These `bytes` at `label`, behind all code and at a multiple of `page`. Nothing else is in their last page if they are `alone`.
+    pub(crate) fn pages(&mut self, label: Label, page: u64, bytes: &[u8], alone: bool) {
+        let mut bytes = bytes.to_vec();
+        bytes.resize(bytes.len().next_multiple_of(if alone { page as usize } else { 4 }), 0);
+        self.last = Some(Last { label, page, bytes, start: 0 });
+    }
+
+    /// Whether [`Asm::pages`] was asked for, and then for which pages.
+    pub(crate) fn page(&self) -> Option<u64> {
+        self.last.as_ref().map(|l| l.page)
     }
 
     pub(crate) fn label(&mut self) -> Label {
@@ -1127,6 +1151,9 @@ impl Asm {
                 grown += u64::from(size[k]);
             }
             start[n] = self.words.len() as u64 + grown;
+            if let Some(last) = &mut self.last {
+                last.start = ((origin + 4 * start[n]).next_multiple_of(last.page) - origin) / 4;
+            }
             // Sizes only grow (those of paddings follow), so this ends.
             let mut stable = true;
             for (k, (_, i)) in self.items.iter().enumerate() {
@@ -1140,7 +1167,7 @@ impl Asm {
                 break;
             }
         }
-        let bytes = 4 * start[n];
+        let bytes = self.last.as_ref().map_or(4 * start[n], |l| 4 * l.start + l.bytes.len() as u64);
         if bytes > most {
             return Err(too_large());
         }
@@ -1158,6 +1185,10 @@ impl Asm {
             debug_assert_eq!(out.len() as u64, 4 * (start[k] + u64::from(size[k])));
         }
         out.extend(self.words[from..].iter().flat_map(|w| w.to_le_bytes()));
+        if let Some(last) = &self.last {
+            out.resize(4 * last.start as usize, 0);
+            out.extend(&last.bytes);
+        }
         if let Some(watch) = self.watch.take() {
             let bound = |l: Label| self.labels[l.0 as usize].0 != UNBOUND;
             watch(&|l| bound(l).then(|| origin + 4 * self.at(l, &start)), origin, &out)?;
@@ -1167,6 +1198,9 @@ impl Asm {
 
     /// Where a label is, in words.
     fn at(&self, l: Label, start: &[u64]) -> u64 {
+        if let Some(last) = self.last.as_ref().filter(|last| last.label.0 == l.0) {
+            return last.start;
+        }
         let (words, items) = self.labels[l.0 as usize];
         assert_ne!(words, UNBOUND, "a label that is referred to has a place");
         // The item before which it stands starts where the words between them end.

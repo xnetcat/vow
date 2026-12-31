@@ -10,7 +10,7 @@ links. The order within a part is not a schedule. Times compared with other lang
   once: a mistake there can make a program do something else than its text, within what its statements promise. The language
   server and the playground do not compare statements.
 - **The checker in Vow knows a part of the core.** [`apps/vcheck`](internals/self.md) is proved to follow written rules for functions, data types and equality.
-  Arithmetic by `auto`, `decreases`, linear values, procs and loops are open, in this order, and `vow check` does not use it.
+  Arithmetic by `auto` is there in part: what has [no plan](internals/self.md#plans) is not judged. `decreases`, linear values, procs and loops are open, in this order, and `vow check` does not use it.
 - **The value of a first argument that a call leaves out is not compared with the text**, which does not say it. Both checkers check that
   the types fit it (LANGUAGE.md 9.6).
 - **Lowering and the optimiser are tested, not proved.** They are tested against a reference interpreter
@@ -41,11 +41,14 @@ links. The order within a part is not a schedule. Times compared with other lang
 - **Stored pure functions.** `std/fun.vow` stores functions with effects. One that proofs may call would need a rule in both checkers: a type `Fun(A, R)` with
   `Fun.make(E, env, f)` for `f: (ref e: E, a: A) -> R`, where `Fun.call(Fun.make(E, env, f), a)` computes to `f(env, a)`. `E` is a type hidden in a value, so `E` has to be
   smaller than `Fun(A, R)`: with `Fun` itself in the environment a function could call itself, and one that does not end proves anything.
-- **Constants are numbers, texts, data and tables.** There is no list in a list and no `Array`. On ARM64, and below 32 KiB on every processor, a
-  table is copied when the program starts. The compiler takes about 22 KB of memory for each element of one.
+- **A constant has at most about 400,000 numbers.** The kernel gives up after 20 million steps for a declaration. `vow check` takes about 2 KB of memory for each `i64` or text in a
+  list, 5 KB for each `u8` and 11 KB for a row of three numbers. An
+  empty `Array` cannot be written, a list stands only in a constant, and `T.unfold()` says what a table is, but `auto` does not read an element off it. On Windows the constants behind the first 16 KiB
+  are copied when the program starts.
 - **An `f32` that is a parameter or a result** of a function that is not made part of its caller is converted to 64 bits and back, and so is one
   in a comparison. In WebAssembly every operation on an `f32` outside of vector loops is one on 64 bits with a conversion on both sides.
-- **A field `Half(100)` takes 8 bytes** with `type Half(n: i64) = i64 where self * 2 in 0..n`: what a condition that computes something says is worked out once for a type, for all `n`.
+- **A type argument `Half(100)` takes 8 bytes** with `type Half(n: i64) = i64 where 0 <= self && self * 2 in 0..n`: a field `x: Half(100)` takes one, but the elements of a `vec.Vec(Half(100))` have the
+  layout for all `n`.
 
 ## The library
 

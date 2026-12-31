@@ -1,0 +1,51 @@
+// The declarations of a program, as the rules speak of them.
+import "term.vow";
+
+// ----- What is declared -----
+
+type tt.Def {
+  missing, // nothing is known, and nothing may mention it
+  given(ty: tt.Term), // believed: an axiom, a builtin, or what was not judged
+  prim(op: i64, ty: tt.Term), // a function of `i64` that computes on numbers (5.2)
+  // A `fn` with the body `b` in the scope of its `n` parameters. `on`: the one it recurses on, or -1.
+  fun(ty: tt.Term, b: tt.Term, n: i64, on: i64),
+  data(ty: tt.Term, n: i64, m: i64), // a type with `n` parameters; the next `m` declarations are its constructors
+  ctor(ty: tt.Term, of: i64, n: i64, m: i64), // of the type number `of`, with `n` parameters and `m` fields
+} derive (eq)
+
+// The last one first. The first one has the number 0.
+type tt.Defs { none, more(d: tt.Def, rest: tt.Defs) }
+
+fn tt.size(l: tt.Defs) -> i64 {
+  match l {
+    none => 0,
+    more(d, rest) => tt.size(rest) + 1,
+  }
+}
+fn tt.find(l: tt.Defs, n: i64) -> tt.Def {
+  match l {
+    none => tt.Def.missing,
+    more(d, rest) => if tt.size(rest) == n { d } else { tt.find(rest, n) },
+  }
+}
+fn tt.Def.known(d: tt.Def) -> Bool {
+  match d {
+    missing => false,
+    _ => true,
+  }
+}
+fn tt.Def.says(d: tt.Def) -> tt.Term {
+  match d {
+    missing => tt.Term.done,
+    given(ty) => ty,
+    prim(_, ty) => ty,
+    fun(ty, _, _, _) => ty,
+    data(ty, _, _) => ty,
+    ctor(ty, _, _, _) => ty,
+  }
+}
+
+// The first declarations of every program (5.2).
+fn tt.i64() -> tt.Term { tt.Term.glob(0) }
+fn tt.bool() -> tt.Term { tt.Term.glob(1) }
+fn tt.truth(b: Bool) -> tt.Term { if b { tt.Term.glob(2) } else { tt.Term.glob(3) } }

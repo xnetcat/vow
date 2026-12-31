@@ -17,6 +17,7 @@ use std::time::Duration;
 use common::{run_cmd, s, vow, Out, TempDir};
 use real::damage::{mutate, pools, rename, Rng, OPS};
 use real::terms::*;
+use vow_core::written::{Reason, Reasons};
 use vow_core::{Arm, AxiomDecl, CtorDecl, DataDecl, Decl, Ends, FnDecl, FnKind, Motive, Mult, Param, Sort, Span, Term, TermRef};
 use vow_recheck::Rechecker;
 
@@ -56,10 +57,20 @@ fn verdicts(out: &str) -> Vec<(String, String, String)> {
     out.lines().filter_map(one).collect()
 }
 
+/// Why each `auto` holds in those of `decls` that the second checker accepts.
+fn reasons(decls: &[Decl]) -> Reasons {
+    let mut second = Rechecker::new();
+    second.note_reasons();
+    for d in decls {
+        let _ = second.add(d);
+    }
+    second.reasons()
+}
+
 fn judge(tag: &str, decls: &[Decl]) -> Vec<(String, String, String)> {
     let dir = TempDir::new(tag);
     let file = dir.path("text.core");
-    let (bytes, left_out) = vow_core::written::write(decls);
+    let (bytes, left_out) = vow_core::written::write(decls, &reasons(decls));
     assert!(left_out.is_empty(), "{left_out:?}");
     std::fs::write(&file, bytes).expect("write");
     let r = check_file(&file);
@@ -171,8 +182,7 @@ fn one_program(p: &real::Program, n: usize, seed: u64) -> Compared {
     for (i, d) in e.decls.iter().enumerate() {
         for _ in 0..wanted[i] {
             let op = OPS[rng.below(OPS.len())];
-            // A proof that is searched for is not in the fragment.
-            let Some(m) = (op != "proof-to-auto").then(|| mutate(&mut rng, d, &pools, op)).flatten() else { continue };
+            let Some(m) = mutate(&mut rng, d, &pools, op) else { continue };
             let only_marks = without_arm_marks(&m) == without_arm_marks(d);
             let m = rename(&m, &format!("{}~m{}", d.name(), made.len()));
             let verdict = second.add(&m).map_err(|e| e.iter().map(|d| d.code).collect::<Vec<_>>().join(","));
@@ -249,7 +259,7 @@ fn param(mult: Mult, ty: TermRef) -> Param {
 
 fn data(name: &str, params: Vec<Param>, sort: Sort, ctors: Vec<(&str, Vec<Param>)>) -> Decl {
     let ctors = ctors.into_iter().map(|(n, fields)| CtorDecl { name: n.into(), fields, span: Span::NONE }).collect();
-    Decl::Data(DataDecl { name: name.into(), params, sort, ctors, ends: None, span: Span::NONE })
+    Decl::Data(DataDecl { name: name.into(), params, sort, ctors, ends: Vec::new(), span: Span::NONE })
 }
 
 fn function(name: &str, params: Vec<Param>, ret: TermRef, body: TermRef) -> Decl {
@@ -501,7 +511,7 @@ fn large_and_deep_terms_end() {
 #[test]
 fn any_bytes_end() {
     let dir = TempDir::new("bytes");
-    let good = vow_core::written::write(&attacks()).0;
+    let good = vow_core::written::write(&attacks(), &Reasons::new()).0;
     let mut texts: Vec<Vec<u8>> = vec![Vec::new(), good[..11].to_vec(), b"vow-core 2\n".to_vec()];
     let mut rng = Rng(0xB17E);
     for i in 0..120 {
@@ -550,12 +560,53 @@ fn core_writes_a_file() {
     assert!(bad.stderr.contains("E2002") && !dir.path("bad.core").exists(), "{}", bad.stderr);
 }
 
+/// The declarations of a program as the second checker gets them.
+fn declarations(file: &str) -> Vec<Decl> {
+    let p = real::Program { name: file.into(), sources: vec![real::read(&repo(file))], file: true };
+    real::elaborate(&p).unwrap_or_else(|| panic!("{file} does not parse")).decls
+}
+
+/// `vow core` has a reason for each `auto` that somebody can meet: the second checker found it on its way.
+#[test]
+fn every_auto_has_its_reason() {
+    fn autos(t: &TermRef, all: &mut HashSet<usize>) {
+        if matches!(**t, Term::Auto { .. }) {
+            all.insert(vow_core::written::address(t));
+        }
+        children(t).iter().for_each(|c| autos(c, all));
+    }
+    for file in ["examples/nat.vow", "examples/bank.vow"] {
+        let decls = declarations(file);
+        let mut all = HashSet::new();
+        decls.iter().for_each(|d| {
+            map_terms(d, &mut |t| {
+                autos(t, &mut all);
+                t.clone()
+            });
+        });
+        let reasons = reasons(&decls);
+        let known: HashSet<usize> = reasons.keys().map(|(at, _)| *at).filter(|at| all.contains(at)).collect();
+        let equal = reasons.values().filter(|r| **r == Reason::Equal).count();
+        let forms = |f: u8| reasons.values().filter(|r| matches!(r, Reason::Facts { form, .. } if *form == f)).count();
+        println!(
+            "{file}: {} of {} with a reason; {equal} equal, by form {:?}",
+            known.len(),
+            all.len(),
+            [forms(0), forms(1), forms(2), forms(3)]
+        );
+        assert!(all.len() > 100 && known.len() == all.len(), "{file}: {} of {} have a reason", known.len(), all.len());
+        assert!(equal > 0 && forms(0) > 0);
+    }
+}
+
 // ----- The rules -----
 
 /// What `vow check` refuses in `text`, a program beside rules.vow: the `fn`s in which it finds errors.
 fn refused_with(text: &str, rules: &str) -> BTreeSet<String> {
     let dir = TempDir::new("forged");
-    std::fs::copy(repo("apps/vcheck/term.vow"), dir.path("term.vow")).expect("copy");
+    for f in common::vow_files(&repo("apps/vcheck")) {
+        std::fs::copy(&f, dir.path(s(Path::new(f.file_name().expect("a name"))))).expect("copy");
+    }
     std::fs::write(dir.path("rules.vow"), rules).expect("write");
     let file = dir.path("forged.vow");
     std::fs::write(&file, text).expect("write");
@@ -591,6 +642,11 @@ fn forged_derivations_fail() {
     let weak = refused_with(text, &rules.replace(place, ""));
     let gone: Vec<&str> = bad.difference(&weak).map(String::as_str).collect();
     assert_eq!(gone, ["bad_data_between", "bad_hidden_arrow"]);
+    let plan = "&& tt.follows(l, ts, tt.picked(g, vs), a, p),";
+    assert_eq!(rules.matches(plan).count(), 1);
+    let weak = refused_with(text, &rules.replace(plan, ","));
+    let gone: Vec<&str> = bad.difference(&weak).map(String::as_str).collect();
+    assert_eq!(gone, ["bad_clash", "bad_cut", "bad_free", "bad_less", "bad_never", "bad_no_steps", "bad_no_variable", "bad_turned"]);
 }
 
 /// Nothing that runs needs laws.vow, so nothing else checks it: among others that `true` and `false` are not equal by these rules.
@@ -638,7 +694,7 @@ fn place(bytes: &[u8], what: &[u8]) -> usize {
 /// A declaration that cannot be read keeps its number, so that no later one gets it, and what a later one rests on is still said.
 #[test]
 fn an_unreadable_declaration_moves_nothing() {
-    let (mut bytes, _) = vow_core::written::write(&from_nothing());
+    let (mut bytes, _) = vow_core::written::write(&from_nothing(), &Reasons::new());
     let whole = verdicts(&report("whole", &bytes).stdout);
     assert!(whole.iter().any(|v| v.1 == "bad" && v.0 == "proved" && v.2 == "uses axioms"), "{whole:?}");
     // Past the first line and the names, then past the first declaration.
@@ -664,7 +720,7 @@ fn an_unreadable_declaration_moves_nothing() {
 /// A name stands for one declaration, and is no line of the report.
 #[test]
 fn names_that_mislead_are_refused() {
-    let (bytes, _) = vow_core::written::write(&from_nothing());
+    let (bytes, _) = vow_core::written::write(&from_nothing(), &Reasons::new());
     let mut twice = bytes.clone();
     let (at, no) = (place(&bytes, b"\x01\0\0\0P"), place(&bytes, b"\x02\0\0\0No"));
     twice.splice(at..at + 5, bytes[no..no + 6].iter().copied());
@@ -672,7 +728,7 @@ fn names_that_mislead_are_refused() {
     assert_eq!(r.status, Some(2), "{}", r.stdout);
     assert!(!r.stdout.contains("proved bad"), "{}", r.stdout);
     for bad in ["bad\nproved x", "bad: uses axioms", "a b", "a\r", "a\u{7f}", "a\u{85}", "\u{202e}a"] {
-        let (bytes, _) = vow_core::written::write(&[data(bad, vec![], Sort::Type(0), vec![])]);
+        let (bytes, _) = vow_core::written::write(&[data(bad, vec![], Sort::Type(0), vec![])], &Reasons::new());
         let r = report("name", &bytes);
         assert_eq!(r.status, Some(2), "{bad:?}: {}", r.stdout);
         assert!(!r.stdout.contains("proved x") && !r.stdout.contains("proved bad"), "{bad:?}: {}", r.stdout);
@@ -694,4 +750,351 @@ fn a_match_rests_on_its_constructors() {
     let of = |name: &str| said.iter().find(|v| v.1 == name).map(|v| (v.0.as_str(), v.2.as_str()));
     assert_eq!(of("g"), Some(("proved", "uses axioms")), "{said:?}");
     assert_eq!(of("same"), Some(("proved", "")), "{said:?}");
+}
+
+// ----- Plans -----
+
+/// The names that begin with `unplanned` are those for which there is no plan.
+#[test]
+fn small_plans_are_followed() {
+    let decls = declarations("crates/cli/tests/vcheck/plans.vow");
+    let all: HashSet<&str> = include_str!("vcheck/plans.vow").lines().filter_map(|l| l.strip_prefix("fn ")?.split('(').next()).collect();
+    let said: Vec<_> = judge("plans", &decls).into_iter().filter(|v| all.contains(&*v.1)).collect();
+    assert_eq!(said.len(), all.len());
+    for (kind, name, why) in said {
+        let want = if name.starts_with("unplanned") { ("not judged", "`auto`") } else { ("proved", "") };
+        assert_eq!((&*kind, &*why), want, "{name}");
+    }
+}
+
+/// `t` in terms of its own, so that a reason for an `auto` in it is for no other.
+fn fresh(t: &TermRef) -> TermRef {
+    let c = children(t);
+    if c.is_empty() {
+        Rc::new((**t).clone())
+    } else {
+        with_children(t, c.iter().map(fresh).collect())
+    }
+}
+
+/// The `auto`s of `t`, from left to right.
+fn autos_of(t: &TermRef, all: &mut Vec<usize>) {
+    if matches!(**t, Term::Auto { .. }) {
+        all.push(vow_core::written::address(t));
+    }
+    children(t).iter().for_each(|c| autos_of(c, all));
+}
+
+/// `b == true` as a type becomes `b == false`, and the other way round.
+fn opposite(t: &TermRef) -> Option<TermRef> {
+    let Term::Eq { ty, lhs, rhs, span } = &**t else { return None };
+    let Term::Global { name, .. } = &**rhs else { return None };
+    let other = match &**name {
+        "Bool.true" => "Bool.false",
+        "Bool.false" => "Bool.true",
+        _ => return None,
+    };
+    Some(Rc::new(Term::Eq { ty: ty.clone(), lhs: lhs.clone(), rhs: gl(other), span: *span }))
+}
+
+/// Plans with changed bytes. They never prove the opposite of what they are for, and what they are for is proved or not judged.
+#[test]
+fn damaged_plans_prove_nothing_false() {
+    let decls = declarations("crates/cli/tests/vcheck/plans.vow");
+    let known = reasons(&decls);
+    let mut rng = Rng(0x91A5);
+    let (mut all, mut said) = (decls.clone(), Reasons::new());
+    for d in &decls {
+        let Decl::Fn(f) = d else { continue };
+        // `never` has facts that cannot hold together, and anything follows from them.
+        if !include_str!("vcheck/plans.vow").contains(&format!("\nfn {}(", f.name)) || &*f.name == "never" {
+            continue;
+        }
+        let body = &f.body;
+        for i in 0..80 {
+            let mut twin = f.clone();
+            let no = opposite(&f.ret).filter(|_| i % 4 != 0);
+            twin.name = format!("{}~{}{i}", f.name, if no.is_some() { "no" } else { "yes" }).as_str().into();
+            twin.ret = no.unwrap_or_else(|| f.ret.clone());
+            let new = fresh(body);
+            let (mut old_autos, mut new_autos) = (Vec::new(), Vec::new());
+            autos_of(body, &mut old_autos);
+            autos_of(&new, &mut new_autos);
+            twin.body = new;
+            for ((at, scope), reason) in &known {
+                let Some(n) = old_autos.iter().position(|a| a == at) else { continue };
+                let mut reason = reason.clone();
+                if let Reason::Facts { plan: Some(plan), .. } = &mut reason {
+                    for _ in 0..i % 5 {
+                        let at = rng.below(plan.len());
+                        match rng.below(4) {
+                            0 => plan[at] = plan[at].wrapping_add(1),
+                            1 => plan[at] = u8::try_from(rng.below(16)).expect("small"),
+                            2 => plan[at] = 255,
+                            _ => plan.truncate(at + 1),
+                        }
+                    }
+                }
+                said.insert((new_autos[n], *scope), reason);
+            }
+            all.push(Decl::Fn(twin));
+        }
+    }
+    let dir = TempDir::new("plans");
+    let file = dir.path("text.core");
+    std::fs::write(&file, vow_core::written::write(&all, &said).0).expect("write");
+    let r = check_file(&file);
+    assert_eq!(r.status, Some(0), "{}", r.stderr);
+    let (mut yes, mut no) = ((0, 0), 0);
+    for (kind, name, _) in verdicts(&r.stdout).iter().filter(|v| v.1.contains('~')) {
+        assert!(kind == "proved" || kind == "not judged", "{kind} {name}");
+        if name.contains("~no") {
+            assert_eq!(kind, "not judged", "{name}");
+            no += 1;
+        } else if kind == "proved" {
+            yes.0 += 1;
+        } else {
+            yes.1 += 1;
+        }
+    }
+    println!("{} still proved, {} not judged; of the opposites {no} not judged", yes.0, yes.1);
+    assert!(yes.0 > 50 && yes.1 > 50 && no > 500, "{yes:?} {no}");
+}
+
+/// Each function of `i64` that computes, as LANGUAGE.md 5.2 has it: `None` for a division by 0.
+fn by_the_language(op: &str, x: i64, y: i64) -> Option<TermRef> {
+    let (a, b) = (i128::from(x), i128::from(y));
+    let truth = |t: bool| Some(gl(if t { "Bool.true" } else { "Bool.false" }));
+    let fits = |r: i128| truth((-(1i128 << 63)..1i128 << 63).contains(&r));
+    // Around 2^64, between the ends.
+    let around = |r: i128| ((r + (1i128 << 63)).rem_euclid(1i128 << 64) - (1i128 << 63)) as i64;
+    let bits = |f: fn(bool, bool) -> bool| (0..64).filter(|i| f(x >> i & 1 == 1, y >> i & 1 == 1)).fold(0u64, |r, i| r | 1 << i) as i64;
+    let far = 1i128 << b.rem_euclid(64);
+    Some(int(match op {
+        "add" | "add_or_stop" | "add_exact" => around(a + b),
+        "sub" | "sub_or_stop" | "sub_exact" => around(a - b),
+        "mul" | "mul_or_stop" | "mul_exact" => around(a * b),
+        "and" => bits(|p, q| p && q),
+        "or" => bits(|p, q| p || q),
+        "xor" => bits(|p, q| p != q),
+        "shl" => around(a * far),
+        "shr_u" => around(a.rem_euclid(1i128 << 64) / far),
+        "shr_s" => around(a.div_euclid(far)),
+        "div" | "rem" if y == 0 => return None,
+        // Toward 0, and the remainder has the sign of `x`.
+        "div" => around(a.signum() * b.signum() * (a.abs() / b.abs())),
+        "rem" => around(a.signum() * (a.abs() % b.abs())),
+        "eq" => return truth(a == b),
+        "lt" => return truth(a < b),
+        "le" => return truth(a <= b),
+        "add_fits" => return fits(a + b),
+        "sub_fits" => return fits(a - b),
+        "mul_fits" => return fits(a * b),
+        _ => panic!("{op}"),
+    }))
+}
+
+/// Every function of `i64` by its name, on numbers and at the ends: the checker proves what the language says that it gives, and no other result.
+#[test]
+fn each_operation_gives_what_the_language_says() {
+    const OPS: [&str; 23] = [
+        "add",
+        "sub",
+        "mul",
+        "and",
+        "or",
+        "xor",
+        "shl",
+        "shr_u",
+        "shr_s",
+        "eq",
+        "lt",
+        "le",
+        "add_fits",
+        "sub_fits",
+        "mul_fits",
+        "add_or_stop",
+        "sub_or_stop",
+        "mul_or_stop",
+        "div",
+        "rem",
+        "add_exact",
+        "sub_exact",
+        "mul_exact",
+    ];
+    let numbers = [
+        (7, 5),
+        (-7, 5),
+        (7, -5),
+        (0, 1),
+        (3, 0),
+        (5, 5),
+        (i64::MAX, 1),
+        (i64::MIN, -1),
+        (i64::MIN, 1),
+        (i64::MAX, 65),
+        (1 << 40, 1 << 23),
+    ];
+    let (mut decls, mut want) = (Vec::new(), BTreeMap::new());
+    for op in OPS {
+        for (i, (x, y)) in numbers.into_iter().enumerate() {
+            let Some(is) = by_the_language(op, x, y) else { continue };
+            let truth = matches!(*is, Term::Global { .. });
+            let mut args = vec![int(x), int(y)];
+            // The proof that the third argument is.
+            if op.ends_with("_exact") {
+                if !matches!(&*by_the_language(&op.replace("exact", "fits"), x, y).expect("a truth value"), Term::Global { name, .. } if &**name == "Bool.true")
+                {
+                    continue;
+                }
+                args.push(refl(gl("Bool"), gl("Bool.true")));
+            } else if ["div", "rem"].contains(&op) {
+                args.push(refl(gl("Bool"), gl("Bool.false")));
+            }
+            let t = || gl(if truth { "Bool" } else { "i64" });
+            let other = match &*is {
+                Term::Int { value, .. } => int(value.wrapping_add(1)),
+                Term::Global { name, .. } => gl(if &**name == "Bool.true" { "Bool.false" } else { "Bool.true" }),
+                _ => panic!("a number or a truth value"),
+            };
+            for (name, value, kind) in [("is", is, "proved"), ("not", other, "refused")] {
+                let name = format!("{op}.{name}{i}");
+                decls.push(function(&name, vec![], eq(t(), app(gl(&format!("i64.{op}")), &args), value.clone()), refl(t(), value)));
+                want.insert(name, kind);
+            }
+        }
+    }
+    let said = judge("operations", &decls);
+    let of: BTreeMap<_, _> = said.iter().map(|v| (v.1.as_str(), v.0.as_str())).collect();
+    let wrong: Vec<_> = want.iter().filter(|(n, k)| of.get(n.as_str()) != Some(*k)).map(|(n, k)| (n, k, of.get(n.as_str()))).collect();
+    assert!(wrong.is_empty() && want.len() > 400, "{} of {}: {wrong:?}", wrong.len(), want.len());
+}
+
+/// `x + 3`, `x - 3` and `x * 3` for an unknown `x`, each written with the three functions that there are for it. A plan for one of the three
+/// results proves it of these, and of nothing else.
+#[test]
+fn a_plan_reads_each_operation_as_the_language_says() {
+    let x = || var(1);
+    let forms = ["", "_or_stop", "_exact"];
+    let results = [
+        ("add", app(gl("i64.add"), &[int(3), x()])),
+        ("sub", app(gl("i64.add"), &[int(-3), x()])),
+        ("mul", app(gl("i64.add"), &[x(), app(gl("i64.add"), &[x(), x()])])),
+    ];
+    let lemma = |form: &str, op: &str, result: &TermRef, name: &str| {
+        let fits = eq(gl("Bool"), app(gl(&format!("i64.{op}_fits")), &[var(0), int(3)]), gl("Bool.true"));
+        let mut args = vec![x(), int(3)];
+        args.extend((form == "_exact").then(|| var(0)));
+        let auto = mk(Term::Auto { span: Span::NONE });
+        let goal = eq(gl("i64"), app(gl(&format!("i64.{op}{form}")), &args), fresh(result));
+        function(name, vec![param(Mult::Many, gl("i64")), param(Mult::Ghost, fits)], goal, auto)
+    };
+    let auto_of = |d: &Decl| match d {
+        Decl::Fn(f) => (vow_core::written::address(&f.body), 2),
+        _ => panic!("a function"),
+    };
+    let right: Vec<Decl> = forms
+        .iter()
+        .flat_map(|f| results.iter().map(move |(op, r)| (f, op, r)))
+        .map(|(f, op, r)| lemma(f, op, r, &format!("{op}{f}")))
+        .collect();
+    let known = reasons(&right);
+    let (mut all, mut said) = (Vec::new(), Reasons::new());
+    for (n, d) in right.iter().enumerate() {
+        let plan = known.get(&auto_of(d)).unwrap_or_else(|| panic!("no reason for {}", d.name()));
+        assert!(matches!(plan, Reason::Facts { plan: Some(_), .. }), "no plan for {}: {plan:?}", d.name());
+        let (made, result) = &results[n % 3];
+        for form in forms {
+            for op in ["add", "sub", "mul"] {
+                let d = lemma(form, op, result, &format!("{}.{op}{form}{n}", if op == *made { "yes" } else { "no" }));
+                said.insert(auto_of(&d), plan.clone());
+                all.push(d);
+            }
+        }
+    }
+    let r = report("meaning", &vow_core::written::write(&all, &said).0);
+    let said = verdicts(&r.stdout);
+    let (yes, no): (Vec<_>, Vec<_>) = said.iter().filter(|v| v.1.contains('.')).partition(|v| v.1.starts_with("yes."));
+    assert!(yes.len() == 27 && yes.iter().all(|v| v.0 == "proved"), "{yes:?}");
+    let no: Vec<_> = no.into_iter().filter(|v| v.1.starts_with("no.")).collect();
+    assert!(no.len() == 54 && no.iter().all(|v| v.0 == "not judged" && v.2 == "`auto`"), "{no:?}");
+}
+
+/// Plans in plans: up to 64 the checker follows them, and beyond it says that it does not judge them, however many there are.
+#[test]
+fn plans_in_plans_end() {
+    let decls = declarations("crates/cli/tests/vcheck/plans.vow");
+    let known = reasons(&decls);
+    let f = decls.iter().find_map(|d| if let Decl::Fn(f) = d { (&*f.name == "order").then_some(f) } else { None }).expect("order");
+    let ((_, scope), reason) = known.iter().find(|((at, _), _)| *at == vow_core::written::address(&f.body)).expect("a reason");
+    let Reason::Facts { plan: Some(plan), .. } = reason else { panic!("no plan") };
+    // The facts, 5 bytes each, and the terms, 4 bytes each.
+    let facts = 1 + usize::from(plan[0]) * 5;
+    let (head, steps) = plan.split_at(facts + 1 + usize::from(plan[facts]) * 4);
+    // `0 <= 0`, or not: then `1 <= 0`, which cannot be.
+    const CUT: [u8; 2] = [14, 0];
+    const WRONG: [u8; 5] = [9, 0, 0, 0, 0];
+    // The condition of the goal, which is the last fact, holds or not.
+    const CASES: [u8; 6] = [15, 0, 0, 0, 0, 0];
+    let first = |n: usize| [CUT.repeat(n), steps.to_vec(), WRONG.repeat(n)].concat();
+    let second = |n: usize| [[&CUT, steps].concat().repeat(n), WRONG.to_vec()].concat();
+    let plans = [
+        ("first64", first(64), true),
+        ("second64", second(64), true),
+        ("first65", first(65), false),
+        ("second65", second(65), false),
+        ("first2000", first(2000), false),
+        ("second2000", second(2000), false),
+        ("cut50000", CUT.repeat(50_000), false),
+        ("cases2000", CASES.repeat(2000), false),
+        ("cases50000", CASES.repeat(50_000), false),
+        // Many steps one after the other: `1 <= 0` is not among them.
+        ("steps1900", [[4u8].repeat(1900), steps.to_vec()].concat(), true),
+        ("steps50000", [4u8].repeat(50_000), false),
+        ("steps_in_cuts", [[4u8].repeat(1500), CUT.repeat(64), [4u8].repeat(3000)].concat(), false),
+    ];
+    // Each in a file of its own: one that ends the program would hide what the others do.
+    for (name, steps, proved) in plans {
+        let mut twin = f.clone();
+        (twin.name, twin.body) = (name.into(), fresh(&f.body));
+        let mut reason = reason.clone();
+        if let Reason::Facts { plan, .. } = &mut reason {
+            *plan = Some([head, &steps].concat());
+        }
+        let said = Reasons::from([((vow_core::written::address(&twin.body), *scope), reason)]);
+        let r = report("nested", &vow_core::written::write(&[Decl::Fn(twin)], &said).0);
+        assert_eq!(r.status, Some(0), "{name}: {} {}", r.stdout, r.stderr);
+        let said = verdicts(&r.stdout);
+        let v = said.iter().find(|v| v.1 == name).unwrap_or_else(|| panic!("{name}"));
+        assert_eq!(v.0, if proved { "proved" } else { "not judged" }, "{name}: {}", v.2);
+    }
+}
+
+/// The deeper an `auto` stands, the fewer steps its plan may have: both take of the same stack.
+#[test]
+fn long_plans_in_deep_terms_end() {
+    let run = || {
+        let (mut all, mut said) = (Vec::new(), Reasons::new());
+        for lets in [0, 500, 1000, 1500, 2000, 2500, 3000, 4000, 5000] {
+            for (i, steps) in [vec![4u8; 50_000], [14u8, 0].repeat(64).into_iter().chain([4; 50_000]).collect()].into_iter().enumerate() {
+                let auto = mk(Term::Auto { span: Span::NONE });
+                said.insert(
+                    (vow_core::written::address(&auto), lets),
+                    Reason::Facts { form: 1, facts: vec![], certificate: vec![], plan: Some([vec![0, 0], steps].concat()) },
+                );
+                let one = |body: TermRef, _| {
+                    let (name, ty, run) = ("x".into(), Some(gl("i64")), vow_core::Run::Here);
+                    mk(Term::Let { mult: Mult::Many, name, ty, val: int(1), body, run, span: Span::NONE })
+                };
+                let goal = eq(gl("Bool"), app(gl("i64.lt"), &[int(5), int(3)]), gl("Bool.true"));
+                all.push(function(&format!("deep{lets}.{i}"), vec![], goal, (0..lets).fold(auto, one)));
+            }
+        }
+        let r = report("deep_plans", &vow_core::written::write(&all, &said).0);
+        assert_eq!(r.status, Some(0), "{} {}", r.stdout, r.stderr);
+        let said: Vec<_> = verdicts(&r.stdout).into_iter().filter(|v| v.1.starts_with("deep")).collect();
+        assert!(said.len() == all.len() && said.iter().all(|v| v.0 == "not judged"), "{said:?}");
+    };
+    // Writing such a term and giving it back takes stack, too.
+    std::thread::Builder::new().stack_size(1 << 30).spawn(run).expect("thread").join().expect("no panic");
 }

@@ -69,7 +69,7 @@ pub fn core(argv: &[String]) -> Result<u8, Failure> {
         return Err(Failure::Rejected(checked.diags.iter().map(|d| render::human(d, &checked.sources, file)).collect()));
     }
     let all = all.borrow();
-    let (bytes, left_out) = vow_core::written::write(all.iter());
+    let (bytes, left_out) = vow_core::written::write(all.iter(), &reasons(&all)?);
     let place = std::path::Path::new(out);
     let inputs = loaded.files.iter().map(|f| std::path::Path::new(f.path.as_str()));
     if std::iter::once(std::path::Path::new(file)).chain(inputs).any(|i| crate::files::same_file(i, place)) {
@@ -81,4 +81,15 @@ pub fn core(argv: &[String]) -> Result<u8, Failure> {
     }
     say!("{out}: {} declarations, {} bytes", all.len(), bytes.len());
     Ok(0)
+}
+
+/// Why each `auto` in `all` holds, as the second checker finds it.
+fn reasons(all: &[Decl]) -> Result<vow_core::written::Reasons, Failure> {
+    let mut second = vow_recheck::Rechecker::new();
+    second.note_reasons();
+    for d in all {
+        let name = d.name();
+        second.add(d).map_err(|e| Failure::Rejected(e.into_iter().map(|e| format!("{name}: {}\n", e.message)).collect()))?;
+    }
+    Ok(second.reasons())
 }

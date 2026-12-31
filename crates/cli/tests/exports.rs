@@ -81,6 +81,78 @@ fn every_kind_of_value() {
     }
 }
 
+/// A library whose constants are pages of its file, and which works on arrays of C, so that its code does not ask whether an address is in
+/// its own memory. Threads of C use both, with an array from the heap and one on the stack.
+#[test]
+fn a_large_table_and_arrays_of_c() {
+    if none_here() {
+        return;
+    }
+    let dir = TempDir::new("table-array");
+    let numbers: Vec<String> = (0..20_000).map(|i| (i * 7919 % 100_003).to_string()).collect();
+    let words: Vec<String> = (0..1000).map(|i| format!("\"word {i}\"")).collect();
+    let src = format!(
+        "import \"std/vec.vow\";
+extern \"C\" proc t.len(ref s: c.string) -> c.ulong = \"c\" \"strlen\";
+const BIG: vec.Table(i64, _) = [{}];
+const WORDS: vec.Table(Str, _) = [{}];
+export proc sum(n: i64, ref a: Array(i64, n)) -> i64 {{
+  for i in 0..n with s: i64 = 0 {{ s +% (if a[i] in 0..20000 {{ BIG[a[i]] }} else {{ -1 }}) }}
+}}
+export proc fill(n: i64, a: Array(i64, n), from: i64) -> Array(i64, n) {{
+  for i in 0..n with a: Array(i64, n) = a {{ let k = from +% i; Array.set(a, i, if k in 0..20000 {{ BIG[k] }} else {{ -1 }}) }}
+}}
+export proc length(i: i64) -> i64 where i in 0..1000 {{ t.len(WORDS[i]) }}
+",
+        numbers.join(", "),
+        words.join(", ")
+    );
+    std::fs::write(dir.path("vow.pkg"), "package t\nversion 0.1.0\nffi\n").expect("write");
+    std::fs::write(dir.path("big.vow"), src).expect("write");
+    let main = dir.path("main.c");
+    let c = r#"#include "big.h"
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+static int64_t want(int64_t i) { return i < 20000 ? i * 7919 % 100003 : -1; }
+static void *run(void *seed) {
+    int64_t near[64], first = (intptr_t)seed * 4321, *far = malloc(30000 * sizeof *far);
+    for (int turn = 0; turn < 20; turn++) {
+        big_fill(64, near, first);
+        big_fill(30000, far, 0);
+        for (int64_t i = 0; i < 64; i++) if (near[i] != want(first + i)) return "near";
+        for (int64_t i = 0; i < 30000; i++) if (far[i] != want(i)) return "far";
+        int64_t sum = 0;
+        for (int64_t i = 0; i < 30000; i++) { sum += want(i); far[i] = i; }
+        if (big_sum(30000, far) != sum) return "sum";
+        for (int64_t i = 0; i < 1000; i++) {
+            char word[16];
+            if (big_length(i) != snprintf(word, sizeof word, "word %d", (int)i)) return "length";
+        }
+    }
+    free(far);
+    return NULL;
+}
+int main(void) {
+    pthread_t threads[4];
+    for (int i = 0; i < 4; i++) pthread_create(&threads[i], NULL, run, (void *)(intptr_t)i);
+    for (int i = 0; i < 4; i++) {
+        void *wrong;
+        pthread_join(threads[i], &wrong);
+        if (wrong) { puts(wrong); return 1; }
+    }
+    puts("fine");
+}
+"#;
+    std::fs::write(&main, c).expect("write");
+    for options in [&[][..], &["--no-opt"], &["--no-simd"]] {
+        let object = emit(&dir, "big.vow", options);
+        let out = run_cmd(&mut Command::new(compile(&dir, &main, &object, "main", &["-O1"])), TIME);
+        assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(0), "fine\n", ""), "{options:?}");
+    }
+}
+
 /// What C does wrong and a function can see ends the process with a message.
 #[test]
 fn wrong_values_end_the_process() {

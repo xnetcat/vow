@@ -91,6 +91,23 @@ pub enum Sort {
     Own,
 }
 
+/// No value of the field `field` of the constructor `ctor` is below `from` or above `to`. Of the number in a refinement that is so by its condition,
+/// of any other field by its type alone, which is a refinement with arguments: `x: Half(100)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Between {
+    pub ctor: u32,
+    pub field: u32,
+    pub from: i64,
+    pub to: i64,
+}
+
+impl DataDecl {
+    /// The ends of a field, if there are some.
+    pub fn between(&self, ctor: usize, field: usize) -> Option<(i64, i64)> {
+        self.ends.iter().find(|b| (b.ctor as usize, b.field as usize) == (ctor, field)).map(|b| (b.from, b.to))
+    }
+}
+
 /// `type name(params) : sort { ctors }`.
 #[derive(Clone, Debug)]
 pub struct DataDecl {
@@ -98,9 +115,9 @@ pub struct DataDecl {
     pub params: Vec<Param>,
     pub sort: Sort,
     pub ctors: Vec<CtorDecl>,
-    /// Of a refinement of `i64`: no value is below the first number or above the second. The kernel finds it where the condition computes
-    /// something, and the second checker proves it again. A source does not say it.
-    pub ends: Option<(i64, i64)>,
+    /// Between which numbers fields are, where a condition computes something. The kernel finds them, and the second checker proves them
+    /// again. A source does not say them.
+    pub ends: Vec<Between>,
     pub span: Span,
 }
 

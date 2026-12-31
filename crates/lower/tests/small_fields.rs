@@ -511,6 +511,9 @@ fn random_records() {
     assert!(found as u64 * 2 >= to - from, "{found}");
 }
 
+/// A refinement whose condition computes something with its parameter.
+const HALF: &str = "type Halved(n: i64) = i64 where 0 <= self && self * 2 in 0..n\n";
+
 /// The bytes that 1000 elements take, `src` declares `T` and `x: T`.
 fn bytes_each(types: &str, value: &str) -> f64 {
     let src = format!(
@@ -564,6 +567,21 @@ fn how_much_an_element_takes() {
         ("type Q = i64 where 0 <= self && self * 2 < 256\ntype P { p(x: Q) }", "P.p(7)", 8),
         ("type Q = i64 where self * 2 in 0..256\ntype P { p(x: Q) }", "P.p(7)", 8),
         ("type Q(n: i64) = i64 where 0 <= self && self + 1 <= n\ntype P { p(x: Q(100)) }", "P.p(7)", 8),
+        // For the number that the field has, also through other conditions and other types.
+        (&format!("{HALF}type P {{ p(x: Halved(100)) }}"), "P.p(49)", 1),
+        (&format!("{HALF}type P {{ p(x: Halved(512)) }}"), "P.p(255)", 1),
+        (&format!("{HALF}type P {{ p(x: Halved(514)) }}"), "P.p(256)", 2),
+        (&format!("{HALF}type P {{ p(x: Halved(8589934592)) }}"), "P.p(4294967295)", 4),
+        (&format!("{HALF}type P {{ p(x: Halved(8589934594)) }}"), "P.p(4294967296)", 8),
+        (&format!("{HALF}const MOST: i64 = 50 * 2;\ntype P {{ p(x: Halved(MOST), y: Halved(MOST + 500)) }}"), "P.p(49, 299)", 4),
+        (&format!("{HALF}type Low(n: i64) = Halved(n) where 3 < self\ntype P {{ p(x: Low(40)) }}"), "P.p(19)", 1),
+        (&format!("{HALF}type Low = Halved(100) where 3 < self\ntype P {{ p(x: Low) }}"), "P.p(49)", 1),
+        // The program makes no `p`.
+        (&format!("{HALF}type P {{ none, p(x: i64, y: u8), q(x: Halved(100), y: Halved(1000)) }}"), "P.q(49, 499)", 4),
+        // Where the field does not say the number, there is one layout for all.
+        (&format!("{HALF}type P(n: i64) {{ p(x: Halved(n)) }}"), "P.p(100, 49)", 8),
+        (&format!("{HALF}type P {{ p(n: i64, x: Halved(n)) }}"), "P.p(100, 49)", 16),
+        (&format!("{HALF}type Two(A: Type) {{ two(a: A, b: A) }}"), "Two.two(Halved(100), 1, 2)", 16),
         // The numbers of a parameter are not looked at: `Below(n)` has one layout.
         ("fn show_all(n: i64, k: i64, ref a: Array(Under(n), k)) -> i64 { k }", "Under.of(3, 2)", 8),
         // Floats of 32 bits, alone, in others and with a condition.
@@ -646,6 +664,29 @@ proc main() {{
     );
     let files: Vec<&str> = FILES.into_iter().chain([&*src]).collect();
     assert_eq!(run_all_files(&files), ("2\n1\n4999999999\n4294967296\n4999999999\n199\n199\n69999\n".into(), 0));
+}
+
+/// A value goes from a field of one width through a function for all bounds to a field of another, and comes back the same.
+#[test]
+fn a_field_for_one_number_is_read_as_any_other() {
+    let src = format!(
+        "{TYPES}{HALF}
+type Has {{ has(small: Halved(512), wide: Halved(140000)) }}
+fn at(n: i64, k: i64, ref a: Array(Halved(n), k), i: i64) -> i64 where 0 <= i && i < k {{ a[i] }}
+fn twice(n: i64, x: Halved(n)) -> i64 {{ x * 2 }}
+proc main() {{
+  let h = Array.new(3, Has.has(255, 69999));
+  let x = h[1];
+  let c: Array(Halved(512), 3) = Array.new(3, x.small);
+  let h = Array.set(h, 0, Has.has(c[2], x.wide));
+  let h = Array.set(h, 1, Has.has(0, 0));
+  io.print_i64(at(c, 1)); io.print_i64(h[0].small); io.print_i64(h[0].wide); io.print_i64(h[1].small); io.print_i64(h[2].small);
+  io.print_i64(twice(512, h[2].small)); io.print_i64(twice(140000, h[2].wide));
+  Array.drop(c); Array.drop(h);
+}}"
+    );
+    let files: Vec<&str> = FILES.into_iter().chain([&*src]).collect();
+    assert_eq!(run_all_files(&files), ("255\n255\n69999\n0\n255\n510\n139998\n".into(), 0));
 }
 
 /// What a condition says about another number called `self`, or about a parameter, is not said about the number in the field.

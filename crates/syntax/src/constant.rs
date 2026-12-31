@@ -15,7 +15,7 @@ pub(crate) fn unknown<'e>(name: &str, value: &'e Expr, globals: &Globals, vis: V
             ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Float(_) | ExprKind::Str(_) => continue,
             // Proofs and types that were left out, and what is an error by itself.
             ExprKind::Auto | ExprKind::LeftOut | ExprKind::Global(_) | ExprKind::Hole => continue,
-            ExprKind::Neg { operand, .. } | ExprKind::Not { operand, .. } => {
+            ExprKind::Neg { operand, .. } | ExprKind::Not { operand, .. } | ExprKind::List(operand) => {
                 open.push(operand);
                 continue;
             }

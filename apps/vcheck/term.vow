@@ -25,6 +25,7 @@ type tt.Term {
   arm(c: i64, n: i64, b: tt.Term, rest: tt.Term), // the constructor `c`; `b` binds its `n` fields, and then the equation
   done, // no more arms; anywhere else it has no meaning
   alien(what: i64), // what these rules say nothing about
+  unsaid, // `auto`, a proof without a word of why (8.1)
 } derive (eq)
 
 // Every term is equal to itself, and two that `tt.Term.eq` finds equal are the same.
@@ -90,6 +91,7 @@ fn tt.Term.eq_refl(a: tt.Term) -> tt.Term.eq(a, a) {
     },
     done => auto,
     alien(w) => auto,
+    unsaid => auto,
   }
 }
 
@@ -203,6 +205,10 @@ fn tt.Term.eq_true(a: tt.Term, b: tt.Term) -> Eq(tt.Term, a, b) where tt.Term.eq
       alien(w2) => auto,
       _ => auto,
     },
+    unsaid => match b {
+      unsaid => auto,
+      _ => auto,
+    },
   }
 }
 
@@ -272,6 +278,7 @@ fn tt.shift(t: tt.Term, by: i64, from: i64) -> tt.Term {
     arm(c, n, b, rest) => tt.Term.arm(c, n, tt.shift(b, by, from + n), tt.shift(rest, by, from)),
     done => tt.Term.done,
     alien(what) => tt.Term.alien(what),
+    unsaid => tt.Term.unsaid,
   }
 }
 
@@ -308,6 +315,7 @@ fn tt.open(t: tt.Term, s: tt.Term, n: i64, at: i64) -> tt.Term {
     arm(c, m, b, rest) => tt.Term.arm(c, m, tt.open(b, s, n, at + m), tt.open(rest, s, n, at)),
     done => tt.Term.done,
     alien(what) => tt.Term.alien(what),
+    unsaid => tt.Term.unsaid,
   }
 }
 

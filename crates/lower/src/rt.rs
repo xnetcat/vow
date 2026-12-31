@@ -56,6 +56,10 @@
 //! quick lists hold, knows how much they take. A program without such literals starts with
 //! memory that is all zero.
 //!
+//! The first [`NEAR`] bytes of these blocks and of those of constants (`constant.rs`) are copied into the memory when a program starts. In a
+//! native program the others lie from [`CONSTANTS`] on, in pages that are those of the file and that nobody can write to, and the
+//! heap begins behind them.
+//!
 //! # Quick lists
 //!
 //! `rt.free` does not make a block below [`SMALL_LIMIT`] free: it puts it in front of the
@@ -160,7 +164,7 @@ pub(crate) use vec::vec_stride;
 use std::collections::{HashMap, HashSet};
 
 use crate::types::{Cell, Place, Types};
-use vow_ir::{Expr, Func, FuncId, Lanes, LocalId, MatchArm, PrimOp, Simd, SimdOp, Ty, TypeId};
+use vow_ir::{Expr, Func, FuncId, Lanes, LocalId, MatchArm, PrimOp, Simd, SimdOp, Ty, TypeId, CONSTANTS, INITIAL_MEMORY};
 
 use crate::narrow::Narrow;
 
@@ -177,6 +181,9 @@ pub const QUICK_BASE: i64 = CLASS_BASE + 8 * CLASSES;
 /// With one thread, the room of a [`rest`]. (With several every one has its own.)
 pub const ROOM: i64 = 3456;
 pub const HEAP_START: i64 = ROOM + rest::ROOM_BYTES;
+/// So many bytes of constants are copied when a native program starts. Below that a copy takes less time than the system call that maps pages, and
+/// the file has no padding in front of them.
+const NEAR: usize = 16 << 10;
 /// The number of size classes: 64 exact ones (the first two unused) and 8 for each of the
 /// doublings from 2^10 to 2^40.
 pub const CLASSES: i64 = 64 + 8 * 31;
@@ -469,6 +476,9 @@ pub(crate) struct FnTable {
     memo: HashMap<String, FuncId>,
     /// The blocks of the static strings, from [`FnTable::heap_start`] on, and the address of each.
     statics: Vec<u8>,
+    /// Those that lie from [`CONSTANTS`] on, once there are [`NEAR`] bytes of the others, and whether any may.
+    constants: Vec<u8>,
+    pub apart: bool,
     static_strs: HashMap<Vec<u8>, i64>,
     /// The program has threads: allocate as [`shared`] says.
     pub threaded: bool,
@@ -1165,28 +1175,39 @@ impl FnTable {
     /// The address of a static block with the content `bytes`, behind a word with its size as on
     /// the heap.
     pub(crate) fn static_block(&mut self, bytes: &[u8]) -> i64 {
-        let start = self.statics.len();
         // A multiple of 32 bytes, so that blocks of that size on the heap still lie in one
         // cache line each.
-        let end = (start + 8 + bytes.len()).next_multiple_of(32);
-        self.statics.extend_from_slice(&((end - start) as i64).to_le_bytes());
-        self.statics.extend_from_slice(bytes);
-        self.statics.resize(end, 0);
-        self.heap_start() + start as i64 + 8
+        let size = (8 + bytes.len()).next_multiple_of(32);
+        let (first, blocks) = if self.apart && self.statics.len() + size > NEAR {
+            (CONSTANTS, &mut self.constants)
+        } else {
+            (self.heap_start(), &mut self.statics)
+        };
+        let start = blocks.len();
+        blocks.extend_from_slice(&(size as i64).to_le_bytes());
+        blocks.extend_from_slice(bytes);
+        blocks.resize(start + size, 0);
+        first + start as i64 + 8
     }
 
     /// What the memory holds when the program starts: nothing, or the static strings and the
     /// heap top after them. Called when everything is lowered and so all of them are known.
     pub(crate) fn data(&mut self) -> Vec<(i64, Vec<u8>)> {
-        if self.statics.is_empty() {
+        if self.statics.is_empty() && self.constants.is_empty() {
             return Vec::new();
         }
-        let start = self.heap_start() + self.statics.len() as i64;
+        let start = match self.constants.len() as i64 {
+            0 => self.heap_start() + self.statics.len() as i64,
+            n => (CONSTANTS + n + INITIAL_MEMORY - 1) & -INITIAL_MEMORY,
+        };
         if let (Some(id), false) = (self.memo.get("rt.more").copied(), self.threaded) {
             let more = self.more_from(start);
             self.define(id, more);
         }
-        vec![(HEAP_TOP, start.to_le_bytes().to_vec()), (self.heap_start(), self.statics.clone())]
+        let mut data = vec![(HEAP_TOP, start.to_le_bytes().to_vec())];
+        let (near, far) = (std::mem::take(&mut self.statics), std::mem::take(&mut self.constants));
+        data.extend([(self.heap_start(), near), (CONSTANTS, far)].into_iter().filter(|(_, bytes)| !bytes.is_empty()));
+        data
     }
 
     /// `rt.str_grow(s, need) -> Str`: `s` with room for `need` bytes and at least twice as many

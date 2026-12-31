@@ -101,7 +101,7 @@ sort         := "Type" ("(" INT ")")? | "Own"
 fn_decl      := ("export" | "compile")? "fn" path "(" param,* ")" "->" lent? expr where? ("decreases" expr)? block
               | "export"? "proc" path "(" param,* ")" ("->" lent? expr)? where? ("needs" need,+)? ends? block
 ends         := "ends" ("by" expr)? | "forever"      whether a proc ends, 5.12
-const_decl   := "const" path ":" expr "=" (expr | "[" expr,* "]") ";"      the value of a constant, 3.7
+const_decl   := "const" path ":" expr "=" expr ";"      the value of a constant, in which "[" expr,* "]" is a list, 3.7
 service_decl := "service" path params? "{" op,* "}"
 op           := IDENT "(" param,* ")" ("->" expr)? ("where" condition)? ("=" path)?
 interface_decl := "interface" path "(" param ")" bounds? "{" member* "}"
@@ -447,11 +447,41 @@ proc main() {
 
 `vec.Table(T, n)` is a refinement (5.11) of `vec.Vec(T)`: every function that borrows a vector takes one, and its type says the length,
 so `auto` proves the bounds of an index. For `_` the compiler counts the elements; a number that is not theirs is `E0127`. Elements are
-values of any type that a constructor or a literal can make, not lists.
+values of any type that a constructor, a literal or a list can make. A list may also stand in a constructor, and be an `Array(T, n)`:
+
+```vow
+import "std/vec.vow";
+
+type State : Own { state(name: Str, next: vec.Vec(i64)) }
+
+const STATES: vec.Table(State, _) = [State.state("start", [1, 2]), State.state("middle", [2]), State.state("end", [])];
+const ROWS: vec.Table(vec.Vec(i64), _) = [[1], [2, 3], []];
+const GRID: vec.Table(vec.Table(i64, _), _) = [[1, 2, 3], [4, 5, 6]];
+const DAYS: Array(i64, _) = [31, 28, 31, 30];
+
+fn cell(row: i64, column: i64) -> i64 where row in 0..2, column in 0..3 { GRID[row][column] }
+
+proc main() {
+  for s in STATES { print_line($"{s.name}: {vec.len(s.next)}"); }
+  print_line(cell(1, 2) + DAYS[1]);
+}
+// prints: start: 2
+// prints: middle: 1
+// prints: end: 0
+// prints: 34
+```
+
+Lists of different lengths in a list are `vec.Vec(T)`, and their lengths have to be tested before an index. As `vec.Table(T, _)` they all have the same length,
+and `auto` knows it. A `_` in the type of the elements is the number of elements of the first list that is written for that type. An
+element that is written in another way does not count: the first `_` is 3 in `const G: vec.Table(vec.Vec(vec.Table(i64, _)), _) = [[], [vec.table_3(1, 2, 3), [4, 5, 6]]];`, because of
+`[4, 5, 6]`. If no list is written for the type, the length has to be: `vec.Table(vec.Table(i64, 3), _)`. A list in parentheses is a list.
+An `Array` has at least one element. A list stands only in the value of a constant. One constant can have about 400,000
+numbers of the type `i64`, 250,000 of a type with a condition such as `u8`, or 100,000 rows of three; with more the checkers give up (`E2038`). In a field whose type is a
+parameter or another name for the type of an array, an array is written `vec.table_array([1, 2])`.
 
 *Constants belong to the program.* A constant whose type is linear, such as a table, a `Str` or a `Planet`, has no owner, so it can only be
 lent: it is a view (7.5) that is a part of nothing else, and where a value is needed it is `E2050`. `vec.clone` and `Str.clone` make a copy that a function owns. Such a constant is a part of the program file
-(9.3). The equations of a table do not unfold by themselves, because a long one would slow every proof about it down; `ghost let _ = PRIMES.unfold();`
+(9.3). The equations of a constant with a list in it do not unfold by themselves, because a long one would slow every proof about it down; `ghost let _ = PRIMES.unfold();`
 gives the one that says what is in it (8.1).
 
 **Elements.** `a[i]` is `Array.get(T, n, a, i)`, `vec.at(T, v, i)`, `Str.byte(s, i)`, `Bytes.get`,
@@ -557,7 +587,7 @@ declaration for which the kernel has to write more than 1,000,000 parts in all, 
 What a computation makes is limited by the steps alone. A declaration that uses up all 20,000,000 can take about 1 GB: with `fn e1(x: i64) -> i64 { e0(x) +% e0(x) }` and so on up to `e22`, a proof about `e22(x)` does.
 
 The second checker has 40,000,000 steps for a declaration (`E2691`), and its steps nest at most 200,000 deep (`E2690`). The message says what to do: split the declaration, or state in between what a
-part of it computes to.
+part of it computes to. `E2691` also says that the solver has a proof that the second checker cannot follow, because it has too many steps or too large numbers: state a step of it in front of it.
 
 ## 4. Modules and packages
 
@@ -2350,7 +2380,8 @@ enumerates paths, on 60,000 random terms; the second checker has the rule in `cr
 
 ### 8.1 Arithmetic automation: `auto`
 
-`auto` is a proof found by the arithmetic solver (`crates/arith`, part of the trusted base). It
+`auto` is a proof found by the arithmetic solver (`crates/arith`). The first checker believes the solver. The second one asks it for a
+**certificate**, a list of steps such as "2 times this fact plus that one", and accepts the proof only when its own reader follows each step to a contradiction. It
 must be checked against a known goal. The goal and every hypothesis in scope are put in normal
 form. A **fact** is an equation or comparison of `i64` terms (`Eq(Bool, c, true)`,
 `Eq(Bool, c, false)` with `c` made of `i64.eq`, `i64.lt`, `i64.le`, `&&`, `||` and `!`, or
@@ -2382,8 +2413,9 @@ makes a wrong message and proves nothing.
 `auto` is accepted when the solver proves that the goal follows from the facts among the
 hypotheses for every assignment of 64-bit values to the unknowns, under the wrapping semantics of
 5.2. The solver is sound and incomplete. It is first given the hypotheses nearest the goal, then
-more, and finally all of them; each attempt uses a subset of the real hypotheses, so whatever it
-proves follows from the full set. A branch condition is a hypothesis in the branch (`if c with h`
+more, up to all that share an unknown with it, directly or through others. The rest can prove it
+only by contradicting each other, which is asked last. Each attempt uses a subset of the real
+hypotheses, so whatever it proves follows from the full set. A branch condition is a hypothesis in the branch (`if c with h`
 names it; `auto` uses it anyway).
 
 | It decides over | |
@@ -2414,7 +2446,8 @@ diagnostic says so, and a `ghost let` with a step in between helps. Facts that d
 be in scope: they only cost steps. That the proof does not matter is sound because `Eq(Bool, a, b)`
 has at most one value (`sort.same_proof` in `std/sort.vow` for `b = true`). The rules and their
 arguments are at the top of `crates/arith/src/lib.rs`; its tests compare it with an exhaustive check
-on narrow widths and with random values on 64 bits.
+on narrow widths and with random values on 64 bits. The steps of a certificate are listed at the top of `crates/recheck/src/certificate.rs`. That file and those
+beside it share no code with the solver.
 
 ### 8.2 Laws and fields
 
@@ -2664,8 +2697,9 @@ Lowering (`crates/lower`) does this:
   and `self - 48 in 0..10` take one byte. Both checkers prove the ends. In a condition `*` and `+` wrap around, so `where self * 2 < 256` takes 8 bytes: 2^62 is such a number, also with
   `0 <= self`. `-2^63` is one for `self * 2 in 0..256`. Say `self in 0..128`.
 - In `type Below(n: i64) = i64 where self in 0..n` the end is a parameter, which can be known only at run time, so a `Below(n)` takes 8 bytes with every `n`: a function may work on an
-  `Array(Below(n), k)` for all of them. A field that is declared as `x: Below(100)` takes one byte, because it is 100 for everybody. This is so for conditions of comparisons alone: with
-  `where self * 2 in 0..n` such a field takes 8 bytes.
+  `Array(Below(n), k)` for all of them. A field that is declared as `x: Below(100)` takes one byte, because it is 100 for everybody. With
+  `type Half(n: i64) = i64 where 0 <= self && self * 2 in 0..n` a field `x: Half(100)` takes one byte, too: the solver is asked for the 100, and both checkers prove the ends. A field
+  `x: Half(m)` with a parameter or another field `m` takes 8 bytes, and so does one whose type is a parameter that is `Half(100)`.
 - An `f32` ([`FLOATS.md`](FLOATS.md#f32)) takes 4 bytes, and so does a field `x: f64` of a type that has `ghost p: Eq(f64, F32s.round(x), x)` as a field, too.
 - A `box.Box(T)` is a pointer to a block with the value, and an `arc.Arc(T)` one to a block with a lock, the count and the value.
 - In registers, on the stack and as arguments numbers have 64 bits.
@@ -2675,8 +2709,9 @@ Lowering (`crates/lower`) does this:
 - A `vec.Vec(T)` is one word, a pointer to `[length][capacity][elements]`; the empty vector is a
   pointer to a constant.
 - A `const` of linear type (3.7) is in the memory when the program starts, in the same form as other values of its type but never freed or
-  written: in WebAssembly the engine puts it there from the data of the module. On x86-64 Linux the pages of the file with it become pages of the memory
-  when there are at least 32 KiB of such data; less, and on ARM64, is copied when the program starts. One whose type may be copied
+  written: in WebAssembly the engine puts it there from the data of the module. In a native program the first 16 KiB of constants and string literals are
+  copied when it starts, which takes less time than a system call for them. The rest is not copied on Linux and macOS: its pages in the file become pages of the memory that cannot be
+  written. On Windows it is copied, and its pages are made read-only then. One whose type may be copied
   is computed when the program is compiled and written where it is used.
 - A `fun.Proc(A, R)` or `fun.Once(A, R)` is one word: `2 k + 1` for a function that place `k` made and that holds
   nothing, otherwise a pointer to `[k][env][captured variables]`. The places are numbered for each pair of
@@ -2772,7 +2807,7 @@ uses memory of C, where they would say nothing, such a program is `E3015` ([`FFI
 
 A declaration is *verified* only when the kernel and the second checker (`crates/recheck`, written
 separately from this document) both accept it. The second checker re-checks the kernel's elaborated
-form, ownership included. `--no-recheck` turns it off.
+form, ownership included. For arithmetic it reads the steps of the proof (8.1). With `--no-recheck`, which turns it off, the solver is believed.
 
 The parser and the elaborator run only once, and what they get wrong both checkers would check. So the second checker
 reads the *statement* of each declaration again from its file, with a parser of its own (`crates/recheck/src/read.rs`),
@@ -3471,7 +3506,7 @@ code is missing here):
 | `E2660` | A member of a `rec` group that is a `fn` without a measure, or not of the same kind as the others |
 | `E2661` | An argument for a member of an interface that is not the one of the type, or a function recorded as a member that has another type |
 | `E2690` | Terms nested beyond the rechecker's limit; not verified |
-| `E2691` | The reduction budget ran out; not verified |
+| `E2691` | The reduction budget ran out, or a proof of the solver is too long to be followed; not verified |
 | `E2700` | A thread whose stack has no bound, with `vow check --stack --most` |
 | `E2701` | A thread that may need more stack than `vow check --stack --most` allows |
 | `E2702` | A proc that says that it ends, or that only its loops go on `forever`, and does something of which that is not known |

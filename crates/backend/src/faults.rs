@@ -115,6 +115,9 @@ pub enum Fault {
     Unasked,
     /// An operation on floats of 32 bits is the one on 64.
     Width,
+    /// No mistake of the compiler: the system refuses to map the pages of the constants, because the program asks for something that
+    /// there is not. It has to run as always.
+    Refused,
 }
 
 /// Those that are made in programs.

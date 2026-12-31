@@ -2,6 +2,10 @@
 // what the function of `term.vow` with the same name does.
 import "term.vow";
 
+// Where in the file the reason of an `auto` stands. No term says it, so all places are the same.
+type tt.Place { place(at: i64) }
+fn tt.Place.eq(a: tt.Place, b: tt.Place) -> Bool { true }
+
 type tt.Tree : Own {
   var(i: i64),
   glob(n: i64),
@@ -19,6 +23,7 @@ type tt.Tree : Own {
   arm(c: i64, n: i64, b: tt.Tree, rest: tt.Tree),
   done,
   alien(what: i64),
+  unsaid(at: tt.Place), // `auto`
 } derive (free, clone, eq)
 
 fn tt.of(ref t: tt.Tree) -> tt.Term {
@@ -41,6 +46,7 @@ fn tt.of(ref t: tt.Tree) -> tt.Term {
     arm(c, n, b, rest) => tt.Term.arm(c, n, tt.of(b), tt.of(rest)),
     done => tt.Term.done,
     alien(what) => tt.Term.alien(what),
+    unsaid(_) => tt.Term.unsaid,
   }
 }
 
@@ -106,6 +112,7 @@ fn tt.Tree.clone_is(ref t: tt.Tree) -> Eq(tt.Term, tt.of(tt.Tree.clone(t)), tt.o
     },
     done => auto,
     alien(what) => auto,
+    unsaid(_) => auto,
   }
 }
 
@@ -220,6 +227,10 @@ fn tt.Tree.eq_is(ref a: tt.Tree, ref b: tt.Tree) -> Eq(tt.Term, tt.of(a), tt.of(
       alien(what2) => auto,
       _ => auto,
     },
+    unsaid(_) => match b {
+      unsaid(_) => auto,
+      _ => auto,
+    },
   }
 }
 
@@ -253,6 +264,7 @@ fn tt.Tree.shift(ref t: tt.Tree, by: i64, from: i64) -> tt.Tree {
     ),
     done => tt.Tree.done,
     alien(what) => tt.Tree.alien(what),
+    unsaid(at) => tt.Tree.unsaid(at),
   }
 }
 fn tt.Tree.shift_is(ref t: tt.Tree, by: i64, from: i64) -> Eq(
@@ -319,6 +331,7 @@ fn tt.Tree.shift_is(ref t: tt.Tree, by: i64, from: i64) -> Eq(
     },
     done => auto,
     alien(what) => auto,
+    unsaid(_) => auto,
   }
 }
 
@@ -410,6 +423,7 @@ fn tt.Tree.open(ref t: tt.Tree, ref s: tt.Tree, n: i64, at: i64) -> tt.Tree {
     ),
     done => tt.Tree.done,
     alien(what) => tt.Tree.alien(what),
+    unsaid(at) => tt.Tree.unsaid(at),
   }
 }
 fn tt.Tree.open_is(ref t: tt.Tree, ref s: tt.Tree, n: i64, at: i64) -> Eq(
@@ -479,6 +493,7 @@ fn tt.Tree.open_is(ref t: tt.Tree, ref s: tt.Tree, n: i64, at: i64) -> Eq(
     },
     done => auto,
     alien(what) => auto,
+    unsaid(_) => auto,
   }
 }
 

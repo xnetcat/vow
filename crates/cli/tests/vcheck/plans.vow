@@ -1,0 +1,29 @@
+// One `fn` for each kind of step in a plan. `apps/vcheck` proves them with nothing but the plan.
+fn plus(x: i64, y: i64) -> 0 <= x +% 1 where 0 <= x, x < y { auto }
+fn times(x: i64) -> 3 *% x <= 300 where 0 <= x, x <= 100 { auto }
+fn order(x: i64, y: i64, z: i64) -> x < z where x < y, y <= z { auto }
+fn both(x: i64, y: i64, z: i64) -> x < z where x < y && y <= z { auto }
+fn either(x: i64, y: i64) -> x <= 9 where x < 3 || x < y && y < 9 { auto }
+fn twice(x: i64) -> Eq(i64, x +% x, 2 *% x) { auto }
+fn round(x: i64, y: i64) -> Eq(i64, x -% y +% y, x) { auto }
+fn apart(x: i64, y: i64) -> Eq(Bool, x == y, false) where x < y { auto }
+fn differ(x: i64, y: i64) -> x < y where x != y, x <= y { auto }
+fn same(x: i64, y: i64) -> x == y where x <= y, y <= x { auto }
+fn named(x: i64) -> 3 <= x where 2 < x {
+  let y = x;
+  auto
+}
+fn quarter(x: i64) -> x < 3 where 4 *% x < 12, 0 <= x, x < 100 { auto }
+fn thirds(x: i64, y: i64) -> x <= y where 3 *% x <= 3 *% y +% 2, 0 <= x, x < 100, 0 <= y, y < 100 {
+  auto
+}
+fn never(x: i64) -> x < 0 where 5 < 3 { auto }
+fn flag(b: Bool, x: i64) -> x < 5 where if b { x < 3 } else { x < 4 } { auto }
+fn stopped(x: i64) -> 1 <= i64.sub_or_stop(x, 1) where 2 <= x, x <= 100 { auto }
+fn exact(x: i64) -> 1 <= x - 1 where 2 <= x { auto }
+
+// For these the second checker writes no plan yet, and `apps/vcheck` says that it does not judge them.
+fn unplanned_minus(x: i64, y: i64) -> x -% y <= x where 0 <= y, y <= x { auto }
+fn unplanned_range(x: i64) -> x <= 9223372036854775807 { auto }
+fn unplanned_fits(x: i64) -> x < x + 1 where 0 <= x, x < 100 { auto }
+proc main() -> i64 { 0 }

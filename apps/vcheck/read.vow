@@ -1,28 +1,9 @@
 // Reads the declarations that `vow core` writes (docs/internals/self.md has the format). Any bytes will do: what makes no sense gives
 // no declaration, and a place that is not in the text is -1.
+import "bytes.vow";
 import "program.vow";
 import "std/map.vow";
 import "std/vec.vow";
-
-// ----- Numbers -----
-
-fn tt.move(at: i64, by: i64) -> i64 {
-  if at < 0 || by < 0 || 4000000000 < at || 4000000000 < by { -1 } else { at + by }
-}
-fn tt.u8(ref s: Str, at: i64) -> i64 { Str.at(s, at) }
-// Four bytes, the lowest first, or -1.
-fn tt.u32(ref s: Str, at: i64) -> i64 {
-  let top = Str.at(s, tt.move(at, 3));
-  if top < 0 {
-    -1
-  } else {
-    Str.at(s, at) +% i64.shl(Str.at(s, at + 1), 8) +% i64.shl(Str.at(s, at + 2), 16)
-      +% i64.shl(top, 24)
-  }
-}
-fn tt.word(ref s: Str, at: i64) -> i64 {
-  i64.or(tt.u32(s, at), i64.shl(tt.u32(s, tt.move(at, 4)), 32))
-}
 
 // ----- Names -----
 
@@ -78,6 +59,21 @@ type tt.Got : Own { got(t: tt.Tree, at: i64) }
 fn tt.Got.bad() -> tt.Got { tt.Got.got(tt.Tree.done, -1) }
 // What the rules here do not know.
 fn tt.Got.alien(what: i64, at: i64) -> tt.Got { tt.Got.got(tt.Tree.alien(what), at) }
+// The place behind the reason of an `auto`.
+fn tt.behind_reason(ref s: Str, at: i64) -> i64 {
+  let kind = tt.u8(s, at);
+  if kind == 0 || kind == 1 {
+    at +% 1
+  } else if kind == 2 {
+    tt.behind_certificate(s, at)
+  } else if kind == 3 {
+    let plan = tt.behind_certificate(s, at);
+    let length = tt.u32(s, plan);
+    if length < 0 { -1 } else { tt.move(plan, 4 +% length) }
+  } else {
+    -1
+  }
+}
 
 rec {
   fn tt.Names.term(depth: i64, ref s: Str, ref n: tt.Names, at: i64) -> tt.Got decreases depth {
@@ -165,6 +161,8 @@ rec {
         tt.Got.alien(13, tt.move(tt.move(a, 4), l))
       } else if tag == 14 {
         tt.Got.alien(14, tt.move(a, 8))
+      } else if tag == 15 {
+        tt.Got.got(tt.Tree.unsaid(tt.Place.place(a)), tt.behind_reason(s, a))
       } else if tag == 16 {
         let b = tt.Names.pass(depth - 1, s, n, tt.move(a, 4), tt.u32(s, a), 5, 2);
         let b = tt.Names.pass(depth - 1, s, n, b, 1, 0, 1);
@@ -607,7 +605,7 @@ fn tt.starts(ref s: Str, ref with_: Str, i: i64) -> Bool where 0 <= i decreases 
 }
 fn tt.header(ref s: Str) -> tt.Header {
   let n = tt.Names.names(vec.new(Str), vec.new(i64));
-  if tt.starts(s, "vow-core 1\n", 0) {
+  if tt.starts(s, "vow-core 2\n", 0) {
     tt.read_names(s, n, map.new(), 15, tt.u32(s, 11))
   } else {
     tt.Header.header(n, -1)
