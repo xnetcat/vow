@@ -1242,6 +1242,59 @@ fn functions_of_c() {
     c.shut_down();
 }
 
+/// A constructor with several patterns in one match is that of the type that is matched on, in each of them and also inside of another
+/// pattern, and is renamed in all of them. Other types have one with the same name.
+#[test]
+fn a_constructor_in_several_patterns() {
+    let dir = directory("several patterns");
+    let types = "type First { ok(n: i64), no }
+type Second { ok(n: i64), no }
+type Holds { one(x: First), two(x: First) }
+type Both { first(x: First), second(x: Second) }
+";
+    let used = "proc f(a: First) -> i64 { match a { ok(0) => 1, ok(1) => 2, ok(_) => 3, no => 4 } }
+proc g(h: Holds) -> i64 {
+  match h {
+    one(ok(0)) => 1, one(ok(n)) => match Second.ok(n) { ok(5) => 5, ok(_) => 6, no => 7 }, one(no) => 2, two(ok(_)) => 3, two(no) => 4
+  }
+}
+";
+    let text = format!("{types}{used}");
+    let mut c = Client::start(&dir, ALL, &[]);
+    let uri = c.open(&dir.join("a.vow"), &text);
+    assert_eq!(c.diagnostics(&uri), []);
+    let places = |text: &str, what: &str| text.match_indices(what).map(|m| m.0).collect::<Vec<_>>();
+    let declared = |c: &mut Client, uri: &str, text: &str, at: usize| {
+        let found = c.request("textDocument/definition", &c.at(uri, at, "")).expect("an answer");
+        found.items().iter().map(|p| c.bytes(text, p.get("range")).start).collect::<Vec<_>>()
+    };
+    let [first, second] = places(&text, "ok(n: i64)")[..] else { panic!("two of them") };
+    // Three of `f`, two of `g`, three of what is matched on within, and the last of `g`.
+    let uses = &places(&text, "ok(")[2..];
+    assert_eq!(uses.len(), 9);
+    for (at, of) in uses.iter().zip([first, first, first, first, first, second, second, second, first]) {
+        assert_eq!(declared(&mut c, &uri, &text, *at), [of], "{at}: {}", &text[*at..at + 8]);
+    }
+    for (at, count) in [(first, 7), (second, 4), (uses[4], 7), (uses[7], 4)] {
+        let edit = c.request("textDocument/rename", &c.at(&uri, at, r#","newName":"yes""#)).expect("an edit");
+        let new = c.edited(&edit)[&uri].clone();
+        assert_eq!(places(&new, "yes(").len(), count, "{new}");
+        let after = c.open(&dir.join(format!("renamed{at}.vow")), &new);
+        assert_eq!(c.diagnostics(&after), []);
+    }
+    // Where two types in one pattern have it, the place says both from the second pattern on, and nothing is renamed in doubt.
+    let used = "proc f(b: Both) -> i64 { match b { first(ok(0)) => 1, first(ok(_)) => 2, second(ok(_)) => 3, _ => 4 } }\n";
+    let text = format!("{types}{used}");
+    let uri = c.open(&dir.join("b.vow"), &text);
+    assert_eq!(c.diagnostics(&uri), []);
+    let uses = &places(&text, "ok(")[2..];
+    assert_eq!(declared(&mut c, &uri, &text, uses[0]), [first]);
+    assert_eq!(declared(&mut c, &uri, &text, uses[1]), [first, second]);
+    let refused = c.request("textDocument/rename", &c.at(&uri, first, r#","newName":"yes""#));
+    assert!(matches!(refused, Err((-32803, _))), "{refused:?}");
+    c.shut_down();
+}
+
 /// The fields of what a function of C gives, which are its parameters and `result`.
 #[test]
 fn results_of_c() {
