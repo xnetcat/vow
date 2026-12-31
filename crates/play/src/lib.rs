@@ -184,6 +184,8 @@ impl Play {
 
     /// What `vow check` says about the program, and more of it as data (`site/play/README.md`).
     pub fn check(&mut self) -> Json {
+        self.analysis();
+        self.session.engine.compare(&self.root);
         let Some(analysis) = self.analysis() else { return Json::Null };
         let checked = self.checked(&analysis);
         answer::check(&checked, &analysis, &self.files)

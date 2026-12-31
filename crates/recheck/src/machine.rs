@@ -551,7 +551,7 @@ impl<'g> Machine<'g> {
     }
 
     /// Whether one of the `n` variables from `k` on (at the top of `t`) occurs free in `t`.
-    fn has_free_of(&self, t: &TermRef, k: u32, n: u32) -> R<bool> {
+    pub(crate) fn has_free_of(&self, t: &TermRef, k: u32, n: u32) -> R<bool> {
         let _g = self.enter()?;
         self.tick(1)?;
         if self.fv(t)? <= k {

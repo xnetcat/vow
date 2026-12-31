@@ -22,6 +22,7 @@ pub mod query;
 pub mod reach;
 pub mod rename;
 pub mod rpc;
+mod said;
 pub mod server;
 pub mod session;
 pub mod text;

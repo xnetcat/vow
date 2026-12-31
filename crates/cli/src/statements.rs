@@ -1,14 +1,14 @@
 //! What a program was checked for against what its files say (docs/LANGUAGE.md 9.6): the driver of
 //! [`vow_recheck::statement`].
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
-use vow_core::{Decl, Diag, Span};
+use vow_core::{Decl, Diag, Overflow, Span};
 use vow_recheck::statement::{words, Declared, Statements};
 use vow_syntax::Derived;
 
 use crate::library_names::LIBRARY_NAMES;
-use crate::Source;
+use crate::{Parsed, Source};
 
 /// What the comparison has to tell about the user's files besides its errors.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -28,6 +28,14 @@ impl Said {
     }
 }
 
+/// What a file does not say itself, but its package and what was loaded: what its sums do (5.13), and the files that it imports,
+/// directly or not (4.1).
+#[derive(Clone, Debug, Default)]
+pub struct Around {
+    pub overflow: Overflow,
+    pub imports: Vec<u32>,
+}
+
 /// The texts of a program, read by the second reader.
 pub(crate) struct Texts<'s> {
     sources: &'s [Source],
@@ -39,9 +47,14 @@ pub(crate) struct Texts<'s> {
 
 impl<'s> Texts<'s> {
     /// `program`: the files that are none of the library.
-    pub fn new(sources: &'s [Source], program: impl Iterator<Item = u32>) -> Texts<'s> {
+    pub fn new(sources: &'s [Source], program: impl Iterator<Item = u32>, around: &HashMap<u32, Around>) -> Texts<'s> {
         let copy = |f: &u32| sources.get(*f as usize).is_some_and(|s| (LIBRARY_NAMES.is_text)(&s.text));
-        Texts { sources, program: program.filter(|f| !copy(f)).collect(), statements: Statements::default(), read: HashSet::new() }
+        let mut statements = Statements::default();
+        for (file, a) in around {
+            statements.overflows(*file, a.overflow);
+            statements.imports(*file, a.imports.iter().copied());
+        }
+        Texts { sources, program: program.filter(|f| !copy(f)).collect(), statements, read: HashSet::new() }
     }
 
     /// Reads the file number `file`, and what `derive` made in it, unless it was.
@@ -90,6 +103,16 @@ impl<'s> Texts<'s> {
     }
 }
 
+/// Every text of a program that was parsed, read as `vow check` reads it: those of its files and those that `derive` made.
+pub fn read_all(parsed: &Parsed) -> Statements<'_> {
+    let mut texts = Texts::new(&parsed.sources, parsed.files.iter().filter(|(_, user)| *user).map(|(f, _)| *f), &parsed.around);
+    let derived = by_file(parsed.derived.iter().flat_map(Derived::all));
+    for (file, _) in &parsed.files {
+        texts.read(*file, derived.get(file).into_iter().flatten().copied());
+    }
+    texts.statements
+}
+
 /// `derived` by file, in the order of the text.
 pub(crate) fn by_file<'d>(derived: impl Iterator<Item = &'d Derived>) -> BTreeMap<u32, Vec<&'d Derived>> {
     let mut out: BTreeMap<u32, Vec<&Derived>> = BTreeMap::new();
@@ -101,16 +124,16 @@ pub(crate) fn by_file<'d>(derived: impl Iterator<Item = &'d Derived>) -> BTreeMa
 }
 
 /// Compares a whole program: `decls` in the order in which they were checked. `files` are those that hold declarations, each with
-/// whether it is the user's.
+/// whether it is the user's, and `around` what is known of each.
 pub(crate) fn compare_all<'d>(
-    sources: &[Source],
+    (sources, around): (&[Source], &HashMap<u32, Around>),
     derived: impl Iterator<Item = &'d Derived>,
     files: &[(u32, bool)],
     decls: &[(bool, Decl)],
     declared: &dyn Fn(&str) -> Option<&'d Decl>,
 ) -> Result<Said, Vec<Diag>> {
     let derived = by_file(derived);
-    let mut texts = Texts::new(sources, files.iter().filter(|(_, user)| *user).map(|(f, _)| *f));
+    let mut texts = Texts::new(sources, files.iter().filter(|(_, user)| *user).map(|(f, _)| *f), around);
     let mut files: Vec<(u32, bool, Vec<&Decl>)> = files.iter().map(|(file, user)| (*file, *user, Vec::new())).collect();
     for (file, ..) in &files {
         texts.read(*file, derived.get(file).into_iter().flatten().copied());
@@ -161,7 +184,7 @@ mod tests {
         }
         parsed.sources[loaded.first_file as usize].text = said.into();
         let derived = parsed.derived.iter().flat_map(Derived::all);
-        match compare_all(&parsed.sources, derived, &parsed.files, &parsed.decls, &|n| checker.env().decl(n)) {
+        match compare_all((&parsed.sources, &parsed.around), derived, &parsed.files, &parsed.decls, &|n| checker.env().decl(n)) {
             Ok(_) => Vec::new(),
             Err(diags) => diags.iter().map(|d| d.code).collect(),
         }

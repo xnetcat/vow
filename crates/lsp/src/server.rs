@@ -34,6 +34,9 @@ use crate::text::{Encoding, Lines, Place as Position};
 const MAX_WAITING: usize = 64 << 20;
 /// How long an answer may take while a newer text waits.
 const PATIENCE: Duration = Duration::from_millis(100);
+
+/// How long nothing has to come in before what was checked is compared with its text (docs/LANGUAGE.md 9.6).
+const PAUSE: Duration = Duration::from_millis(300);
 /// The declarations that a search in the workspace returns.
 const MAX_FOUND: usize = 1000;
 /// In a debug build, a request with this method, the check of a declaration with this name, and
@@ -138,6 +141,14 @@ impl Shared {
             }
             waiting = self.changed.wait(waiting).unwrap_or_else(PoisonError::into_inner);
         }
+    }
+
+    /// Whether nothing comes in for [`PAUSE`].
+    fn pauses(&self) -> bool {
+        let (waiting, since) = (self.lock(), Instant::now());
+        let quiet = |w: &mut Waiting| w.messages.is_empty() && !w.ended;
+        let (waiting, _) = self.changed.wait_timeout_while(waiting, PAUSE, quiet).unwrap_or_else(PoisonError::into_inner);
+        waiting.messages.is_empty() && !waiting.ended && since.elapsed() >= PAUSE
     }
 
     /// Whether what is being done should end: nobody wants the answer any more, or without a request, somebody waits.
@@ -373,6 +384,13 @@ impl<W: Write> Server<'_, W> {
                 Step::Idle => {
                     if let Some(path) = self.to_lint.pop() {
                         self.lint(path);
+                        continue;
+                    }
+                    if let Some(path) = self.session.engine.uncompared() {
+                        if self.shared.pauses() {
+                            self.session.engine.compare(&path);
+                            self.publish_finished();
+                        }
                         continue;
                     }
                     // Wait for the next message.

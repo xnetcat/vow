@@ -17,12 +17,12 @@ use vow_kernel::Env;
 use vow_syntax::Derived;
 
 use crate::remember::{put, take, COMPILER};
-use crate::statements::{by_file, Said, Texts};
+use crate::statements::{by_file, Around, Said, Texts};
 use crate::Source;
 
 /// Another format gets another directory.
-const DIR: &str = "said-1";
-const MARK: &[u8; 8] = b"VOWSAID1";
+const DIR: &str = "said-2";
+const MARK: &[u8; 8] = b"VOWSAID2";
 
 type Hash = [u8; 32];
 /// The hash of the checked declaration that has a name, and that of its statement in the text.
@@ -35,6 +35,7 @@ pub struct Checked<'u> {
     pub unit: &'u Unit,
     /// It was parsed in this run, so what `derive` made in it is known.
     pub parsed: bool,
+    pub around: Around,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -140,7 +141,8 @@ pub fn compare(
         keys.push(key);
         entries.push(entry);
     }
-    let mut texts = Texts::new(sources, files.iter().filter(|f| f.user).map(|f| f.number));
+    let around = files.iter().map(|f| (f.number, f.around.clone())).collect();
+    let mut texts = Texts::new(sources, files.iter().filter(|f| f.user).map(|f| f.number), &around);
     for (i, f) in files.iter().enumerate().filter(|(i, _)| entries[*i].is_none()) {
         texts.read(f.number, &made[i]);
     }

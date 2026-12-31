@@ -14,8 +14,8 @@ pub(crate) const WIDE: [&str; 2] = [U64.0, I128.0];
 /// Whether the text `e` is a number, `5` or `-5`.
 pub(crate) fn is_number(e: &Expr) -> bool {
     match e {
-        Expr::Int(_) => true,
-        Expr::Minus(of) => matches!(**of, Expr::Int(_)),
+        Expr::Int(..) => true,
+        Expr::Minus(of) => matches!(**of, Expr::Int(..)),
         _ => false,
     }
 }
@@ -30,10 +30,16 @@ pub(crate) fn begins_with_number(e: &Expr) -> bool {
     }
 }
 
-/// Whether `name` is `u64.add_wraps` or `i128.add_wraps` for `op` = `add`: what `+%` is for these two.
-pub(crate) fn is_wrapping(name: &str, op: &str) -> bool {
-    let of = name.strip_suffix("_wraps").and_then(|name| name.strip_suffix(op));
-    of.and_then(|of| of.strip_suffix('.')).is_some_and(|of| of == U64.0 || of == I128.0)
+/// Of the function `name` for a sum of one of the two types: whether it wraps around, as `u64.add_wraps` does, or ends the program, as
+/// `u64.std.Add.add` does, the one of the instance. `interface` and `f` are `Add` and `add`, or those of another operator.
+pub(crate) fn wide_sum(name: &str, interface: &str, f: &str) -> Option<bool> {
+    WIDE.iter().find_map(|of| {
+        let rest = name.strip_prefix(of)?.strip_prefix('.')?;
+        if rest.strip_suffix("_wraps") == Some(f) {
+            return Some(true);
+        }
+        (rest.strip_prefix("std.")?.strip_prefix(interface)?.strip_prefix('.')? == f).then_some(false)
+    })
 }
 
 /// Whether `t` is what the text `n` means: the number itself, or one of these types.

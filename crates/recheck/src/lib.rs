@@ -73,10 +73,13 @@
 //! a declaration accepted earlier (by a proof cache entry both checkers verified) without
 //! checking it, leaving the state `add` would.
 
+mod body;
 mod by;
+mod cases;
 #[doc(hidden)]
 pub mod certificate;
 mod check;
+mod chosen;
 pub mod codes;
 mod compile;
 mod computed;
@@ -88,11 +91,15 @@ mod env;
 mod eval;
 mod facts;
 mod foreign;
+mod forms;
+/// What an `e?` frees.
+pub mod freeing;
 mod given;
 mod hidden;
 mod interfaces;
 mod known;
 mod machine;
+mod made;
 mod member;
 mod narrow;
 #[doc(hidden)]
@@ -100,6 +107,8 @@ pub mod numbers;
 mod own;
 mod par;
 mod place;
+#[doc(hidden)]
+pub mod print;
 mod procs;
 mod question;
 mod read;
@@ -740,10 +749,12 @@ impl Core {
 
     /// The lemmas `f.unfold` of the members with a measure, whose names are free.
     fn declare_lemmas(&mut self, r: &RecDecl) {
-        for f in r.members().filter(|f| f.has_unfold()) {
-            let lemma = format!("{}{}", f.name, UNFOLD_SUFFIX);
-            self.globals.insert(lemma.into(), Global { ty: unfold_lemma(f), kind: Kind::Opaque, lends: None });
-        }
+        r.members().filter(|f| f.has_unfold()).for_each(|f| self.declare_lemma(f));
+    }
+
+    fn declare_lemma(&mut self, f: &FnDecl) {
+        let lemma = format!("{}{}", f.name, UNFOLD_SUFFIX);
+        self.globals.insert(lemma.into(), Global { ty: unfold_lemma(f), kind: Kind::Opaque, lends: None });
     }
 
     /// `rec { .. }` (5.9): every signature and measure with no member declared, then every body with all of

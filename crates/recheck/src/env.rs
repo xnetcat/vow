@@ -343,6 +343,15 @@ pub(crate) fn spine(t: &TermRef) -> (TermRef, Vec<TermRef>) {
     (h, args)
 }
 
+/// What stands in front of all arguments of `t`.
+pub(crate) fn head_of(t: &Term) -> &Term {
+    let mut head = t;
+    while let Term::App { fun, .. } = head {
+        head = fun;
+    }
+    head
+}
+
 /// The universe level of a sort; `Own` counts as level 0 (LANGUAGE.md 7.1).
 pub(crate) fn level(s: Sort) -> u32 {
     match s {
