@@ -3,7 +3,8 @@
 //! The system ends an operation with such a limit when a signal comes, and the same operation again would have all of its time again: with a
 //! signal in each second it would never be over. So who was interrupted waits here first, by one deadline, until the operation has something to
 //! do. Nothing is asked before that, so an operation that no signal ends costs nothing more. The time counts from the first
-//! signal, because nobody looked at the clock before the operation.
+//! signal, because nobody looked at the clock before the operation. And it counts anew when another thread takes what there was to do, such as
+//! the connection that came to a listener: then the operation waits again, and nobody remembers the first signal.
 
 use super::rest::clock;
 use super::*;
@@ -15,8 +16,8 @@ const AGAIN: i64 = 4;
 const OVER: i64 = 11;
 /// The longest that `poll` waits at a time, in milliseconds.
 const LONGEST: i64 = 1 << 30;
-/// A limit of more microseconds, 140 years, is this one, so that the sum with the time fits.
-const MOST: i64 = 1 << 52;
+/// A limit of more seconds, 136 years, is this one, so that it fits in nanoseconds together with the time.
+const MOST: i64 = 1 << 32;
 /// Of the block: what `poll` is asked, two words that take a time, and the length of an option.
 const WORDS: i64 = POLL_BYTES;
 const LENGTH: i64 = WORDS + 16;
@@ -77,14 +78,14 @@ impl FnTable {
                 let ask = sys(SysOp::Getsockopt, vec![h.clone(), int(1), option, words.clone(), add(b.clone(), int(LENGTH))]);
                 let so = fb.let_(Ty::I64, ask, |fb, r| {
                     let more = prim(PrimOp::And, vec![load(add(words.clone(), int(8))), int(0xFFFF_FFFF)]);
-                    let us = add(mul(load(words.clone()), int(1_000_000)), more);
+                    let s = fb.let_(Ty::I64, load(words.clone()), |_, s| if_(lt(int(MOST), s.clone()), int(MOST), s, Ty::I64));
+                    let us = add(mul(s, int(1_000_000)), more);
                     let limited = fb.let_(Ty::I64, us, |fb, us| {
                         // `POLLIN` or `POLLOUT`
                         let what = if_(writing, int(4 << 32), int(1 << 32), Ty::I64);
                         let asked = prim(PrimOp::Or, vec![h, what]);
                         let now = clock(fb, words);
-                        let some = if_(lt(int(MOST), us.clone()), int(MOST), us.clone(), Ty::I64);
-                        let end = add(now, mul(some, int(1000)));
+                        let end = add(now, mul(us.clone(), int(1000)));
                         let wait = call(until, vec![b.clone(), asked, end]);
                         if_(eq(us, int(0)), int(AGAIN), wait, Ty::I64)
                     });

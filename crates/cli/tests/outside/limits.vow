@@ -1,5 +1,5 @@
 // Every operation with a time limit of 300 ms that nothing ends but the limit: its error, and whether it took as long. The test sends
-// signals meanwhile. With the argument `full` also connecting to a listener that has no room, which Linux leaves without an answer.
+// signals meanwhile. First one with a limit that is far too long. With the argument `full` also connecting to a listener that has no room, which Linux leaves without an answer.
 import "std/net.vow";
 import "std/env.vow";
 import "std/watch.vow";
@@ -77,7 +77,21 @@ proc l.connected(ref s: io.Handle) {
   Str.drop(much);
 }
 
+proc l.comes(to: net.Address) {
+  time.sleep(l.limit());
+  l.opened(net.connect(to, 0));
+}
+
+// A limit of 292,000 years, which no nanoseconds hold, is not over at the first signal.
+proc l.long(ref door: net.Listener, to: net.Address) {
+  net.set(door.h, 1, 20, 9223372036855, 0, true);
+  let start = time.monotonic();
+  spawn l.comes(to);
+  l.say("long", start, l.opened(net.accept(door)));
+}
+
 proc l.door(ref door: net.Listener, to: net.Address) {
+  l.long(door, to);
   net.set_accept_timeout(door, l.limit());
   let start = time.monotonic();
   l.say("accept", start, l.opened(net.accept(door)));

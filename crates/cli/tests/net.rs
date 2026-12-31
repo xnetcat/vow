@@ -561,6 +561,7 @@ fn signals_do_not_make_a_time_limit_longer() {
     let full = cfg!(target_os = "linux");
     let mut want: String =
         ["accept", "read_all", "read", "stream", "readable", "write_all", "receive"].map(|what| format!("{what} 11 true\n")).concat();
+    want.insert_str(0, "long 0 true\n");
     if full {
         want += "connect 11 true\n";
     }
