@@ -364,7 +364,8 @@ impl Lowerer<'_> {
                 }
                 Word => return Ok(load(data(&v[0], v[1].clone()))),
                 SetWord => return Ok(cx.seq(store(data(&v[0], v[1].clone()), v[2].clone()), v[0].clone())),
-                End => return Ok(prim(PrimOp::Abort, vec![v[0].clone()])),
+                // Above the lowest eight bits `Abort` takes the address of a message.
+                End => return Ok(prim(PrimOp::Abort, vec![prim(PrimOp::And, vec![v[0].clone(), int(255)])])),
                 Pair(op, args) => {
                     let e = l.pair(cx, b.name, op, args.iter().map(|a| operand(*a, &v)).collect(), &v[0], want, span)?;
                     return Ok(e);

@@ -1,10 +1,18 @@
+### What has to be changed in a program from 0.3
+
+- The names `ui.millis` and `watch.look_once` belong to the library now.
+
 ### The compiler and the tools
 
 - `vow check` lists what each `compile fn` replaces: the function, the one that runs, and the lemma, for the program and for each package. `--json` has them in
   `replaced`, and `vow build` says how many there are.
+- A program for the web that ends itself with a number above 255 or below zero ends with its lowest eight bits, as on Linux. The upper bits were taken for the
+  address of a message.
+- A program for the web can read and write with a length of 2 GiB and more in Node: it gets a part, as on Linux, and not an error.
 
 ### The standard library
 
 - A signal no longer makes a limit of time start again. `net.accept`, reads, writes and `net.connect` with a limit, on Linux, waited for ever in a program that
   got a signal more often than its limit is long. Such an operation now ends within twice its limit, and without signals as before. `net.connect` gives
   `io.timed_out()` also where the system calls it "already in progress", and `watch.readable` no longer says "no" early because of a signal.
+- `ui.after` and `ui.every` with a time that is longer than 2^31 ms wait that long. In a page they were over at once.

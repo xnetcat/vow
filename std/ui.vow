@@ -92,18 +92,21 @@ fn ui.fetch(
   ui.start_effect(s, 1, 0, name, method, url, body, ui.answers(ok, failed))
 }
 
+// No number that JavaScript cannot count to; it is 285,000 years.
+fn ui.millis(ms: i64) -> i64 { std.max(0, std.min(ms, 9007199254740991)) }
+
 // `m` comes once after `ms` milliseconds.
 fn ui.after(ghost S: Own, ghost M: Type, s: ui.Step(S, M), name: Str, ms: i64, m: M) -> ui.Step(
   S, M
 ) {
-  ui.start_effect(s, 2, ms, name, "", "", "", ui.answers(m, m))
+  ui.start_effect(s, 2, ui.millis(ms), name, "", "", "", ui.answers(m, m))
 }
 
 // `m` comes every `ms` milliseconds.
 fn ui.every(ghost S: Own, ghost M: Type, s: ui.Step(S, M), name: Str, ms: i64, m: M) -> ui.Step(
   S, M
 ) {
-  ui.start_effect(s, 3, ms, name, "", "", "", ui.answers(m, m))
+  ui.start_effect(s, 3, ui.millis(ms), name, "", "", "", ui.answers(m, m))
 }
 
 // `m` comes each time `event` happens to the window: "keydown" (wherever the focus is), "online", "offline",
