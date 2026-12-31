@@ -132,8 +132,8 @@ fn datagrams_with_rust() {
             let ip: IpAddr = if *version == "6" { Ipv6Addr::LOCALHOST.into() } else { Ipv4Addr::LOCALHOST.into() };
             let u = UdpSocket::bind((ip, 0)).expect("bind");
             u.set_read_timeout(Some(PATIENCE)).expect("timeout");
-            // This side has the limit of the system, which is 9216 bytes on macOS.
-            let sizes = sizes.map(|n: usize| if cfg!(target_os = "macos") { n.min(9216) } else { n });
+            // This side has the limit of the system, which is 9216 bytes on macOS and FreeBSD.
+            let sizes = sizes.map(|n: usize| if cfg!(any(target_os = "macos", target_os = "freebsd")) { n.min(9216) } else { n });
             let to = SocketAddr::new(ip, line.trim().parse().expect("port"));
             for size in sizes {
                 let bytes: Vec<u8> = (0..size).map(|i| i as u8).collect();

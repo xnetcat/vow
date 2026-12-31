@@ -488,8 +488,8 @@ proc go(",
 #[test]
 fn a_window_is_looked_at_too() {
     let page = std::fs::read_to_string(root().join("crates/cli/tests/ui/window.vow")).unwrap();
-    // There are no windows of `std/ui` on Windows yet.
-    if cfg!(windows) {
+    // There are no windows of `std/ui` on Windows and FreeBSD yet.
+    if cfg!(any(windows, target_os = "freebsd")) {
         let out = on(&page, &["check", "--window", "--waits"]);
         assert!(out.status == Some(2) && out.stdout.is_empty() && out.stderr.contains("--window is for macOS and Linux"), "{}", out.stderr);
         return;

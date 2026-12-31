@@ -121,13 +121,13 @@ def main():
     reader = f"{lines('recheck', only=READER):,}"
     writer = f"{lines('arith', only=CERTIFICATES):,}"
     plans = f"{lines('recheck', only=PLANS):,}"
-    windows = f"{lines('backend', only=['x86win/system.rt']):,}"
+    windows, freebsd = (f"{lines('backend', only=[f'{system}/system.rt']):,}" for system in ("x86win", "x86bsd"))
     outside = sum(len(re.findall(r"^builtin (?!type )", (ROOT / f"std/{name}.vow").read_text(), re.M)) for name in OUTSIDE)
     by_file = {}
     for name, _ in axioms:
         by_file[name] = by_file.get(name, 0) + 1
     print(f"lines: {sizes}, and {search} in the kernel that search for proofs, {forms} that write out short forms, {ownership} in the second checker for ownership, {reader} there for certificates and {writer} that write them, {plans} that write plans, "
-          f"and {to_c} between a program and C, {windows} of the runtime for Windows")
+          f"and {to_c} between a program and C, {windows} of the runtime for Windows, {freebsd} of that for FreeBSD")
     print(f"axioms: {len(axioms)} {by_file}")
     print(f"builtins: {len(builtins) - len(types)} functions, {len(types)} types")
     table = (ROOT / "crates/lower/src/quick.rs").read_text().split("const TABLE: &[Quick] = &[\n")[1].split("\n];")[0]
@@ -145,6 +145,7 @@ def main():
         + [(r"(\| what writes certificates[^|]*\| )[\d,]+( lines)", writer)]
         + [(r"(\| what writes plans[^|]*\| )[\d,]+( lines)", plans)]
         + [(r"(`system\.rt` in `crates/backend/src/x86win`: )[\d,]+( lines)", windows)]
+        + [(r"(`system\.rt` in `crates/backend/src/x86bsd`: )[\d,]+( lines)", freebsd)]
         + [(r"(\| `axiom`s in `std/` \| )\d+( \|)", str(len(axioms)))]
         + [(r"(\| trusted `builtin`s in `std/` \| )\d+( functions)", str(len(builtins) - len(types)))]
         + [(r"(\| trusted `builtin`s in `std/` \| \d+ functions, )\d+( types)", str(len(types)))]

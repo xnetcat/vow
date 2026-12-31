@@ -353,7 +353,9 @@ Research Institutions from 2015.
 Trusted certificates come from the first of `/etc/ssl/certs/ca-certificates.crt`,
 `/etc/pki/tls/certs/ca-bundle.crt`, `/etc/ssl/ca-bundle.pem`, `/etc/ssl/cert.pem` and
 `/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem` that has any. `http.request` reads that file every time,
-which takes about 5 milliseconds; keep the result of `tls.system_roots()` for many connections.
+which takes about 5 milliseconds; keep the result of `tls.system_roots()` for many connections. FreeBSD 15 has
+`/etc/ssl/cert.pem`. FreeBSD 14 has only a file for each certificate; `cat /usr/share/certs/trusted/*.pem >
+/etc/ssl/cert.pem`, once and as root, makes that one.
 
 ## What the other side can cost
 

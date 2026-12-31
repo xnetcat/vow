@@ -1,4 +1,5 @@
-//! The language of `system.rt`, in which the runtime for Windows is written, and its translation to x86-64.
+//! The language of `system.rt`, in which the runtime for Windows is written, and that for FreeBSD (`x86bsd/system.rt`), and its translation to
+//! x86-64.
 //!
 //! What a program asks of the system takes some hundred calls of the Windows API, with structs, buffers and
 //! errors between them. In a list of instructions nobody would find a mistake in that, so it is a text in a
@@ -25,6 +26,8 @@
 //! - `u32` in front of a function of Windows says that only the low half of its result counts; `i32` that it has a sign;
 //!   `u64` that all of it does.
 //! - `swap(p, v)` and `cas(p, old, new)` change 32 bits at once and give what was there.
+//! - `kernel { 3 read(file, to, count); }` has system calls in place of functions, with their numbers, which stay the same on FreeBSD. Such a call is where it
+//!   stands: `vfork` could not be in a function. If it fails it gives `failed(number)`, a function of the text.
 //! - `invoke(f, a, ..)` calls the function at the address `f`, which Windows checks first (Control Flow Guard).
 //! - `if` with a condition that is known to be 0 leaves nothing behind. `SOCKETS`, `LOCKS`, `TERMINAL`, `TERMINALS` and `LIBRARY` are such constants: what
 //!   the program has or is ([`Has`]).
@@ -35,12 +38,81 @@
 //! notice beside a system call.
 
 use super::{Step, Unwind};
-use crate::ra::{R8, R9, RAX, RBP, RCX, RDX, RSP};
+use crate::ra::{R10, R8, R9, RAX, RBP, RCX, RDI, RDX, RSI, RSP};
 use crate::x86::{Asm, Label};
+use crate::x86bsd;
 use crate::x86c::touches;
 use crate::x86opt::{alu_imm, based, enc, mov_r_imm, mov_r_rm, mov_rm_r, Rm, LEA};
 use crate::x86rt::{pop, push};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+/// The bytes that each function takes on the stack, with the return address, and which others it calls.
+pub(crate) type Frames = BTreeMap<String, (u64, BTreeSet<String>)>;
+
+/// How much stack the function `name` takes with all that it calls. `known`: nothing at first.
+pub(crate) fn deepest(frames: &Frames, name: &str, known: &mut BTreeMap<String, Option<u64>>) -> u64 {
+    match known.get(name) {
+        Some(Some(bytes)) => return *bytes,
+        Some(None) => panic!("{name} of system.rt calls itself"),
+        None => known.insert(name.into(), None),
+    };
+    let (frame, calls) = frames.get(name).unwrap_or_else(|| panic!("{name} is not in system.rt, or has no code"));
+    let bytes = frame + calls.iter().map(|c| deepest(frames, c, known)).max().unwrap_or(0);
+    known.insert(name.into(), Some(bytes));
+    bytes
+}
+
+// What is another thing on each of the two systems.
+
+fn frames(asm: &mut Asm) -> &mut Frames {
+    if asm.bsd.is_some() {
+        x86bsd::frames(asm)
+    } else {
+        &mut super::used(asm).frames
+    }
+}
+
+fn routine(asm: &mut Asm, name: &str) -> Label {
+    if asm.bsd.is_some() {
+        x86bsd::routine(asm, name)
+    } else {
+        super::routine(asm, name)
+    }
+}
+
+/// `r` = the address of a byte of the state.
+fn state_at(asm: &mut Asm, r: u8, at: u64) {
+    if asm.bsd.is_some() {
+        x86bsd::state_at(asm, r, at);
+    } else {
+        super::state_at(asm, r, at);
+    }
+}
+
+/// Whether `name` is something that the text uses and that is written in Rust.
+fn is_own(asm: &Asm, name: &str) -> bool {
+    if asm.bsd.is_some() {
+        x86bsd::OWN.contains(&name)
+    } else {
+        super::OWN.contains(&name)
+    }
+}
+
+/// The system call with this number, whose operands are where a function has them, as [`Writer::pass`] put them.
+fn call_kernel(asm: &mut Asm, number: i64, params: usize) {
+    let to = [RDI, RSI, RDX, R10, R8, R9];
+    let from = [Rm::R(RCX), Rm::R(RDX), Rm::R(R8), Rm::R(R9), based(RSP, 32), based(RSP, 40)];
+    to.into_iter().zip(from).take(params).for_each(|(r, m)| mov_r_rm(asm, r, m));
+    mov_r_imm(asm, RAX, number, false);
+    x86bsd::enter_kernel(asm);
+    // The carry says that it failed, and `rax` has the number of the error.
+    let fine = asm.label();
+    asm.jcc(CC_AE, fine);
+    mov_r_rm(asm, RCX, Rm::R(RAX));
+    let failed = routine(asm, "failed");
+    asm.call(failed);
+    asm.bind(fine);
+}
 
 #[derive(Clone, Debug, PartialEq)]
 enum Token {
@@ -155,9 +227,10 @@ pub(super) struct Function {
     line: usize,
 }
 
-/// A function of a library of Windows.
+/// A function of a library of Windows, or a system call of FreeBSD.
 pub(super) struct Foreign {
     library: String,
+    number: Option<i64>,
     pub(super) result: Width,
     pub(super) params: usize,
 }
@@ -234,6 +307,19 @@ impl Parser {
         names
     }
 
+    /// The name of something new. A second one would take the place of the first from there on, and what is above keeps the first.
+    fn new_name(&mut self) -> String {
+        let line = self.line();
+        let name = self.name();
+        let m = &self.module;
+        let known = m.constants.contains_key(&name)
+            || m.state.contains_key(&name)
+            || m.functions.contains_key(&name)
+            || m.foreign.contains_key(&name);
+        assert!(!known, "system.rt:{line}: {name} is there twice");
+        name
+    }
+
     fn items(&mut self) {
         while self.at < self.tokens.len() {
             let line = self.line();
@@ -242,19 +328,28 @@ impl Parser {
                 self.want("{");
                 while !self.is("}") {
                     let result = self.width().unwrap_or_else(|| self.fail("what counts of the result"));
-                    let name = self.name();
+                    let name = self.new_name();
                     let params = self.list().len();
                     self.want(";");
-                    self.module.foreign.insert(name, Foreign { library: format!("{library}.dll"), result, params });
+                    self.module.foreign.insert(name, Foreign { library: format!("{library}.dll"), number: None, result, params });
+                }
+            } else if self.word("kernel") {
+                self.want("{");
+                while !self.is("}") {
+                    let number = Some(self.constant());
+                    let name = self.new_name();
+                    let params = self.list().len();
+                    self.want(";");
+                    self.module.foreign.insert(name, Foreign { library: String::new(), number, result: Width::U64, params });
                 }
             } else if self.word("const") {
-                let name = self.name();
+                let name = self.new_name();
                 self.want("=");
                 let value = self.constant();
                 self.want(";");
                 self.module.constants.insert(name, value);
             } else if self.word("state") {
-                let name = self.name();
+                let name = self.new_name();
                 self.want("[");
                 let size = self.constant();
                 self.want("]");
@@ -263,13 +358,12 @@ impl Parser {
                 self.module.state.insert(name, at);
                 self.module.state_size = (at + size as u64).next_multiple_of(16);
             } else if self.word("fn") {
-                let name = self.name();
+                let name = self.new_name();
                 let params = self.list();
                 let body = self.block();
-                let old = self.module.functions.insert(name.clone(), Function { params, body, line });
-                assert!(old.is_none(), "system.rt:{line}: {name} twice");
+                self.module.functions.insert(name, Function { params, body, line });
             } else {
-                self.fail("`dll`, `const`, `state` or `fn`");
+                self.fail("`dll`, `kernel`, `const`, `state` or `fn`");
             }
         }
     }
@@ -499,9 +593,9 @@ impl Module {
         // Labels and references that this makes are its own, but not what it asks for.
         let mut nowhere = Asm::default();
         nowhere.labels(asm.label_count());
-        nowhere.windows = asm.windows.take();
+        (nowhere.windows, nowhere.bsd) = (asm.windows.take(), asm.bsd.take());
         let (frame, _) = Writer::new(self, &mut nowhere, f, name).function();
-        asm.windows = nowhere.windows.take();
+        (asm.windows, asm.bsd) = (nowhere.windows.take(), nowhere.bsd.take());
         let start = asm.code.len();
         push(asm, RBP);
         let pushed = (asm.code.len() - start) as u8;
@@ -512,7 +606,11 @@ impl Module {
         let (again, end) = Writer::new(self, asm, f, name).function();
         assert_eq!(frame, again);
         // What is pushed, too.
-        super::used(asm).frames.entry(name.into()).or_default().0 = frame as u64 + 16;
+        frames(asm).entry(name.into()).or_default().0 = frame as u64 + 16;
+        if asm.bsd.is_some() {
+            // Nothing there reads how the stack is unwound.
+            return;
+        }
         super::used(asm).unwind.push(Unwind { start, end, steps: vec![(pushed, Step::Push(RBP)), (framed, Step::Frame)], guard: false });
     }
 }
@@ -543,6 +641,7 @@ struct Writer<'a, 'b> {
 }
 
 const CC_B: u8 = 0x2;
+const CC_AE: u8 = 0x3;
 const CC_E: u8 = 0x4;
 const CC_NE: u8 = 0x5;
 const PASSED: [u8; 4] = [RCX, RDX, R8, R9];
@@ -763,7 +862,7 @@ impl<'a, 'b> Writer<'a, 'b> {
                 (None, _) => {
                     let Some(at) = self.module.state.get(name) else { self.fail(&format!("{name} is not known")) };
                     if let Some(r) = to {
-                        super::state_at(self.asm, r, *at);
+                        state_at(self.asm, r, *at);
                     }
                 }
             },
@@ -788,7 +887,7 @@ impl<'a, 'b> Writer<'a, 'b> {
                 self.asm.address_of(RAX, l);
             }
             Expr::Function(name) => {
-                let l = super::called_by_windows(self.asm, name);
+                let l = if self.asm.bsd.is_some() { routine(self.asm, name) } else { super::called_by_windows(self.asm, name) };
                 self.asm.address_of(RAX, l);
             }
             Expr::Load(w, p) => {
@@ -906,16 +1005,20 @@ impl<'a, 'b> Writer<'a, 'b> {
             _ => {
                 if let Some(f) = self.module.foreign.get(name) {
                     count(self, f.params);
+                    if let Some(number) = f.number {
+                        frames(self.asm).entry(self.name.into()).or_default().1.insert("failed".into());
+                        return call_kernel(self.asm, number, f.params);
+                    }
                     super::call_windows(self.asm, &f.library, name);
                     return self.extend(f.result, Rm::R(RAX));
                 }
                 match self.module.functions.get(name) {
                     Some(f) => count(self, f.params.len()),
-                    None if super::OWN.contains(&name) => {}
+                    None if is_own(self.asm, name) => {}
                     None => self.fail(&format!("{name} is not known")),
                 }
-                super::used(self.asm).frames.entry(self.name.into()).or_default().1.insert(name.into());
-                let l = super::routine(self.asm, name);
+                frames(self.asm).entry(self.name.into()).or_default().1.insert(name.into());
+                let l = routine(self.asm, name);
                 self.asm.call(l);
             }
         }

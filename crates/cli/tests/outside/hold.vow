@@ -1,6 +1,7 @@
 // Holds its terminal in ways that `term.open` does not: what to do is the argument. `pty.vow` looks at the terminal afterwards.
 import "std/chan.vow";
 import "std/env.vow";
+import "std/process.vow";
 import "std/term.vow";
 import "std/time.vow";
 
@@ -96,6 +97,51 @@ proc broken() {
   }
 }
 
+proc modes() -> Str {
+  match process.output(process.shell("stty -g </dev/tty")) {
+    error(code) => "",
+    ok(end, out, errors) => {
+      Str.drop(errors);
+      out
+    },
+  }
+}
+
+// It starts programs while its group gets one Ctrl-C after the other, which this one holds back. A program that is about to begin hears of them, and what it does
+// then is nothing to the terminal of this one, which has to give it back itself: at its end somebody else would.
+proc signals() {
+  // Before there are threads, which would have no mask.
+  let interrupts = Bytes.set(Bytes.new(8, 0), 0, 2);
+  task.mask_once(0, interrupts);
+  Bytes.drop(interrupts);
+  let before = modes();
+  match io.stdout() {
+    error(code) => Unit.unit,
+    ok(to) => {
+      let undo = "";
+      let good = held(to, undo);
+      Str.drop(undo);
+      io.close(to);
+      if !good { process.end(8) }
+    },
+  }
+  match process.start(process.shell("trap '' INT; while :; do kill -INT 0; done")) {
+    error(code) => process.end(7),
+    ok(c) => {
+      for i in 0..300 {
+        process.run(process.command("true"));
+      }
+      process.stop(c, 0);
+    },
+  }
+  term.release();
+  let after = modes();
+  let same = Str.len(before) > 0 && Str.eq(before, after);
+  Str.drop(before);
+  Str.drop(after);
+  if !same { process.end(9) }
+}
+
 proc main() -> i64 {
   match env.args() {
     ok(l) => {
@@ -105,6 +151,7 @@ proc main() -> i64 {
         "race" => race(),
         "full" => full(),
         "broken" => broken(),
+        "signals" => signals(),
         _ => Unit.unit,
       }
       Str.drop(s)

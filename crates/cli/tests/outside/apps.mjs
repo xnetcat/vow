@@ -38,9 +38,9 @@ const cases = {
   // How many files and sockets the process has open at most.
   async flood() {
     let most = 0;
-    // Windows has no list of them, but Node knows its sockets.
+    // Windows has no list of them, and FreeBSD one of the first three, but Node knows its sockets.
     const sockets = () => process.getActiveResourcesInfo().filter((name) => name.startsWith("TCP")).length;
-    const open = process.platform === "win32" || process.env.VOW_COUNT ? sockets : () => readdirSync("/dev/fd").length;
+    const open = ["win32", "freebsd"].includes(process.platform) || process.env.VOW_COUNT ? sockets : () => readdirSync("/dev/fd").length;
     const before = open(), look = setInterval(() => { most = Math.max(most, open() - before); }, 5);
     const status = await (await load(["flood"])).main();
     clearInterval(look);

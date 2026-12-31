@@ -640,7 +640,9 @@ export function systemCalls({ memory, base = 0, output, stdin, args = [], env, o
     for (const [bit, theirs] of known) if (flags & bit) bits |= theirs;
     // Windows has no such flag. A new file (O_CREAT and O_EXCL) is never behind a link: that says EEXIST.
     if (flags & 0o400000 && (flags & 0o300) !== 0o300 && !c.O_NOFOLLOW && need().lstatSync(bytes, { throwIfNoEntry: false })?.isSymbolicLink()) throw oserr("ELOOP");
-    const fd = need().openSync(bytes, bits, mode);
+    let fd;
+    // FreeBSD calls a link that is not followed EMLINK.
+    try { fd = need().openSync(bytes, bits, mode); } catch (e) { throw e.code === "EMLINK" ? oserr("ELOOP") : e; }
     const s = need().fstatSync(fd);
     if (s.isDirectory()) return add({ kind: "dir", fd, name: need().realpathSync.native(bytes, { encoding: "buffer" }), users: 1 });
     return add({ kind: "file", fd, regular: s.isFile(), reads: (flags & 3) === 0, append: (flags & 0o2000) !== 0, name: bytes, at: 0, users: 1 });

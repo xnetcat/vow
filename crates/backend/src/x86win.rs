@@ -46,7 +46,7 @@ mod coff;
 #[cfg(test)]
 mod eval;
 mod foreign;
-mod lang;
+pub(crate) mod lang;
 mod library;
 #[cfg(test)]
 mod locked;
@@ -130,7 +130,7 @@ pub(crate) struct Windows {
     imports: Imports,
     unwind: Vec<Unwind>,
     /// The bytes that each function of `system.rt` takes on the stack, with the return address, and which others it calls.
-    frames: BTreeMap<String, (u64, BTreeSet<String>)>,
+    frames: lang::Frames,
     /// What C may call through a pointer.
     entries: Vec<Label>,
     /// The bytes that the memory may have, and that it has at the start.
@@ -536,22 +536,11 @@ pub(crate) fn routines(asm: &mut Asm, uses: &Uses, io: &Labels, threads: Option<
 /// What the runtime takes below a function of the program that calls it, once [`routines`] has made it. `bridge` calls
 /// `system.rt`, which calls Windows, and every routine that takes a lock first makes sure of [`PROBE`] bytes.
 pub(crate) fn needs(asm: &Asm) -> u64 {
-    fn deepest(w: &Windows, name: &str, known: &mut BTreeMap<String, Option<u64>>) -> u64 {
-        match known.get(name) {
-            Some(Some(bytes)) => return *bytes,
-            Some(None) => panic!("{name} of system.rt calls itself"),
-            None => known.insert(name.into(), None),
-        };
-        let (frame, calls) = w.frames.get(name).unwrap_or_else(|| panic!("{name} is not in system.rt, or has no code"));
-        let bytes = frame + calls.iter().map(|c| deepest(w, c, known)).max().unwrap_or(0);
-        known.insert(name.into(), Some(bytes));
-        bytes
-    }
     // What `bridge` pushes, and what it has for the function that it calls.
     const BRIDGE: u64 = 8 * 6 + 16 + 48;
     let w = asm.windows.as_ref().expect("a program for Windows");
     let mut known = BTreeMap::new();
-    let own = w.bridges.iter().map(|(name, _)| BRIDGE + deepest(w, name, &mut known)).max().unwrap_or(0);
+    let own = w.bridges.iter().map(|(name, _)| BRIDGE + lang::deepest(&w.frames, name, &mut known)).max().unwrap_or(0);
     stack::PUSHED + (own + SYSTEM).max(PROBE as u64)
 }
 

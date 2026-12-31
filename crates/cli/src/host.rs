@@ -157,7 +157,13 @@ pub fn inherited_limits() -> [u64; 4] {
     const RLIMIT_CPU: i32 = 0;
     const RLIMIT_DATA: i32 = 2;
     const RLIMIT_STACK: i32 = 3;
-    const RLIMIT_AS: i32 = if cfg!(target_os = "macos") { 5 } else { 9 };
+    const RLIMIT_AS: i32 = if cfg!(target_os = "macos") {
+        5
+    } else if cfg!(target_os = "freebsd") {
+        10
+    } else {
+        9
+    };
     [RLIMIT_CPU, RLIMIT_DATA, RLIMIT_STACK, RLIMIT_AS].map(|resource| {
         let mut limit = RLimit { current: 0, maximum: 0 };
         // SAFETY: the call writes one value of this layout to the place it is given.
