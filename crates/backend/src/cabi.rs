@@ -8,6 +8,8 @@
 //!   between registers and the stack.
 //! - Apple's variant of it: an argument on the stack takes only the bytes it has, and those of the
 //!   `...` are all on the stack, 8 bytes each.
+//! - Windows on ARM64: as the standard, but the arguments of a function with `...`, also those in front of it, are words one behind the
+//!   other, a float like an integer. The first eight are in `x0`-`x7` and the others on the stack, and there a struct may be split.
 //! - x86-64 (the System V ABI): six integer registers and eight for floats. A struct of up to 16
 //!   bytes is taken apart into words, each in a register of the one kind or the other; a larger one is on
 //!   the stack itself.
@@ -27,6 +29,7 @@ use vow_ir::foreign::{CNumber, CValue, Foreign, Pass};
 pub(crate) enum Abi {
     Arm64,
     AppleArm64,
+    WindowsArm64,
     SystemV,
     Microsoft,
 }
@@ -141,6 +144,8 @@ struct Passing {
     stack: u32,
     /// Behind the `...`.
     rest: bool,
+    /// Every argument is a word or several, as Windows has it on ARM64 for a function with `...`.
+    words: bool,
 }
 
 impl Passing {
@@ -148,7 +153,7 @@ impl Passing {
         match self.abi {
             Abi::SystemV => 6,
             Abi::Microsoft => 4,
-            Abi::Arm64 | Abi::AppleArm64 => 8,
+            Abi::Arm64 | Abi::AppleArm64 | Abi::WindowsArm64 => 8,
         }
     }
 
@@ -192,9 +197,10 @@ impl Passing {
         if self.abi == Abi::Microsoft {
             return Piece { at: 0, bytes: n.bytes, to: self.place(n.float) };
         }
-        let to = if !n.float && self.ints < self.max_ints() && !self.all_stacked() {
+        let float = n.float && !self.words;
+        let to = if !float && self.ints < self.max_ints() && !self.all_stacked() {
             self.word()
-        } else if n.float && self.floats < 8 && !self.all_stacked() {
+        } else if float && self.floats < 8 && !self.all_stacked() {
             self.floats += 1;
             To::Float(self.floats - 1)
         } else {
@@ -230,7 +236,10 @@ impl Passing {
             };
             return Given::Pieces(words.into_iter().enumerate().map(&mut place).collect());
         }
-        if let Some(bytes) = same_floats(v) {
+        if self.words && v.size <= 16 {
+            return Given::Pieces((0..v.size.div_ceil(8)).map(|k| Piece { at: 8 * k, bytes: 8, to: self.word() }).collect());
+        }
+        if let Some(bytes) = same_floats(v).filter(|_| !self.words) {
             let n = v.numbers.len() as u8;
             if self.all_stacked() {
                 return Given::Pieces(self.whole(v, 8));
@@ -264,7 +273,8 @@ impl Passing {
 }
 
 pub(crate) fn plan(abi: Abi, args: &[Shape], ret: Option<&CValue>) -> Plan {
-    let mut p = Passing { abi, ints: 0, floats: 0, stack: abi.shadow(), rest: false };
+    let all_words = abi == Abi::WindowsArm64 && args.iter().any(|a| matches!(a, Shape::Rest));
+    let mut p = Passing { abi, ints: 0, floats: 0, stack: abi.shadow(), rest: false, words: all_words };
     let back = ret.map_or(Back::Nothing, |v| {
         if abi == Abi::Microsoft {
             let float = !v.structure && v.numbers[0].1.float;
@@ -511,5 +521,28 @@ mod tests {
         }
         let p = plan(Abi::SystemV, &args, None);
         assert_eq!((p.floats, p.variadic), (1, true));
+    }
+
+    /// The convention of Microsoft for ARM64: with `...` there are no registers for floats, and the arguments are as on a stack whose first 64 bytes
+    /// are `x0` to `x7`, so a struct can be in both, and `va_arg` of clang reads it there. (A call by clang 18 leaves `x7` out for it.)
+    /// Without `...` nothing differs from the standard.
+    #[test]
+    fn dots_on_windows_for_arm64() {
+        use To::{Float, Int, Stack};
+        let (int, double) = (CValue::number(INT), CValue::number(DOUBLE));
+        let (floats, pair, large) = (structure(&[FLOAT; 3]), structure(&[CNumber::WORD; 2]), structure(&[DOUBLE; 3]));
+        let (abi, v) = (Abi::WindowsArm64, Shape::Value);
+        let args = [v(&double), v(&floats), v(&int), Shape::Rest, v(&double), v(&large), v(&pair), v(&double)];
+        let p = plan(abi, &args, None);
+        let want = [vec![Int(0)], vec![Int(1), Int(2)], vec![Int(3)], vec![Int(4)], vec![Int(5)], vec![Int(6), Int(7)], vec![Stack(0)]];
+        assert_eq!((places(&p), p.stack), (want.to_vec(), 8));
+        assert!(matches!(p.given[4], Given::Copy(_)));
+        let split = plan(abi, &[v(&int), Shape::Rest, v(&pair), v(&pair), v(&pair), v(&pair)], None);
+        assert_eq!((&places(&split)[4], split.stack), (&vec![Int(7), Stack(0)], 8));
+        let plain = [v(&double), v(&floats), v(&int), v(&large)];
+        assert_eq!(
+            places(&plan(abi, &plain, None)),
+            [vec![Float(0)], vec![Float(1), Float(2), Float(3)], vec![Int(0)], vec![Float(4), Float(5), Float(6)]]
+        );
     }
 }

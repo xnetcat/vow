@@ -227,7 +227,7 @@ fn it_finds_mistakes_of_the_compiler() {
 #[test]
 fn it_finds_mistakes_in_instructions_for_arm64_and_windows() {
     use vow_backend::faults::Fault;
-    use vow_backend::Target::{Arm64Linux, X86_64Windows};
+    use vow_backend::Target::{Arm64Linux, Arm64Windows, X86_64Windows};
     // Every third example is enough for most kinds. The others are for a kind that has few places in those, so that the
     // numbers below do not depend on which examples there are.
     let all = examples();
@@ -258,6 +258,8 @@ fn it_finds_mistakes_in_instructions_for_arm64_and_windows() {
             Fault::Part | Fault::Field => *t == X86_64Windows,
             _ => true,
         })
+        // The code is that of Linux but for how registers are saved, the runtime and the addresses in the file.
+        .chain([Fault::Operand, Fault::Frame, Fault::Address, Fault::Message].map(|f| (f, Arm64Windows)))
         .collect();
     finds(&programs, first, 3, &all, 20);
 }
@@ -419,7 +421,7 @@ fn it_finds_another_address_of_a_constant() {
 #[test]
 fn it_finds_mistakes_in_single_steps_for_arm64_and_windows() {
     use vow_backend::faults::Fault;
-    use vow_backend::Target::{Arm64Linux, X86_64Windows};
+    use vow_backend::Target::{Arm64Linux, Arm64Windows, X86_64Windows};
     const STEPS: &str = r#"proc size(s: Str) -> i64 { let n = Str.len(s); Str.drop(s); n }
 proc by_number(n: i64) -> i64 {
   match n { 0 => 5, 1 => 17, 2 => n *% 31, 3 => n -% 100, 4 => 77, 5 => n *% n, 6 => 1, other => 1000 +% other }
@@ -477,7 +479,7 @@ proc main() {
     ];
     let all = kinds.iter().flat_map(|f| [(*f, Arm64Linux), (*f, X86_64Windows)]);
     // Without the optimiser the code for x86-64 is not compared.
-    let all: Vec<_> = all.filter(|(f, t)| (*f, *t) != (Fault::Side, X86_64Windows)).collect();
+    let all: Vec<_> = all.filter(|(f, t)| (*f, *t) != (Fault::Side, X86_64Windows)).chain([(Fault::Word, Arm64Windows)]).collect();
     finds(&[path, root().join("examples/links.vow")], 2, 12, &all, 10);
 }
 

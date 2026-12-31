@@ -1,6 +1,6 @@
 //! What `system.rt` writes for a program that it starts, read again by the rules of the reader: the C library of Windows, and `cmd.exe`.
 
-use super::eval::{le, Machine, Memory};
+use super::eval::{le, translated, Machine, Memory};
 use super::lang::{Has, Module};
 use std::cmp::Ordering;
 
@@ -324,4 +324,16 @@ fn how_a_program_ended() {
     ] {
         assert_eq!(m.call("status_word", &[code, signal]), want, "{code:x} after {signal}");
     }
+}
+
+/// The tests above, with the translation to ARM64.
+pub(super) fn on_arm64() {
+    let all: &[fn()] = &[
+        a_program_gets_its_arguments,
+        a_batch_file_gets_no_orders,
+        which_files_are_batch_files,
+        the_variables_of_a_program,
+        how_a_program_ended,
+    ];
+    all.iter().for_each(translated);
 }

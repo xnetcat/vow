@@ -2,7 +2,7 @@
 
 Vow is a programming language written by AI agents. Every program is checked by a small
 dependent type theory before it is compiled, and proofs are ordinary terms of that theory.
-The compiler emits WebAssembly modules and executables for Linux and macOS on x86-64 and ARM64 and for Windows and FreeBSD on x86-64
+The compiler emits WebAssembly modules and executables for Linux, macOS and Windows on x86-64 and ARM64 and for FreeBSD on x86-64
 directly, with no external toolchain. There is no garbage collector.
 
 This document is the contract between the parser, the checkers and the backends. To learn to
@@ -2755,7 +2755,7 @@ Lowering (`crates/lower`) does this:
 
 ### 9.5 Targets and optimisation
 
-| | `linux-x86_64` | `linux-arm64`, `macos-arm64`, `macos-x86_64` | `windows-x86_64` | `freebsd-x86_64` | `wasm` in Node | `wasm` in a browser |
+| | `linux-x86_64` | `linux-arm64`, `macos-arm64`, `macos-x86_64` | `windows-x86_64`, `windows-arm64` | `freebsd-x86_64` | `wasm` in Node | `wasm` in a browser |
 |---|---|---|---|---|---|---|
 | Streams, arguments, environment | yes | yes | yes | yes | yes | those given to `loadVow` |
 | Files and directories | yes | yes | yes | yes | yes | `io.unsupported()` |
@@ -2786,7 +2786,7 @@ machine it runs on, as `vow run` and `vow test` do. An executable for Linux is s
 macOS needs macOS 11 or later, uses only `libSystem` and the libraries of C that it names, and has an ad-hoc signature, which the system
 demands of every program for ARM64; a changed byte in it makes the system refuse to start it.
 [`internals/arm64.md`](internals/arm64.md) lists the few things of macOS that show through. On an Intel Mac the memory of a program
-grows to 32 GiB at most ([`internals/macos-x86.md`](internals/macos-x86.md)). One for Windows needs Windows 10 (version 1809) or later and
+grows to 32 GiB at most ([`internals/macos-x86.md`](internals/macos-x86.md)). One for Windows needs Windows 10 (version 1809) or later, on ARM64 Windows 11, and
 libraries of the system only; its default name ends in `.exe`. [`internals/windows.md`](internals/windows.md) says what of Windows shows through.
 One for FreeBSD is static and needs FreeBSD 14.4 or later ([`internals/freebsd.md`](internals/freebsd.md)).
 
@@ -2874,8 +2874,8 @@ unless `VOW_THREADS` is set. `vow lsp` uses one thread.
 
 ```sh
 vow check FILE|URL [--window] [--ends] [--waits] [--stack [--most BYTES] [--no-validate]] [--json] [--watch] [--no-cache] [--no-recheck]
-vow build FILE [--target wasm|wasi|wasi2|component|linux-x86_64|linux-arm64|macos-arm64|macos-x86_64|windows-x86_64|freebsd-x86_64] [-o OUT] [--window] [--json] [--no-opt] [--no-simd] [--no-validate] [--counts] [--cpu native|avx2] [--threads] [--small] [--stoppable] [--loader] [--symbols] [--no-cache] [--no-recheck]
-vow build FILE --emit obj|lib|shared [--target linux-x86_64|linux-arm64|macos-arm64|windows-x86_64] [-o OUT] [--json] [--no-opt] [--no-simd] [--no-validate] [--cpu native|avx2]
+vow build FILE [--target wasm|wasi|wasi2|component|linux-x86_64|linux-arm64|macos-arm64|macos-x86_64|windows-x86_64|windows-arm64|freebsd-x86_64] [-o OUT] [--window] [--json] [--no-opt] [--no-simd] [--no-validate] [--counts] [--cpu native|avx2] [--threads] [--small] [--stoppable] [--loader] [--symbols] [--no-cache] [--no-recheck]
+vow build FILE --emit obj|lib|shared [--target linux-x86_64|linux-arm64|macos-arm64|windows-x86_64|windows-arm64] [-o OUT] [--json] [--no-opt] [--no-simd] [--no-validate] [--cpu native|avx2]
 vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [--threads] [--small]
 vow run FILE|URL [--window] [--no-opt] [--no-simd] [--no-validate] [--cpu native|avx2] [--no-cache] [--no-recheck] [-- ARG...]
 vow test [FILE...] [--filter TEXT] [--exact] [--json] [--timeout S] [--memory MIB] [--jobs N] [--rerun]
@@ -3632,7 +3632,7 @@ code is missing here):
 - In `auto`: a more general statement for an induction than the one that was asked (8.3), division by a number that may be
   negative, products of three unknowns. Floats are opaque to proofs.
 - Protection against deadlock, but for the locks, channels and shapes of `std/order.vow`, and against endless loops in a `proc` that does not say `ends`. Of the stack, only a program whose recursion has a bound is safe (9.1).
-- Native targets other than Linux and macOS on x86-64 and ARM64 and Windows and FreeBSD on x86-64; sockets in a browser.
+- Native targets other than Linux, macOS and Windows on x86-64 and ARM64 and FreeBSD on x86-64; sockets in a browser.
 
 ## Reference: every operator, builtin and form
 

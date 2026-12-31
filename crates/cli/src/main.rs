@@ -26,7 +26,7 @@ use vow_core::Diag;
 static MEMORY: vow_cli::pool::Pools = vow_cli::pool::Pools;
 
 const TARGETS: &str =
-    "wasm, wasi, wasi2, component, linux-x86_64, linux-arm64, macos-arm64, macos-x86_64, windows-x86_64, freebsd-x86_64 or web";
+    "wasm, wasi, wasi2, component, linux-x86_64, linux-arm64, macos-arm64, macos-x86_64, windows-x86_64, windows-arm64, freebsd-x86_64 or web";
 
 /// `vow run` statuses that are not the program's own.
 const RUN_NOT_BUILT: u8 = 125;
@@ -236,7 +236,9 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
     if let (Some(_), Some(target)) = (args.emit, args.target) {
         if web || !library::possible(target) {
             let name = if web { "web" } else { target.name() };
-            return Err(format!("--emit makes libraries for linux-x86_64, linux-arm64, macos-arm64 and windows-x86_64, not for {name}"));
+            return Err(format!(
+                "--emit makes libraries for linux-x86_64, linux-arm64, macos-arm64, windows-x86_64 and windows-arm64, not for {name}"
+            ));
         }
     }
     if (args.no_simd || args.no_opt) && args.cpu.is_some() {
@@ -748,7 +750,7 @@ fn default_output(file: &str, target: Target) -> PathBuf {
     if target.is_wasm() {
         out.set_extension("wasm");
     }
-    if target == Target::WindowsX86_64 {
+    if target.is_windows() {
         out.set_extension("exe");
     }
     out

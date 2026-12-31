@@ -31,8 +31,46 @@ fn assembled(name: &str, lines: &[String]) -> Option<Vec<u32>> {
     Some(code.chunks(4).map(|w| u32::from_le_bytes(w.try_into().unwrap())).collect())
 }
 
-/// Compares each word with what `clang` makes of its text.
+/// The registers of a text, as `names` gives them.
+fn registers(text: &str) -> u32 {
+    let words = text.split(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '_').skip(1);
+    let numbers = words.filter_map(|w| w.strip_prefix(['x', 'w'])?.parse::<u32>().ok());
+    // `ret` does not say where it goes.
+    numbers.fold(if text == "ret" { 1 << LR } else { 0 }, |all, n| all | 1 << n)
+}
+
+/// No code may name `x18`. Data may look like it, and one instruction asks Windows for the end of the stack.
+#[test]
+fn code_with_the_register_of_the_system_is_refused() {
+    let made = |f: &dyn Fn(&mut Asm)| {
+        let mut asm = Asm::new(Reach::FULL);
+        let l = asm.label();
+        asm.bind(l);
+        f(&mut asm);
+        asm.jump_zero(1, l);
+        asm.finish(0, 1 << 20, |_| 0).map(|_| ())
+    };
+    let wrong: [&dyn Fn(&mut Asm); 5] = [
+        &|a| a.put(add(1, 18, 2)),
+        &|a| a.put(store(Mem::X, 18, 2, 0)),
+        &|a| a.data(18, 8),
+        &|a| a.constant(18, 0x1234_5678_9ABC_DEF0),
+        &|a| {
+            a.bytes(&add(18, 1, 2).to_le_bytes());
+            a.put(add(18, 1, 2));
+        },
+    ];
+    assert!(wrong.iter().all(|f| made(*f).is_err()));
+    assert_eq!(made(&|a| a.bytes(&add(18, 1, 2).to_le_bytes())), Ok(()));
+    assert_eq!(made(&|a| a.put(load(Mem::X, 0, 18, 0x10))), Ok(()));
+    assert_eq!(made(&|a| a.constant(V0 + 18, 0x1234_5678_9ABC_DEF0)), Ok(()));
+}
+
+/// Compares each word with what `clang` makes of its text, and the registers that `names` finds with those in it.
 fn compare(name: &str, forms: Vec<(u32, String)>) {
+    for (ours, text) in &forms {
+        assert_eq!(names::names(*ours), registers(text), "{text}: {ours:08x}");
+    }
     let lines: Vec<String> = forms.iter().map(|f| f.1.clone()).collect();
     let Some(code) = assembled(name, &lines) else { return };
     assert_eq!(code.len(), forms.len());

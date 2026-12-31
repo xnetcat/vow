@@ -82,7 +82,7 @@ end at such a sum, but behind `&&` a sum need not have been computed, so no proo
 | [Tests](docs/TESTING.md) | made-up values that shrink when a test fails, a clock and files that a test sets, every order of threads, [benchmarks](docs/TOOLS.md) |
 | [`derive`](docs/DERIVE.md) | JSON, a command line, equality and more from a type; write your own in Vow: it runs in the compiler and cannot reach the system |
 | [Tools](docs/LANGUAGE.md#10-tools) | formatter, packages, [lint, profiler, documentation](docs/TOOLS.md), [language server](docs/EDITORS.md), and for [agents](docs/AGENT_SETUP.md) a guide in the compiler, a skill and `vow mcp` |
-| [Targets](docs/LANGUAGE.md#9-runtime-and-targets) | Linux and macOS on x86-64 and ARM64, Windows and FreeBSD on x86-64, WebAssembly, a browser page; each machine builds for all |
+| [Targets](docs/LANGUAGE.md#9-runtime-and-targets) | Linux, macOS and Windows on x86-64 and ARM64, FreeBSD on x86-64, WebAssembly, a browser page; each machine builds for all |
 
 The [cookbook](docs/COOKBOOK.md) has 30 short programs to copy.
 

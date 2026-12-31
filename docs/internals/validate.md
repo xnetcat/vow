@@ -34,7 +34,7 @@ machines, and works out by itself which registers a call destroys. `crates/backe
 - Where the runtime keeps the size of the memory, the start of what belongs to a thread, and what it knows of the processor. That comes from the
   layout of the runtime's data and not from the code that reads it.
 - For a sum that ends the program if its result does not fit, the address of the message.
-- The registers that hold the same all the time (`x28` and `x29` on ARM64, `r15` on Windows), and how many bytes below the stack pointer belong to the program: 128 on
+- The registers that hold the same all the time (`x28` and `x29` on ARM64, `r15` on Windows on x86-64), and how many bytes below the stack pointer belong to the program: 128 on
   x86-64, none on ARM64 and Windows.
 - The routines of the runtime and the loops in vector instructions, numbered: where each starts, and in which registers it takes its operands and gives
   its result.
@@ -76,7 +76,7 @@ understood. Then it checks:
 - **Memory.** Outside of the stack, code reads and writes the memory of the program only at the addresses of the loads and stores of the graph, as base, index,
   scale and distance, and as many bytes. All of a store has to be there, and what is written has to be the value of the graph or its lowest bytes. The result of a load is what was read and nothing made of it. A load of
   fewer bits fills the register with zeros or with the sign, as the graph says, and a store of a float of 32 bits has made one of the value. An address that is only computed (`lea`, `add` with
-  a shift) has the same parts. In a library for x86-64 each has the segment of the library, and nothing else has it. On Windows each is relative to `r15`.
+  a shift) has the same parts. In a library for x86-64 each has the segment of the library, and nothing else has it. On Windows on x86-64 each is relative to `r15`.
 - **Sums that do not fit.** A `+`, `-` or `*` that ends the program if the result is no `i64` has a jump on the overflow flag, or for a product on ARM64 on a comparison
   of the upper half with the sign of the lower one. The flags are of all operands, and so is the result. The way of an overflow leads to the routine that ends the program,
   with the address of the message of this sum, and the other way goes on.
@@ -91,7 +91,7 @@ understood. Then it checks:
   instruction that does not exist with that prefix.
 - **The caller.** At each return the stack pointer, the return address and the registers of the caller are back, and nothing above the function's own
   part of the stack was written but its results. The same holds where the function jumps to another one at its end, and that one finds its arguments.
-- **Registers that never change.** `r15` on Windows and `x28` and `x29` on ARM64 hold at each call and at each return what they held at the start.
+- **Registers that never change.** `r15` on Windows on x86-64 and `x28` and `x29` on ARM64 hold at each call and at each return what they held at the start.
 
 Routines for vector loops have no graph. Their code is followed for the registers they destroy and for their use of the stack. They may not store through an address
 of the stack that they did not make for themselves.

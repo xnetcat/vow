@@ -1,5 +1,5 @@
 //! The language of `system.rt`, in which the runtime for Windows is written, and that for FreeBSD (`x86bsd/system.rt`), and its translation to
-//! x86-64.
+//! x86-64. That to ARM64 is in `arm64/lang.rs`.
 //!
 //! What a program asks of the system takes some hundred calls of the Windows API, with structs, buffers and
 //! errors between them. In a list of instructions nobody would find a mistake in that, so it is a text in a
@@ -25,12 +25,15 @@
 //! - `"text"` is the address of these bytes and a zero, `L"text"` that of UTF-16. `&name` is the address of a function.
 //! - `u32` in front of a function of Windows says that only the low half of its result counts; `i32` that it has a sign;
 //!   `u64` that all of it does.
-//! - `swap(p, v)` and `cas(p, old, new)` change 32 bits at once and give what was there.
+//! - `swap(p, v)` and `cas(p, old, new)` change 32 bits at once and give what was there. What stands before one of them in the text happens before
+//!   it for every thread, and what stands behind it after it.
+//! - `shared` in front of a `u32[p]` or `u64[p]` is for what another thread may use at the same time without a lock: who reads what was written
+//!   so also sees what was written before that. On x86-64 every access is like that.
 //! - `kernel { 3 read(file, to, count); }` has system calls in place of functions, with their numbers, which stay the same on FreeBSD. Such a call is where it
 //!   stands: `vfork` could not be in a function. If it fails it gives `failed(number)`, a function of the text.
 //! - `invoke(f, a, ..)` calls the function at the address `f`, which Windows checks first (Control Flow Guard).
-//! - `if` with a condition that is known to be 0 leaves nothing behind. `SOCKETS`, `LOCKS`, `TERMINAL`, `TERMINALS` and `LIBRARY` are such constants: what
-//!   the program has or is ([`Has`]).
+//! - `if` with a condition that is known to be 0 leaves nothing behind. `SOCKETS`, `LOCKS`, `TERMINAL`, `TERMINALS`, `LIBRARY` and `ARM64` are such
+//!   constants: what the program has or is ([`Has`]).
 //! - A function without a `return` gives 0. A constant is above its first use; functions are in any order.
 //!
 //! Functions here have the calling convention of Windows, so Windows can call them, too. The translation is the plainest there
@@ -38,6 +41,7 @@
 //! notice beside a system call.
 
 use super::{Step, Unwind};
+use crate::check::Uses;
 use crate::ra::{R10, R8, R9, RAX, RBP, RCX, RDI, RDX, RSI, RSP};
 use crate::x86::{Asm, Label};
 use crate::x86bsd;
@@ -45,6 +49,7 @@ use crate::x86c::touches;
 use crate::x86opt::{alu_imm, based, enc, mov_r_imm, mov_r_rm, mov_rm_r, Rm, LEA};
 use crate::x86rt::{pop, push};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use vow_ir::SysOp;
 
 /// The bytes that each function takes on the stack, with the return address, and which others it calls.
 pub(crate) type Frames = BTreeMap<String, (u64, BTreeSet<String>)>;
@@ -202,6 +207,8 @@ pub(super) enum Expr {
     /// The address of a function.
     Function(String),
     Load(Width, Box<Expr>),
+    /// The same for what other threads use without a lock.
+    Shared(Width, Box<Expr>),
     Not(Box<Expr>),
     Binary(&'static str, Box<Expr>, Box<Expr>),
     Call(String, Vec<Expr>),
@@ -213,6 +220,7 @@ pub(super) enum Statement {
     Bytes(String, i64),
     Set(String, Expr),
     Store(Width, Expr, Expr),
+    Publish(Width, Expr, Expr),
     If(Expr, Vec<Statement>, Vec<Statement>),
     While(Expr, Vec<Statement>),
     Break,
@@ -224,12 +232,12 @@ pub(super) enum Statement {
 pub(super) struct Function {
     pub(super) params: Vec<String>,
     pub(super) body: Vec<Statement>,
-    line: usize,
+    pub(super) line: usize,
 }
 
 /// A function of a library of Windows, or a system call of FreeBSD.
 pub(super) struct Foreign {
-    library: String,
+    pub(super) library: String,
     number: Option<i64>,
     pub(super) result: Width,
     pub(super) params: usize,
@@ -243,6 +251,8 @@ pub(crate) struct Module {
     pub(crate) state_size: u64,
     pub(super) foreign: HashMap<String, Foreign>,
     pub(super) functions: HashMap<String, Function>,
+    #[cfg(test)]
+    translated: std::cell::OnceCell<super::arm64::machine::Code>,
 }
 
 struct Parser {
@@ -423,6 +433,7 @@ impl Parser {
             match (self.is("="), to) {
                 (true, Expr::Name(n)) => Statement::Set(n, self.expr(0)),
                 (true, Expr::Load(w, p)) => Statement::Store(w, *p, self.expr(0)),
+                (true, Expr::Shared(w, p)) => Statement::Publish(w, *p, self.expr(0)),
                 (false, e @ Expr::Call(..)) => Statement::Do(e),
                 _ => self.fail("a statement"),
             }
@@ -475,11 +486,15 @@ impl Parser {
             self.want(")");
             return a;
         }
+        let shared = self.word("shared");
         if let Some(w) = self.width() {
             self.want("[");
-            let p = self.expr(0);
+            let p = Box::new(self.expr(0));
             self.want("]");
-            return Expr::Load(w, Box::new(p));
+            return if shared { Expr::Shared(w, p) } else { Expr::Load(w, p) };
+        }
+        if shared {
+            self.fail("`u32[..]` or `u64[..]`");
         }
         match self.tokens.get(self.at).cloned() {
             Some((Token::Number(n), _)) => {
@@ -544,12 +559,36 @@ pub(crate) struct Has {
     pub terminals: bool,
     /// The code is one of a library in the process of somebody else.
     pub library: bool,
+    /// It is for ARM64.
+    pub arm64: bool,
+}
+
+impl Has {
+    /// For a program for x86-64 that uses these things, or a library.
+    pub(super) fn of(uses: &Uses, library: bool) -> Has {
+        Has {
+            sockets: uses.has_sys(SysOp::Socket) || uses.has_sys(SysOp::Pipe),
+            locks: uses.has_sys(SysOp::Lock),
+            terminal: uses.holds(),
+            terminals: uses.has_sys(SysOp::Pty),
+            library,
+            arm64: false,
+        }
+    }
+}
+
+#[cfg(test)]
+impl Module {
+    /// All of it for ARM64.
+    pub(super) fn translated(&self) -> &super::arm64::machine::Code {
+        self.translated.get_or_init(|| super::arm64::machine::Code::of(self))
+    }
 }
 
 #[cfg(test)]
 impl Has {
-    pub(crate) const ALL: Has = Has { sockets: true, locks: true, terminal: true, terminals: true, library: false };
-    pub(crate) const NOTHING: Has = Has { sockets: false, locks: false, terminal: false, terminals: false, library: false };
+    pub(crate) const ALL: Has = Has { sockets: true, locks: true, terminal: true, terminals: true, library: false, arm64: false };
+    pub(crate) const NOTHING: Has = Has { sockets: false, locks: false, terminal: false, terminals: false, library: false, arm64: false };
 }
 
 impl Module {
@@ -564,11 +603,14 @@ impl Module {
                 ("TERMINAL".into(), has.terminal.into()),
                 ("TERMINALS".into(), has.terminals.into()),
                 ("LIBRARY".into(), has.library.into()),
+                ("ARM64".into(), has.arm64.into()),
             ]),
             state: HashMap::new(),
             state_size: 0,
             foreign: HashMap::new(),
             functions: HashMap::new(),
+            #[cfg(test)]
+            translated: std::cell::OnceCell::new(),
         };
         let mut parser = Parser { tokens: tokens(text), at: 0, module };
         parser.items();
@@ -576,7 +618,11 @@ impl Module {
     }
 
     pub(crate) fn state(&self, name: &str) -> u64 {
-        *self.state.get(name).unwrap_or_else(|| panic!("system.rt has no state {name}"))
+        self.state_of(name).unwrap_or_else(|| panic!("system.rt has no state {name}"))
+    }
+
+    pub(super) fn state_of(&self, name: &str) -> Option<u64> {
+        self.state.get(name).copied()
     }
 
     /// The functions, in the order of their names.
@@ -728,7 +774,7 @@ impl<'a, 'b> Writer<'a, 'b> {
                 self.expr(e);
                 mov_rm_r(self.asm, based(RBP, at), RAX);
             }
-            Statement::Store(w, p, e) => {
+            Statement::Store(w, p, e) | Statement::Publish(w, p, e) => {
                 self.two(p, e);
                 // The address is in rax and the value in rcx.
                 let to = based(RAX, 0);
@@ -890,7 +936,7 @@ impl<'a, 'b> Writer<'a, 'b> {
                 let l = if self.asm.bsd.is_some() { routine(self.asm, name) } else { super::called_by_windows(self.asm, name) };
                 self.asm.address_of(RAX, l);
             }
-            Expr::Load(w, p) => {
+            Expr::Load(w, p) | Expr::Shared(w, p) => {
                 self.expr(p);
                 self.extend(*w, based(RAX, 0));
             }

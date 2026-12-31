@@ -262,7 +262,7 @@ proc main() {
 /// Threads of the program call C, which calls back on the same thread: the proc allocates large blocks, which a thread may
 /// keep for itself, calls C again, and what the callers had is still there afterwards.
 #[test]
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 fn threads_call_c_and_are_called_back() {
     let src = r#"
 import "std/vec.vow";
@@ -310,6 +310,49 @@ proc main() {
 }
 "#;
     Project::with_library(src).gives(Some(0), "320400.0\n9000.0\n", "");
+}
+
+/// The same on threads that start while C runs: a proc that C calls divides its work among threads and starts one, and the first thing that
+/// each of these does is a call of C that calls back.
+#[test]
+#[cfg(any(target_os = "macos", windows))]
+fn threads_that_start_within_a_call_back_call_c() {
+    let src = r#"
+import "std/vec.vow";
+import "std/chan.vow";
+extern "C" proc t.each(ghost T: Own, n: c.int, ref data: c.data(T), step: proc(ref data: c.data(T), n: c.int, x: c.float) -> c.int) -> c.long = "test" "each";
+
+proc first(ref data: vec.Vec(i64), n: i64, x: f64) -> i64 { if 0 < vec.len(data) && 0 <= data[0] && data[0] < 1000 { data[0] + 1 } else { 0 } }
+proc work(k: i64) -> i64 {
+  let v = vec.push(vec.new(i64), k);
+  let n = t.each(2, v, first);
+  vec.drop(v);
+  if 0 <= n && n < 10000 { n } else { 0 }
+}
+proc many(from: i64, to: i64) -> i64 {
+  if to - from < 2 { work(from) } else {
+    let middle = from + i64.div(to - from, 2);
+    par let a = many(from, middle), b = many(middle, to);
+    a +% b
+  }
+}
+proc send(c: chan.Sender(i64), k: i64) { chan.put(c, work(k)); chan.close(c); }
+proc outer(ref data: vec.Vec(i64), n: i64, x: f64) -> i64 {
+  let ends(s, r) = chan.new(i64, 1);
+  spawn send(s, 9);
+  let sum = many(0, 100);
+  let last = match chan.recv(r) { got(x) => x, closed => 0 };
+  chan.drop(r);
+  let all = sum +% last;
+  if 0 <= all && all < 100000 { all } else { 0 - 1 }
+}
+proc main() {
+  let v = vec.new(i64);
+  print_line(t.each(3, v, outer));
+  vec.drop(v);
+}
+"#;
+    Project::with_library(src).gives(Some(0), "30360\n", "");
 }
 
 /// The compiler finds out what a number may be from all calls of the program, and divides one that is not negative with
@@ -916,7 +959,7 @@ fn other_targets() {
     let out = build("freebsd-x86_64");
     let said = "error[E3900]: `t.abs` is a function of C, and a program for FreeBSD cannot call C yet";
     assert!(out.status == Some(1) && out.stderr.contains(said), "{}", out.stderr);
-    for target in ["windows-x86_64", "linux-x86_64", "linux-arm64", "macos-arm64", "macos-x86_64"] {
+    for target in ["windows-x86_64", "windows-arm64", "linux-x86_64", "linux-arm64", "macos-arm64", "macos-x86_64"] {
         let out = build(target);
         assert_eq!(out.status, Some(0), "{target}: {}", out.stderr);
     }
@@ -962,9 +1005,9 @@ proc main() {
     assert_eq!(Project::with_library(src).run().stdout, "0.05 8388608.0 -0.0 inf 1.0e-45 true\n");
 }
 
-/// The programs for Windows that run here: all on Windows, and on Linux where `common/c.rs` can.
-fn on_windows() -> bool {
-    c::targets().contains(&"windows-x86_64")
+/// The target of the programs for Windows that run here: that of a machine with Windows, and on Linux where `common/c.rs` can run them.
+fn on_windows() -> Option<&'static str> {
+    c::targets().into_iter().find(|t| c::system(t) == "windows")
 }
 
 const LONGS: &str = r#"
@@ -994,7 +1037,7 @@ fn a_long_is_as_wide_as_that_of_c() {
     );
     let p = Project::with_library(&src);
     for target in c::targets() {
-        let (size, largest) = if target == "windows-x86_64" { (12403, "4294967295") } else { (24803, "-1") };
+        let (size, largest) = if c::system(target) == "windows" { (12403, "4294967295") } else { (24803, "-1") };
         let out = p.run_on(target);
         let want = format!("2 -2147483647 1 {size}\n-2147483648 2147483647 {largest} 1 -2147483648\n-7 4000000000 -10\n");
         assert_eq!((out.status, &out.stdout[..]), (Some(0), &want[..]), "{target}: {}", out.stderr);
@@ -1019,7 +1062,7 @@ fn a_number_that_does_not_fit_into_a_long_ends_the_program() {
         let p = Project::with_library(&src);
         for target in c::targets() {
             let out = p.run_on(target);
-            if target == "windows-x86_64" {
+            if c::system(target) == "windows" {
                 assert_eq!((out.status, &out.stdout[..]), (Some(133), "before\n"), "{call}: {}", out.stderr);
                 let says = if call.contains("ask") {
                     "a proc that C called gave a number that does not fit the type in C\n"
@@ -1044,11 +1087,10 @@ fn c_ends_the_process() {
 /// Where a program for Windows looks for a DLL, and what it says when that or a function in it is not there. `main` does not begin then.
 #[test]
 fn a_dll_is_found_or_the_program_says_what_is_missing() {
-    if !on_windows() {
+    let Some(target) = on_windows() else {
         println!("skipped: no program for Windows runs here");
         return;
-    }
-    let target = "windows-x86_64";
+    };
     let src = "extern \"C\" proc t.same(n: c.long) -> c.long = \"my\" \"same_long\";\nproc main() { print_line(t.same(5)); }";
     let dll = library().0.join("test.dll");
     let built = |line: &str, src: &str| {
@@ -1100,11 +1142,10 @@ fn a_dll_is_found_or_the_program_says_what_is_missing() {
 /// relative leads there nor a `link` without a disk, and not what a library needs itself.
 #[test]
 fn no_dll_comes_from_the_current_directory() {
-    if !on_windows() {
+    let Some(target) = on_windows() else {
         println!("skipped: no program for Windows runs here");
         return;
-    }
-    let target = "windows-x86_64";
+    };
     let disk = if cfg!(windows) { "" } else { "Z:" };
     let src = "extern \"C\" proc t.which() -> c.int = \"my\" \"which\";\nproc main() { print_line(t.which()); }";
     let made = TempDir::new("dlls");
@@ -1168,7 +1209,8 @@ fn no_dll_comes_from_the_current_directory() {
     assert_eq!(run(&exe, "").stdout, "1\n");
 }
 
-/// Windows wants the copy of a struct at a multiple of 16: C may read it with an instruction that needs that.
+/// Windows on x86-64 wants the copy of a struct at a multiple of 16: C may read it with an instruction that needs that. On ARM64 the
+/// alignment of the struct is enough, and C itself gives no more.
 #[test]
 fn the_copy_of_a_struct_is_at_a_multiple_of_16() {
     let src = "extern \"C\" type t.Three { three(a: i64, b: i64, c: i64) }\n\

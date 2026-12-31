@@ -17,6 +17,7 @@ case "$target" in
   aarch64-apple-darwin) native=macos-arm64 ;;
   x86_64-apple-darwin) native=macos-x86_64 ;;
   x86_64-pc-windows-msvc) native=windows-x86_64 ;;
+  aarch64-pc-windows-msvc) native=windows-arm64 ;;
   *) echo "package_tools: SKIPPED, Vow makes no programs for $target"; exit 0 ;;
 esac
 vow=${VOW:-$root/target/$target/release/vow}

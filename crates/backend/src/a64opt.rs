@@ -69,6 +69,8 @@ use crate::told::{self, Told};
 use crate::vector::arm::{self, Kernels};
 use crate::x86opt::{layout, rooms_last};
 use crate::x86par::Records;
+use crate::x86win::arm64::unwind::{self, Pieces};
+use crate::x86win::arm64::{self, Windows};
 use crate::{a64c, a64par, foreign, vector, BackendError, Counts, Options, Vectors, Workers};
 use vow_ir::{FuncId, Program};
 
@@ -135,6 +137,8 @@ struct Gen<'a> {
     loaded: Option<Label>,
     /// Where sums that do not fit go, and their messages.
     stopping: Vec<(Label, i64)>,
+    /// On Windows: what it has to know of the frame.
+    pieces: Option<Pieces>,
 }
 
 fn told_place(s: Src) -> vow_validate::Place {
@@ -157,20 +161,37 @@ struct Frame {
     slots: i64,
     /// Where the spill slots start: behind the outgoing slots at `sp`.
     spilled: i64,
+    /// The registers in `saved`.
+    restored: Set,
     /// Whether there are outgoing slots.
     calls: bool,
+    /// For Windows, whose tables know of pairs of registers only if one is the next of the other.
+    windows: bool,
 }
 
 impl Frame {
     /// `spilled` slots, of which those from `pairs` on are at multiples of 16.
-    fn new(saved: Set, out: usize, spilled: u32, pairs: u32) -> Frame {
+    fn new(mut saved: Set, out: usize, spilled: u32, pairs: u32, windows: bool) -> Frame {
         let mut list = Vec::new();
+        if windows {
+            // `x19` and `x20`, .. `x27` and `x28`, `v8` and `v9`, .. `v14` and `v15`: both, if one of them.
+            const FIRSTS: Set = 0b01_0101_0101 << 19 | 0b0101_0101 << (a64::V0 + 8);
+            let some = (saved | saved >> 1) & FIRSTS;
+            saved |= some | some << 1;
+        }
         for kind in [0..32, 32..64] {
             let some: Vec<u8> = kind.filter(|r| saved & 1 << r != 0).collect();
             list.extend(some.chunks(2).map(|c| (c[0], c.get(1).copied())));
         }
         let start = out as i64 + if pairs < spilled { (out as i64 + i64::from(pairs)) & 1 } else { 0 };
-        Frame { saved: list, slots: (8 * (start + i64::from(spilled)) + 15) & -16, spilled: 8 * start, calls: out > 0 }
+        Frame {
+            saved: list,
+            slots: (8 * (start + i64::from(spilled)) + 15) & -16,
+            spilled: 8 * start,
+            restored: saved,
+            calls: out > 0,
+            windows,
+        }
     }
 
     fn save_area(&self) -> i64 {
@@ -186,7 +207,8 @@ impl Frame {
     /// then these are at the bottom, and the slots above them.
     fn at_once(&self) -> bool {
         // (The epilogue adds what the prologue subtracts, and the largest offset is 504.)
-        !self.calls && self.slots > 0 && !self.saved.is_empty() && a64::pair_offset(self.size())
+        let described = |(_, other): &(u8, Option<u8>)| !self.windows || other.is_some() || unwind::alone_first(self.size());
+        !self.calls && self.slots > 0 && self.saved.first().is_some_and(described) && a64::pair_offset(self.size())
     }
 
     fn slot(&self, s: u32) -> i64 {
@@ -422,7 +444,51 @@ impl Gen<'_> {
         self.a.add_imm(SP, SP, -left);
     }
 
+    /// What each instruction of [`Gen::prologue`] did, or what those of [`Gen::epilogue`] undo.
+    fn steps(&self, epilogue: bool) -> Vec<unwind::Code> {
+        let frame = &self.frame;
+        let whole = frame.at_once();
+        let area = if whole { frame.size() } else { frame.save_area() };
+        let slots = if whole { 0 } else { frame.slots };
+        let save = |k: usize| {
+            let (r, other) = frame.saved[k];
+            unwind::saved(r, other.is_some(), if k == 0 { area } else { 16 * k as i64 }, k == 0)
+        };
+        if epilogue {
+            let mut steps = unwind::raised(slots as u64);
+            steps.extend((1..frame.saved.len()).rev().map(save));
+            match frame.saved.first() {
+                // It is loaded, and then the stack pointer is raised.
+                Some((r, None)) => {
+                    steps.push(unwind::saved(*r, false, 0, false));
+                    steps.extend(unwind::raised(area as u64));
+                }
+                Some(_) => steps.push(save(0)),
+                None => {}
+            }
+            return steps;
+        }
+        let mut save: Vec<unwind::Code> = (0..frame.saved.len()).map(save).collect();
+        let steps = if slots == 0 { 0 } else { (slots - 1) / library::STEP };
+        for _ in 0..steps {
+            save.extend(unwind::lowered(library::STEP as u64));
+            save.push(unwind::NOTHING.to_vec());
+        }
+        save.extend(unwind::lowered((slots - steps * library::STEP) as u64));
+        save
+    }
+
     fn prologue(&mut self) {
+        if let Some(pieces) = &mut self.pieces {
+            pieces.begin(self.a, true);
+        }
+        let first = self.a.len();
+        self.lower();
+        let written = (self.a.len() - first) / 4;
+        debug_assert!(self.pieces.as_ref().is_none_or(|p| p.prologue.len() as u64 == written), "a code for each instruction");
+    }
+
+    fn lower(&mut self) {
         let n = self.frame.saved.len();
         if n == 0 {
             return self.make_room();
@@ -434,6 +500,24 @@ impl Gen<'_> {
         }
         if !self.frame.at_once() {
             self.make_room();
+        }
+    }
+
+    /// Undoes the prologue, unless there was none (`bare`), and leaves the function: to `to`, or to its caller.
+    fn leave(&mut self, bare: bool, to: Option<Label>) {
+        if !bare {
+            self.epilogue();
+            if let Some(pieces) = &mut self.pieces {
+                pieces.leave(self.a);
+            }
+        }
+        match to {
+            Some(to) => self.a.jump(to),
+            None => self.a.put(a64::RET),
+        }
+        if !bare && self.pieces.is_some() {
+            let steps = self.steps(true);
+            self.pieces.iter_mut().for_each(|p| p.end(self.a, Some(steps.clone())));
         }
     }
 
@@ -1116,6 +1200,12 @@ impl Gen<'_> {
             if self.bare[0] && self.prologue_at == b {
                 self.prologue();
             }
+            if let Some(pieces) = &mut self.pieces {
+                match self.bare[b as usize] {
+                    true => pieces.end(self.a, None),
+                    false => pieces.begin(self.a, false),
+                }
+            }
             let block = &self.f.blocks[b as usize];
             let start = self.alloc.start[b as usize];
             let mut i = 0;
@@ -1218,20 +1308,14 @@ impl Gen<'_> {
                 let places = ARM64.op_places(self.f, vals);
                 let moves: Vec<Move> = vals.iter().zip(places).map(|(v, p)| (self.incoming(p, skip), self.home(*v))).collect();
                 self.moves(moves);
-                if !bare {
-                    self.epilogue();
-                }
-                self.a.put(a64::RET);
+                self.leave(bare, None);
             }
             Term::Tail { func, args } => {
                 // All of them are in registers (`mopt::tail_calls`).
                 let places = ARM64.op_places(self.f, args);
                 let moves: Vec<Move> = args.iter().zip(places).map(|(a, p)| (self.incoming(p, 0), self.home(*a))).collect();
                 self.moves(moves);
-                if !bare {
-                    self.epilogue();
-                }
-                self.a.jump(self.func_labels[*func as usize]);
+                self.leave(bare, Some(self.func_labels[*func as usize]));
             }
             // The status for a lack of memory: the program says so, whoever asked for it.
             Term::Exit(Op::I(134)) if self.rt.ends_134.is_some() => self.a.jump(self.rt.ends_134.expect("just looked")),
@@ -1347,6 +1431,8 @@ fn function(
     asm: &mut Asm,
     checks: bool,
     limit: bool,
+    // Where the pieces go that Windows has to know.
+    mut windows: Option<&mut Windows>,
     // Its name, if the validator is to be told of the function.
     tell: Option<&str>,
 ) -> Result<Option<Tale>, BackendError> {
@@ -1405,10 +1491,12 @@ fn function(
     if called {
         saved |= 1 << LR;
     }
-    let frame = Frame::new(saved, out, alloc.slots, alloc.pair_slots);
+    let frame = Frame::new(saved, out, alloc.slots, alloc.pair_slots, windows.is_some());
     if limit && frame.slots as u64 > MAX_FRAME {
         return Err(BackendError::limit("stack frame too large for the optimising ARM64 backend"));
     }
+    // The upper half of a register that is only saved because of the one beside it is lost, too, when the lower one is loaded again.
+    writes |= frame.restored;
     frames.add(index, frame.size() as u64, f);
 
     // The prologue goes to `split` if nothing before it needs the stack or a register that is saved.
@@ -1463,7 +1551,11 @@ fn function(
         told,
         loaded: None,
         stopping: Vec::new(),
+        pieces: None,
     };
+    if windows.is_some() {
+        gen.pieces = Some(Pieces::new(gen.steps(false), false));
+    }
     let skipped: Vec<Option<B>> = f
         .blocks
         .iter()
@@ -1503,6 +1595,9 @@ fn function(
         aligned[lp.header as usize] = true;
     }
     gen.generate(&cfg, &freq, &order, &aligned);
+    if let (Some(w), Some(pieces)) = (&mut windows, gen.pieces.take()) {
+        w.unwind.extend(pieces.done(gen.a));
+    }
     destroys[index] = writes & LOST;
     #[cfg(debug_assertions)]
     (destroys[index] = crate::faults::fewer(crate::faults::Fault::Destroyed, destroys[index]));
@@ -1617,10 +1712,11 @@ fn executable(
     let limit = if optimized { MAX_PROGRAM_BYTES } else { MOST_PLAIN };
     crate::symbols::restart();
     let mut asm = Asm::new(way.reach);
-    asm.on_any_stack = way.library;
+    asm.on_any_stack = way.library || way.os == Os::Windows;
     let mut func_labels: Vec<Label> = program.funcs.iter().map(|_| asm.label()).collect();
     let mut runtime = a64rt::Runtime::new(&mut asm, way, &validated.uses, checks, records);
     runtime.anywhere = crate::library::is_lent_memory(program);
+    runtime.foreign.of_c.shared = library.is_some_and(|l| l.kind == crate::library::Kind::Shared);
     // `run` comes behind the program's functions.
     func_labels.extend(runtime.labels.threads.filter(|_| !records.targets.is_empty()).map(|t| t.run));
     let first_stub = func_labels.len();
@@ -1644,8 +1740,9 @@ fn executable(
         kernels.add(&f, &mut asm);
         let name = way.validate.then(|| program.funcs.get(i).map_or("run", |f| &f.name));
         let made = (&mut asks[..], &mut destroys[..], &mut frames);
-        let tale = function(&f, split, made, i, &func_labels, &labels, &kernels, &mut asm, checks, optimized, name)
-            .map_err(|e| in_func(program, i, e))?;
+        let tale =
+            function(&f, split, made, i, &func_labels, &labels, &kernels, &mut asm, checks, optimized, runtime.windows.as_mut(), name)
+                .map_err(|e| in_func(program, i, e))?;
         tales.extend(tale);
         crate::symbols::function(program, i, start as usize, asm.len() as usize, 0);
         if asm.len() > limit {
@@ -1708,7 +1805,15 @@ fn executable(
     // Functions no longer called have no code; nothing refers to them either.
     // The functions of C that the code of a library calls itself need as much as those of macOS.
     let linux = way.os == Os::Linux && library.is_none();
-    let need = nested.need(&frames, program, if linux { stack::ROUTINES_ARM64 } else { stack::ROUTINES_SYSTEM });
+    let routines = if way.os == Os::Windows {
+        arm64::routines(&mut runtime, &mut asm);
+        arm64::needs(&runtime)
+    } else if linux {
+        stack::ROUTINES_ARM64
+    } else {
+        stack::ROUTINES_SYSTEM
+    };
+    let need = nested.need(&frames, program, routines);
     let bytes = runtime.finish(asm, limit, library, &need)?;
     Ok((bytes, need))
 }

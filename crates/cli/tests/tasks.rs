@@ -473,6 +473,7 @@ fn the_other_targets() {
             ("windows-x86_64", b"MZ"),
             ("freebsd-x86_64", b"\x7fELF"),
             ("wasm", b"\0asm"),
+            ("windows-arm64", b"MZ"),
         ] {
             let out = dir.path(target);
             let mut build = Command::new(env!("CARGO_BIN_EXE_vow"));
