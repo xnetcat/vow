@@ -377,12 +377,16 @@ fn tt.Names.function(
       tt.Items.items(n, v, a)
     } else if measured == 2 {
       let ty = tt.wrap(ps, np, false, ret);
-      let d = tt.Entry.unfold(tt.Tree.unfolded(ty, b, np, m, next), next);
+      let i = if tt.Tree.unfolded_room(ty, b, np, m) < 0 {
+        tt.Item.item(u, tt.Entry.missing, 46, true)
+      } else {
+        tt.Item.item(u, tt.Entry.unfold(tt.Tree.unfolded(ty, b, np, m, next), next), how, false)
+      };
       tt.Tree.free(ty);
       tt.Tree.free(b);
       tt.Tree.free(m);
       tt.Params.free(ps);
-      tt.Items.items(n, vec.push(v, tt.Item.item(u, d, how, false)), a)
+      tt.Items.items(n, vec.push(v, i), a)
     } else {
       let ty = tt.wrap(ps, np, true, tt.Tree.eqn(ret, tt.call(tt.Tree.glob(next), np, 0), b));
       tt.Tree.free(m);

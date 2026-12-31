@@ -1000,7 +1000,9 @@ fn tt.Env.unfold_fine(ref e: tt.Env, ref ty: tt.Tree, of: i64) -> tt.Fine(
   if 0 <= of && of < vec.len(e.v) {
     ghost let _ = e.same(of, auto, auto);
     match ref e.v[of] {
-      falls(fty, b, n, m) => {
+      falls(fty, b, n, m) => if tt.Tree.unfolded_room(fty, b, n, m) < 0 {
+        tt.Fine.no(tt.No.tired)
+      } else {
         let u = tt.Tree.unfolded(fty, b, n, m, of);
         ghost let _ = tt.Tree.unfolded_is(fty, b, n, m, of);
         ghost let _ = tt.Tree.eq_same(ty, u);

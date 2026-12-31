@@ -186,3 +186,13 @@ fn tt.Tree.unfolded_is(ref ty: tt.Tree, ref b: tt.Tree, n: i64, ref m: tt.Tree, 
   tt.Tree.free(f);
   auto
 }
+
+// At most how many nodes `tt.Tree.unfolded` has, with the parts that are there while it is made, or -1 if that is more than 2^21:
+// `tt.Tree.room` for this substitution. Each call in `b` becomes a `fn` with the types of the parameters and the two facts, in which the
+// measure stands three times. Each parameter adds an argument to the call in it, and the shorter calls are there until the last one is made.
+fn tt.Tree.unfolded_room(ref ty: tt.Tree, ref b: tt.Tree, n: i64, ref m: tt.Tree) -> i64 {
+  let t = tt.Tree.nodes(ty);
+  let caller = t +% 3 *% tt.Tree.nodes(m) +% 2 *% n +% 32;
+  let w = t +% tt.Tree.nodes(b) +% (n +% 2) *% (n +% 2) +% (tt.Tree.uses(b, 1, 0) +% 2) *% caller;
+  if w < 0 || 2097152 < w { -1 } else { w }
+}

@@ -1062,7 +1062,7 @@ fn a_plan_reads_each_operation_as_the_language_says() {
 fn bounds_of_bits_and_quotients_are_true() {
     const OPS: [&str; 6] = ["and", "shl", "shr_u", "shr_s", "div", "rem"];
     let near = |n: i64| [n.wrapping_sub(1), n, n.wrapping_add(1)];
-    let mut numbers: Vec<i64> = (0..64).flat_map(|i| near(1 << i)).chain((0..64).flat_map(|i| near(-(1i64 << i).wrapping_abs()))).collect();
+    let mut numbers: Vec<i64> = (0..64).flat_map(|i| near(1 << i)).chain((0..64).flat_map(|i| near((1i64 << i).wrapping_neg()))).collect();
     numbers.extend((0..30).flat_map(|i| [i, -i, i64::MAX - i, i64::MIN + i]));
     let ends = |op: &str, k: i64| {
         let all = numbers.iter().filter_map(|x| match &*by_the_language(op, *x, k)? {
@@ -1404,6 +1404,51 @@ fn measures_that_do_not_fall_are_refused() {
     for v in of {
         assert_ne!(v.0, "proved", "{v:?}");
     }
+}
+
+/// `f.unfold` has the measure three times for each call in the body, and an argument for each parameter in each of them. A small file can
+/// ask for more nodes than memory has. The equation is left out then, and the function itself is judged by its own size.
+#[test]
+fn equations_that_are_too_large_are_left_out() {
+    /// The sum of `2^n` terms `t`.
+    fn sum(n: u32, t: &TermRef) -> TermRef {
+        (0..n).fold(t.clone(), |t, _| app(gl("i64.add"), &[t.clone(), t]))
+    }
+    // `typed`: behind the parameters one more, a fact `T <= T` for a sum `T` of `2^typed` numbers.
+    let with = |name: &str, params: usize, typed: Option<u32>, measure: TermRef, body: TermRef| {
+        let mut all = vec![param(Mult::Many, gl("i64")); params];
+        all.extend(typed.map(|n| {
+            let t = sum(n, &var(0));
+            param(Mult::Ghost, eq(gl("Bool"), app(gl("i64.le"), &[t.clone(), t]), gl("Bool.true")))
+        }));
+        let Decl::Fn(mut f) = function(name, all, gl("i64"), body) else { unreachable!() };
+        f.decreases = Some(measure);
+        Decl::Fn(f)
+    };
+    let call = |name: &str, params: usize| app(gl(name), &vec![var(0); params]);
+    let run = move || {
+        // 4,096 calls and a measure of 8,191 nodes: about 100 million. The same with such a type. And 3,000 parameters, of which each call has
+        // one more than the one before.
+        for (what, params, typed, m, calls) in
+            [("many", 1, None, 11, 12), ("typed", 1, Some(12), 0, 12), ("wide", 3000, None, 0, 0), ("small", 1, Some(2), 2, 2)]
+        {
+            let given = params + usize::from(typed.is_some());
+            let f = with("f", params, typed, sum(m, &var(given as u32 - 1)), sum(calls, &call("f", given)));
+            // The reader makes `f.unfold` if something has its name.
+            let all = [f, function("user", vec![], gl("i64"), gl("f.unfold"))];
+            // Building it is not what is measured.
+            checker();
+            let from = std::time::Instant::now();
+            let said = judge_with(what, &all, &Reasons::new());
+            let of = |name: &str| said.iter().find(|v| v.1 == name).unwrap_or_else(|| panic!("{what}: nothing about {name}: {said:?}"));
+            assert_ne!(of("f").0, "proved", "{what}: {said:?}");
+            let large = (of("f.unfold").0.as_str(), of("f.unfold").2.as_str()) == ("out", "too large");
+            assert_eq!(large, what != "small", "{what}: {said:?}");
+            assert!(from.elapsed().as_secs() < 20, "{what} took {:?}", from.elapsed());
+            println!("{what}: {:?}", from.elapsed());
+        }
+    };
+    std::thread::Builder::new().stack_size(1 << 30).spawn(run).expect("thread").join().expect("no panic");
 }
 
 /// Of functions that call each other nothing is said yet, whether each falls or only one.

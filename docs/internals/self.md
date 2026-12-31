@@ -62,13 +62,14 @@ On the 61 programs of `examples/`, each with all that it imports, together:
 | not judged at all | 14,772 |
 | refused | 0 |
 
-Of the 14,539 there are 10,946 with linear values, 2,822 that use something which was not judged, 306 with `auto`, 210 members of instances, 190 with texts and 65 with floating-point numbers. The library counts once for each
+Of the 14,539 there are 10,946 with linear values, 2,795 that use something which was not judged, 306 with `auto`, 210 members of instances, 190 with texts, 65 with floating-point numbers, 25 types inside another type and 2 functions that run at compile time. The library counts once for each
 program that imports it. Before the checker knew that a sum fits, types that are computed first, and measures, it proved 15,159 of the same declarations outright, and the first reason was linear values for 7,955, `decreases` for
 3,111 and `auto` for 2,167. Most functions with `decreases` have a linear value too, and that is the reason that is left.
 
 A function that is not judged has its `f.unfold` left out, and what uses that is not judged either.
 
-Of its own 2,085 declarations it proves 1,381, of which 179 use an axiom or something that was not judged. It does not judge 724, 608 of them for linear values, and 307 are left out.
+The file with the checker itself has 2,086 declarations, which are 2,525 with each constructor and each `f.unfold` counted. It proves 1,381 of them: 1,202 outright, 66 with axioms and 113 with something that was not judged. 112 are believed,
+725 are not judged beyond their types, 609 of these for linear values, and 307 are not judged at all.
 
 ## What is proved
 
@@ -121,6 +122,7 @@ Proved, without an axiom of its own:
 - **The reader and the checker end on every input** and touch no memory that is not theirs, like each `fn` in Vow. The reader takes any bytes. `main`, which gets the file and prints, is a `proc`.
   How much stack and memory they take is not proved. Limits keep the stack small: terms are at most 6,000 deep, a plan has at most 2,000 steps in a row and fewer far down in a term, and at most 64 plans stand in one another.
   Tests try each limit. A file can still name facts and terms that need more memory than there is, and then the program ends with an error and no verdict.
+  A step of a plan can take as long as its terms are large, and the limits do not count that: 1,000 steps over a goal of 1.6 MB took 27 s.
 
 The proofs use nine laws of the library, which `vow check apps/vcheck/run.vow` lists: six on `vec.Vec`, two on `std.mem` and one on `Bytes`.
 
@@ -152,8 +154,10 @@ see which proof it hands over, because proofs are `ghost`. This is an argument i
   need this for its proof, because it counts its steps. Nobody has shown it for these rules.
 - **That arithmetic in the rules is the arithmetic of the program.** `tt.follows_true` is about `+%`, `-%`, `*%`, comparisons, `&`, shifts, quotients and remainders in Vow, and `tt.prim.compute` in the rules uses the same ones. That a type which says something true about all
   numbers has a proof is the rule for `auto` itself; no proof term is built from a plan.
+- **That a term keeps its meaning when it is flattened.** `tt.follows_true` is about goals and facts after `tt.flatten` (`facts.vow`), which writes a `match` on a `Bool` as a plain `if`: without its motive, and without the equation of `with h` if no arm uses it.
+  Numbers and the values of `let`s go through it as well as conditions.
 - **That there is a plan for what the solver proves.** `crates/recheck` writes the plan, and nothing is proved of it. A wrong plan is not followed. Below stands for which goals there is none.
-- **That everything right is accepted.** The checker gives up after 200,000 steps for a comparison, below a depth of 6,000, and with terms above 2^21 nodes. It says `not judged` then.
+- **That everything right is accepted.** The checker gives up after 200,000 steps for a comparison, below a depth of 6,000, and with terms above 2^21 nodes. It says `not judged` then. An `f.unfold` that would be larger is left out as `too large`, and what uses it is not judged.
 - **That the printed line is the verdict**, that the counts are right, and which declarations a proved one uses. That is ordinary code in `run.vow`.
 - **That the reader reads what the compiler meant**, and that `vow core` writes what the kernel checked. Tests alone stand behind both. The reader decides
   what is not judged, but a mistake in it cannot make a declaration `proved` that breaks the rules: it can make it another declaration.
@@ -406,7 +410,7 @@ The sizes of today's parts are lines of Rust without comments and tests. The siz
 
 Most to gain from Vow have the parts that decide: checkers, and the program that follows a certificate. Parts that only search or make things faster can stay as they are if something small checks what they make.
 
-Arithmetic and `decreases` are there for nearly all that `examples/` and `std/` ask. Linear values come next: 10,946 declarations of `examples/` wait for them, and most of the 2,822 that use what was not judged, since the laws on `std.mem.load` and
+Arithmetic and `decreases` are there for nearly all that `examples/` and `std/` ask. Linear values come next: 10,946 declarations of `examples/` wait for them, and most of the 2,795 that use what was not judged, since the laws on `std.mem.load` and
 `vec.at` name functions that borrow.
 
 What is ready for them, and what is not:
