@@ -357,7 +357,7 @@ fn the_reader_sees_them() {
         assert!(out.status == Some(0) && out.stdout.ends_with(listed), "{}{}", out.stdout, out.stderr);
         // Something else changes, so that the file with the lemma is not checked again.
         put(&dir, "app/more.vow", "fn more() -> i64 { 1 }\n");
-        put(&dir, "app/main.vow", &format!("import \"own.vow\";\nimport \"more.vow\";\nproc main() {{ print_line(sum(more())); }}\n"));
+        put(&dir, "app/main.vow", "import \"own.vow\";\nimport \"more.vow\";\nproc main() { print_line(sum(more())); }\n");
         put(&dir, "app/own.vow", &format!("{SUM}{FAST}"));
     }
     let out = vow_at(&dir, "app", &["build", "main.vow", "-o", "main"]);
