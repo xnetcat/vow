@@ -1251,8 +1251,13 @@ proc main() -> i64 {
             }
 
             pub fn shows(&self, what: &str) {
+                self.shows_after("", what);
+            }
+
+            /// Waits until `what` is to be seen somewhere behind `before`.
+            pub fn shows_after(&self, before: &str, what: &str) {
                 let start = Instant::now();
-                while !self.text().contains(what) {
+                while !self.text().split_once(before).is_some_and(|(_, text)| text.contains(what)) {
                     assert!(start.elapsed() < Duration::from_secs(60), "{what:?} does not come: {:?}", self.text());
                     std::thread::sleep(Duration::from_millis(10));
                 }
@@ -1310,7 +1315,10 @@ proc main() -> i64 {
         c.shows("listens");
         c.types("one\r");
         c.shows("line [one]");
-        c.types("half\x03");
+        // The console shows what is typed when somebody reads. Before that Ctrl-C does not take it away, and it begins the next line.
+        c.types("half");
+        c.shows_after("line [one]", "f");
+        c.types("\x03");
         std::thread::sleep(std::time::Duration::from_millis(500));
         assert!(!c.text().contains("the end"), "{:?}", c.text());
         c.types("two\r");

@@ -158,6 +158,36 @@ proc small(ref held: Str) {
   }
 }
 
+// Nobody reads while the program ends. And one that never stops writing is ended without anybody who reads all of it.
+proc late() {
+  match pty.start(process.arg(process.command("/bin/echo"), "last words"), 40, 5) {
+    error(code) => print_line(code),
+    ok(p) => {
+      time.sleep(1500000000);
+      let p = pty.wait_text(p, "last words", LONG);
+      print_line($"{vt.has(p.screen, "last words")} {p.over}");
+      print_line(pty.finish(p, LONG))
+    },
+  }
+  match pty.start(process.command("yes"), 40, 5) {
+    error(code) => print_line(code),
+    ok(p) => {
+      let begin = time.monotonic();
+      time.sleep(100000000);
+      print_line(pty.finish(p, 300000000));
+      print_line(time.monotonic() - begin < 10000000000)
+    },
+  }
+  // A shell that has ended, and that nobody has read.
+  match pty.start(process.shell("echo unread; exit 3"), 40, 5) {
+    error(code) => print_line(code),
+    ok(p) => {
+      time.sleep(1000000000);
+      print_line(pty.finish(p, 1))
+    },
+  }
+}
+
 // The terminal goes away.
 proc gone(ref held: Str) {
   match pty.start(process.command(Str.clone(held)), 30, 10) {
@@ -193,6 +223,7 @@ proc main() -> i64 {
           "signals" => signals(v[1]),
           "small" => small(v[1]),
           "gone" => gone(v[1]),
+          "late" => late(),
           _ => Unit.unit,
         }
       }

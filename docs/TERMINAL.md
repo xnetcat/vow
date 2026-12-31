@@ -210,8 +210,9 @@ proc main() {
 
 `vt.feed(vt.new(80, 24), bytes)` is a terminal without a program: `vt.show` and `vt.row` say what is on it, `vt.mode` which modes are on, and `vt.answers` what it says when it is asked. Any bytes may be fed to it.
 
-On FreeBSD the system throws away what a program wrote last when nobody has read it one second after the program ended. So who starts one behind a terminal has to read all the time, as
-`pty.step`, `pty.wait_text` and `pty.finish` do.
+Who starts a program behind a terminal reads all the time, as `pty.step`, `pty.wait_text` and `pty.finish` do. On FreeBSD the system throws away what the program wrote last when nobody has
+read it one second after the end. On macOS it does so after half a second with a terminal of `pty.open`, and a program of `pty.start` ends there only when all that it wrote was read. So
+`process.wait` and `process.stop` for `p.child` may wait for ever: use `pty.finish`, or close `p.outside` before.
 
 ## The examples
 

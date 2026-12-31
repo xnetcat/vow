@@ -186,10 +186,8 @@ cat > /tmp/tests.sh <<'END'
 cd @ROOT@/target/freebsd/programs
 run_test() {
   cd "$2"
-  began=$(date +%s) limit=@LIMIT@
-  # It takes 300 to 600 seconds.
-  [ "$1" != backend-par ] || limit=$((limit * 3 / 2))
-  if CARGO_MANIFEST_DIR="$2" timeout -k 10 $limit "$3" < /dev/null > "/results/test-$1" 2>&1; then
+  began=$(date +%s)
+  if CARGO_MANIFEST_DIR="$2" timeout -k 10 @LIMIT@ "$3" < /dev/null > "/results/test-$1" 2>&1; then
     echo "vow: ok $1 ($(($(date +%s) - began)) s)"
   else
     echo "vow: FAILED $1, status $? ($(($(date +%s) - began)) s): $(grep '^test .* FAILED' /results/test-$1 | cut -d' ' -f2 | tr '\n' ' ')"

@@ -4,7 +4,7 @@
 mod common;
 use common::*;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// A tree of a million blocks of 32 bytes is made and dropped, with 100 strings that stay. Then comes the wait that the argument names. The program says
@@ -140,6 +140,13 @@ proc main() -> i64 {
 /// With less than so many KiB a program has given its peak back.
 const SMALL: i64 = 12 << 10;
 
+/// Starts a program with three pipes, one at a time. Otherwise one on macOS can inherit the input of another that starts at the same moment: `read` waited
+/// for the end of its input until `naps` ended.
+fn started(command: &mut Command) -> Child {
+    let _alone = vow_cli::testing::alone();
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()
+}
+
 /// How many KiB of memory a program has, on Linux.
 fn resident(id: u32) -> Option<i64> {
     let status = std::fs::read_to_string(format!("/proc/{id}/status")).ok()?;
@@ -168,7 +175,7 @@ fn a_quiet_program_gives_its_peak_back() {
         ("now", 0, false),
     ];
     let one = &|(how, least, gives): (&str, i64, bool)| {
-        let mut child = Command::new(&exe).arg(how).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let mut child = started(Command::new(&exe).arg(how));
         let mut input = child.stdin.take();
         let mut output = BufReader::new(child.stdout.take().unwrap());
         // How long it may take beyond `least`.
@@ -418,7 +425,7 @@ fn what_does_not_wait_or_is_wrong_has_no_rest() {
     let dir = TempDir::new("nothing");
     let exe = built(&dir, "nothing", &["import \"std/crypto/word.vow\";\nimport \"std/net.vow\";\n", TREES, NOTHING].concat());
     // The input stays open, and nothing comes.
-    let mut child = Command::new(&exe).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut child = started(&mut Command::new(&exe));
     let input = child.stdin.take().unwrap();
     let out = child.wait_with_output().unwrap();
     drop(input);

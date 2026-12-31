@@ -94,6 +94,8 @@ fn no_name_on_a_terminal_is_obeyed() {
     }
     // `ptsname` has one place for its answer.
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    // Written when the program has ended, by who has the terminal open until then: macOS may throw away what nobody has read when the last one closes it.
+    const OVER: &str = "\0over\0";
     let on_terminal = |exe: &Path, args: &[&str], input: &str, dir: &Path| {
         let (master, path) = {
             let _one = ONE.lock().expect("the lock");
@@ -103,6 +105,7 @@ fn no_name_on_a_terminal_is_obeyed() {
             (unsafe { std::fs::File::from_raw_fd(fd) }, path)
         };
         let end = || std::fs::OpenOptions::new().read(true).write(true).open(&path).expect("the other end");
+        let mut own = end();
         let mut command = Command::new(exe);
         command.args(args).current_dir(dir).env("TERM", "xterm").env_remove("NO_COLOR").stdin(Stdio::piped()).stdout(end()).stderr(end());
         let mut child = command.spawn().expect("start");
@@ -114,10 +117,15 @@ fn no_name_on_a_terminal_is_obeyed() {
             // Linux ends the output of a terminal that nobody has open with an error.
             while let Ok(n @ 1..) = reader.read(&mut piece) {
                 all.extend_from_slice(&piece[..n]);
+                if all.ends_with(OVER.as_bytes()) {
+                    all.truncate(all.len() - OVER.len());
+                    break;
+                }
             }
             String::from_utf8_lossy(&all).into_owned()
         });
         let status = child.wait().expect("the end").code();
+        own.write_all(OVER.as_bytes()).expect("write");
         let said = said.join().expect("the output");
         assert!(0 <= master.as_raw_fd());
         (said, status)
@@ -176,13 +184,13 @@ fn no_name_on_a_terminal_is_obeyed() {
             if tool == "vreplace" {
                 renew();
             }
-            let (said, _) = on_terminal(exe, args, input, &files);
+            let (said, status) = on_terminal(exe, args, input, &files);
             // Whoever asks for zero bytes gets the names for a program.
             if args.contains(&"-0") {
                 assert!(said.contains(ODD), "{tool} {args:?}: {said:?}");
             } else {
                 assert_eq!(obeyed(&said), "", "{tool} {args:?}: {said:?}");
-                assert!(said.contains('q'), "{tool} {args:?}: {said:?}");
+                assert!(said.contains('q'), "{tool} {args:?}, {status:?}: {said:?}");
             }
             if tool == "vreplace" {
                 renew();
