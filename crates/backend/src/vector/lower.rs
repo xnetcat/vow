@@ -539,9 +539,9 @@ impl Lower<'_> {
                 let range = self.b.range[r.of as usize];
                 let signed = fit(range, w).unwrap_or(true);
                 // What such a register holds at first is only as good as nothing in the narrow
-                // lanes; if no turn is done, it must not be used.
-                if w < 8 && (guarded || self.b.exit != super::graph::FALSE) && matches!(r.op, ReduceOp::And | ReduceOp::Min | ReduceOp::Max)
-                {
+                // lanes; if no turn is done, it must not be used. A loop with a second way out may end then. Where a number is too
+                // large ([`Self::guard`]), the scalar loop still has that turn to do, and whatever it puts to this is in the range of these lanes.
+                if w < 8 && self.b.exit != super::graph::FALSE && matches!(r.op, ReduceOp::And | ReduceOp::Min | ReduceOp::Max) {
                     return None;
                 }
                 self.front = true;

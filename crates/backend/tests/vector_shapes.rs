@@ -1391,12 +1391,7 @@ fn quotients_at_their_limits() {
             }
         }
     }
-    let few: Vec<_> = all
-        .iter()
-        .zip(parallel(&all, |(_, p)| vectors(p)))
-        .filter(|((n, _), v)| !v[0] && !n.contains(" beside "))
-        .map(|x| &x.0 .0)
-        .collect();
+    let few: Vec<_> = all.iter().zip(parallel(&all, |(_, p)| vectors(p))).filter(|(_, v)| !v[0]).map(|x| &x.0 .0).collect();
     assert!(few.is_empty(), "loops without vectors: {few:?}");
     compare(&all);
 }
