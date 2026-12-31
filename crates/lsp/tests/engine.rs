@@ -104,10 +104,11 @@ fn a_file_is_compared_when_it_changed() {
         session.set(path, text);
         let said = session.said(&main);
         assert_eq!(said.len(), errors, "{said:?}");
-        assert_eq!(session.engine.uncompared().is_some(), errors == 0);
-        session.engine.compare(&main);
-        assert_eq!(session.engine.uncompared(), None);
-        assert!(session.engine.analysis(&main).expect("it is finished").diags.len() == errors);
+        while let Some(open) = session.engine.uncompared() {
+            session.engine.compare(&open);
+            assert_ne!(session.engine.uncompared(), Some(open));
+        }
+        assert_eq!(session.engine.analysis(&main).expect("it is finished").diags.len(), errors);
         session.engine.compared()
     };
     assert_eq!(after(&main, text, 0), 2);

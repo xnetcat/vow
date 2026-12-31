@@ -52,7 +52,7 @@ mod tests {
     /// The codes and the places of the differences between `checked` and `said`.
     fn between(checked: &str, said: &str) -> Vec<(&'static str, String)> {
         let (mut globals, mut env) = (Globals::with_builtins(), Env::new());
-        let options = ParseOptions { allow_builtin: true, visible: None };
+        let options = ParseOptions { allow_builtin: false, visible: None };
         let (decls, derived) = parse_file_expanding(&mut globals, 0, checked, &options).expect("parses");
         decls.iter().for_each(|d| drop(env.check_decl(d).expect("checks")));
         let decls = decls.iter().collect();
@@ -63,7 +63,7 @@ mod tests {
 
     #[test]
     fn a_body_and_a_statement_that_say_something_else_are_told_of() {
-        let text = "builtin type i64: Type;\nfn first(a: i64, b: i64) -> i64 { a }\nfn second(a: i64) -> i64 { first(a, a) }\n";
+        let text = "fn first(a: i64, b: i64) -> i64 { a }\nfn second(a: i64) -> i64 { first(a, a) }\n";
         assert_eq!(between(text, text), []);
         assert_eq!(between(text, &text.replace("{ a }", "{ b }")), [("E4109", "b".to_string())]);
         assert_eq!(between(text, &text.replace("fn first(a: i64, b", "fn first(b: i64, a"))[0].0, "E4109");

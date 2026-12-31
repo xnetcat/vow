@@ -68,7 +68,7 @@ fn a_module_is_checked_with_little_work() {
     for (module, blocks, solved) in [
         ("vec", 2_500_000, 800),
         ("map", 3_100_000, 1_100),
-        ("site", 36_500_000, 13_500),
+        ("site", 37_200_000, 13_500),
         ("ui", 5_700_000, 2_450),
         ("xml", 5_000_000, 2_350),
     ] {

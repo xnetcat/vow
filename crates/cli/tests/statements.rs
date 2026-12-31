@@ -84,6 +84,9 @@ impl Drop for Results {
 /// (in `what_expand_prints_says_the_same`). A new form of a body needs a rule in `crates/recheck/src/statement.rs` and what it calls.
 const NOT_COMPARED: usize = 0;
 
+/// Where there are programs with an error that somebody is shown or has to find, and parts of programs.
+const WRONG_ON_PURPOSE: [&str; 4] = ["/examples/rejected/", "/bench/safety/", "/bench/agents/", "/site/programs/"];
+
 /// Each function was compared with its text, and `NOT_COMPARED` of them not in full.
 #[test]
 fn every_body_of_the_repository_is_compared() {
@@ -105,8 +108,7 @@ fn every_body_of_the_repository_is_compared() {
             let wrong =
                 parsed.diags.iter().cloned().chain(parsed.decls.iter().flat_map(|(_, d)| checker.check_decl(d).err().unwrap_or_default()));
             if let Some(d) = wrong.collect::<Vec<_>>().first() {
-                // The files that every program has cannot be a program.
-                if !d.message.contains("declared twice") {
+                if !WRONG_ON_PURPOSE.iter().any(|w| name.contains(w)) {
                     bad.push(format!("{name}: {}: {}", d.code, d.message));
                 }
                 continue;
@@ -232,6 +234,8 @@ fn what_expand_prints_says_the_same() {
             let env = checker.env();
             let mut parsed = parsed;
             parsed.sources[FIRST_USER_FILE as usize].text = other;
+            // It is a file of the library with another text, and may declare what a program may not.
+            parsed.files.iter_mut().for_each(|(_, user)| *user = false);
             let statements = read_all(&parsed);
             for (_, d) in parsed.decls.iter().filter(|(_, d)| d.span().file == FIRST_USER_FILE) {
                 let Some(d) = env.decl(d.name()) else { continue };

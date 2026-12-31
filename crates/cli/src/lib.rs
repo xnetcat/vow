@@ -817,7 +817,7 @@ pub struct Parsed {
     /// In order, each with whether it is the user's.
     pub decls: Vec<(bool, Decl)>,
     /// The files that hold declarations, each with whether it is the user's. The `vow.pkg` of a package is another one of `sources`.
-    files: Vec<(u32, bool)>,
+    pub files: Vec<(u32, bool)>,
     around: HashMap<u32, statements::Around>,
     /// What each `derive` stands for, in the files' order.
     pub derived: Vec<Derived>,
