@@ -664,7 +664,11 @@ fn wrong_procs_and_loops_are_refused() {
             .collect();
         let whole: Vec<Decl> = b.decls.iter().chain(&all).cloned().collect();
         let mut wrong = Vec::new();
-        for (kind, name, why) in judge("procs", &whole) {
+        let said = judge("procs", &whole);
+        for name in want.keys() {
+            assert_eq!(said.iter().filter(|v| v.1 == *name).count(), 1, "what is said of `{name}`");
+        }
+        for (kind, name, why) in said {
             let (code, what) = want.get(&name).cloned().unwrap_or(("", name.clone()));
             let Some(found) = codes.get(&name) else { continue };
             // A loop for whose end the kernel has found a reason is judged but for that.
@@ -708,8 +712,10 @@ fn no_file_names_the_type_of_a_statement() {
         let twice = FnDecl { body: owned(&twice.body), ..twice.clone() };
         let mut all = b.decls.clone();
         all.extend([Decl::Fn(of), Decl::Fn(twice)]);
-        for (kind, name, why) in judge("named", &all) {
-            assert!(!["proc_of", "twice"].contains(&&*name) || kind != "proved", "{name}: {kind} {why}");
+        let said = judge("named", &all);
+        for name in ["proc_of", "twice"] {
+            let of: Vec<_> = said.iter().filter(|v| v.1 == name).collect();
+            assert!(of.len() == 1 && of[0].0 != "proved", "{name}: {of:?}");
         }
     };
     std::thread::Builder::new().stack_size(1 << 30).spawn(run).expect("thread").join().expect("no panic");
@@ -754,6 +760,105 @@ fn claims_that_are_not_judged_are_named() {
             let wrong = of(format!("wrong{i}.f"));
             let of_type_alone = ["a proc with a measure", "a call of something whose type has to be computed"].contains(reason);
             assert!(wrong.0 == "refused" || wrong.0 == "not judged" && of_type_alone, "{text}: {wrong:?}");
+        }
+    };
+    std::thread::scope(|s| {
+        std::thread::Builder::new().stack_size(1 << 30).spawn_scoped(s, run).expect("thread").join().expect("no panic");
+    });
+}
+
+/// `proc(Type)` is right in the language, and the rules here have no such statement. What gives something that is no type is still refused.
+#[test]
+fn a_statement_that_gives_a_type_is_not_refused() {
+    let texts = [
+        "proc f(n: i64) -> Type { i64 }",
+        "fn K() -> Type(1) { Type } proc f(n: i64) -> K() { i64 }",
+        "proc f(n: i64) -> (k: i64) -> Type { fn(k: i64) => i64 }",
+        "proc f(n: i64) -> i64 { let t: Type = loop (i: i64 = 0) -> Type { if i == n { break(i64) } else { continue(i +% 1) } }; n }",
+    ];
+    let b = base(&[]);
+    let mut all = b.decls.clone();
+    for (i, text) in texts.iter().enumerate() {
+        all.extend(tagged(&as_it_is(&b, text), &format!("v{i}.")));
+    }
+    let mut second = Rechecker::new();
+    all.iter().for_each(|d| second.add(d).expect("right"));
+    let Some(Decl::Fn(f)) = as_it_is(&b, texts[0]).pop() else { panic!("a proc") };
+    let wrong = Decl::Fn(FnDecl { name: "wrong".into(), ret: int(1), ..f });
+    assert!(second.add(&wrong).is_err());
+    all.push(wrong);
+    let said = judge("types", &all);
+    let of = |name: &str| said.iter().find(|v| v.1 == name).map(|v| (v.0.clone(), v.2.clone())).expect("said");
+    for (i, text) in texts.iter().enumerate() {
+        let (kind, why) = of(&format!("v{i}.f"));
+        assert!(["out", "not judged"].contains(&&*kind) && why == "a statement that gives a type", "{text}: {kind} {why}");
+    }
+    assert_eq!(of("wrong").0, "refused");
+}
+
+/// A `fn` ends, so a file that calls a `proc` one would say that everything ends. Each of these gives or is a `proc` that goes on for ever, and is a
+/// right `proc`. The code is the one that the second checker has for it as a `fn`.
+#[test]
+fn a_proc_that_is_called_a_fn_is_refused() {
+    let cases = [
+        ("E2614", "proc f(u: i64) -> proc(n: i64) -> i64 { proc(k: i64) => turns(k) }"),
+        ("E2627", "proc f(n: i64) -> i64 { loop (i: i64 = n) -> i64 { if i == 0 { break(i) } else { continue(i) } } }"),
+        ("E2614", "proc f(u: i64) -> Keep { let g: Act() = proc(k: i64) => turns(k); Keep.keep(g) }"),
+        ("E2614", "proc f(p: proc(n: i64) -> i64) -> proc(n: i64) -> i64 { proc(k: i64) => p(k) }"),
+        ("E2614", "proc f(u: i64) -> proc(n: i64) -> i64 { proc(k: i64) => k }"),
+        ("", "proc f(u: i64) -> i64 { u }"),
+    ];
+    let run = || {
+        let b = base(&[]);
+        let n = as_it_is(&b, THINGS).len();
+        let mut all = as_it_is(&b, THINGS);
+        for (i, (_, text)) in cases.iter().enumerate() {
+            let decls = as_it_is(&b, &format!("{THINGS}{text}"));
+            all.extend(tagged(&decls[n..], &format!("proc{i}.")));
+            all.extend(tagged(&decls[n..], &format!("fn{i}.")).iter().map(|d| of_other_kind(d).expect("a proc")));
+        }
+        let mut second = Rechecker::new();
+        b.decls.iter().for_each(|d| second.add(d).expect("the library"));
+        let codes: BTreeMap<String, String> =
+            all.iter().map(|d| (d.name().to_string(), second.add(d).err().map_or(String::new(), |e| e[0].code.to_string()))).collect();
+        let whole: Vec<Decl> = b.decls.iter().chain(&all).cloned().collect();
+        let said = judge("kinds", &whole);
+        let of = |name: &str| said.iter().find(|v| v.1 == name).map(|v| v.0.as_str()).expect("said");
+        for (i, (code, text)) in cases.iter().enumerate() {
+            assert_eq!((of(&format!("proc{i}.f")), &*codes[&format!("proc{i}.f")]), ("proved", ""), "{text}");
+            let name = format!("fn{i}.f");
+            assert_eq!((of(&name), &*codes[&name]), (if code.is_empty() { "proved" } else { "refused" }, *code), "{text}");
+        }
+    };
+    std::thread::scope(|s| {
+        std::thread::Builder::new().stack_size(1 << 30).spawn_scoped(s, run).expect("thread").join().expect("no panic");
+    });
+}
+
+/// The rules of ownership have one bit for each variable of a loop. Of a loop with more than they have room for nothing is said.
+#[test]
+fn a_loop_with_many_variables_is_not_judged() {
+    let text = |n: usize| {
+        let vars: String = (0..n - 1).map(|i| format!("a{i}: i64 = 0, ")).collect();
+        let on: String = (0..n - 1).map(|i| format!("a{i}, ")).collect();
+        format!("proc f(ref s: Str, n: i64) -> i64 {{ loop ({vars}ref r: Str = s) -> i64 {{ if a0 == n {{ break(see(r)) }} else {{ continue({on}r) }} }} }}")
+    };
+    let run = || {
+        let b = base(&[]);
+        let n = as_it_is(&b, THINGS).len();
+        let mut all = as_it_is(&b, THINGS);
+        for n_vars in [62, 63, 70] {
+            all.extend(tagged(&as_it_is(&b, &format!("{THINGS}{}", text(n_vars)))[n..], &format!("v{n_vars}.")));
+        }
+        let mut second = Rechecker::new();
+        b.decls.iter().chain(&all).for_each(|d| second.add(d).expect("right"));
+        let whole: Vec<Decl> = b.decls.iter().chain(&all).cloned().collect();
+        let said = judge("many", &whole);
+        for (name, want) in
+            [("v62.f", ("proved", "uses axioms")), ("v63.f", ("not judged", "linear values")), ("v70.f", ("not judged", "linear values"))]
+        {
+            let of = said.iter().find(|v| v.1 == name).expect("said");
+            assert_eq!((&*of.0, &*of.2), want, "{name}");
         }
     };
     std::thread::scope(|s| {

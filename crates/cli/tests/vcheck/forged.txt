@@ -343,14 +343,28 @@ fn bad_mark() -> x.as_owner(false) { auto }
 
 // ----- Procs and loops -----
 
-// `p : (i64) -> proc(i64)`, number 31, a `proc` that says nothing of its end.
+// `p : (i64) -> proc(i64)`, number 31, a `proc` that says nothing of its end. `now`: what comes next is in its body.
 fn x.proc_type() -> tt.Term { tt.Term.pi(tt.Mark.many, tt.i64(), tt.effect(tt.i64())) }
-fn x.procs() -> tt.Defs { tt.Defs.more(tt.Def.given(x.proc_type(), tt.Body.acts(1, false)), x.first()) }
-fn x.name(proof: Bool) -> Bool {
-  tt.holds(x.procs(), tt.Why.glob, proof, tt.Scope.empty, tt.Claim.has(tt.Term.glob(31), x.proc_type()))
+fn x.procs(now: Bool) -> tt.Defs {
+  tt.Defs.more(tt.Def.given(x.proc_type(), tt.Body.acts(1, false, now)), x.first())
 }
-fn x.name_is() -> x.name(false) { auto }
-fn bad_proc_in_proof() -> x.name(true) { auto }
+fn x.name(now: Bool, proof: Bool) -> Bool {
+  tt.holds(x.procs(now), tt.Why.glob, proof, tt.Scope.empty, tt.Claim.has(tt.Term.glob(31), x.proc_type()))
+}
+fn x.name_is() -> x.name(true, false) { auto }
+fn bad_proc_in_proof() -> x.name(true, true) { auto }
+fn bad_proc_in_fn() -> x.name(false, false) { auto }
+// `f(1)`, where `f` is a variable of this type.
+fn x.through(now: Bool, proof: Bool) -> Bool {
+  tt.holds(
+    x.procs(now), tt.Why.app(tt.Mark.many, tt.i64(), tt.effect(tt.i64()), tt.Why.var, tt.Why.int), proof,
+    tt.Scope.bind(tt.Mark.many, x.proc_type(), tt.Scope.empty),
+    tt.Claim.has(tt.Term.app(tt.Term.var(0), tt.Term.int(1)), tt.effect(tt.i64()))
+  )
+}
+fn x.through_is() -> x.through(true, false) { auto }
+fn bad_call_in_proof() -> x.through(true, true) { auto }
+fn bad_call_in_fn() -> x.through(false, false) { auto }
 // `p(1)`, and `let x = p(1); b`, of which `w` says that it gives `c`.
 fn x.p_one() -> tt.Term { tt.Term.app(tt.Term.glob(31), tt.Term.int(1)) }
 fn x.p_one_is() -> tt.Why {
@@ -358,7 +372,7 @@ fn x.p_one_is() -> tt.Why {
 }
 fn x.after(proof: Bool, k: tt.Mark, b: tt.Term, c: tt.Term, w: tt.Why, a: tt.Term) -> Bool {
   tt.holds(
-    x.procs(), tt.Why.then(tt.Term.sort(0), c, tt.Why.glob, x.p_one_is(), w), proof, tt.Scope.empty,
+    x.procs(true), tt.Why.then(tt.Term.sort(0), c, tt.Why.glob, x.p_one_is(), w), proof, tt.Scope.empty,
     tt.Claim.has(tt.Term.def(k, tt.i64(), x.p_one(), b), a)
   )
 }
@@ -379,7 +393,7 @@ fn bad_statement_as_value() -> x.after(
 // `x == x` is known of the `x` that a proc gave, and `p(1) == p(1)` or `x == 1` is not.
 fn x.same(t: tt.Term) -> tt.Term { tt.Term.eqn(tt.i64(), t, t) }
 fn bad_statement_is_equal() -> tt.holds(
-  x.procs(), tt.Why.refl(tt.Term.sort(0), tt.Why.glob, x.p_one_is()), true, tt.Scope.empty,
+  x.procs(true), tt.Why.refl(tt.Term.sort(0), tt.Why.glob, x.p_one_is()), true, tt.Scope.empty,
   tt.Claim.has(tt.Term.refl(tt.i64(), x.p_one()), x.same(x.p_one()))
 ) { auto }
 // Of `let x = 1; refl(i64, x)` the type names `x`, which is 1. Of `let x = p(1); ..` no type can name it.
@@ -423,7 +437,7 @@ fn x.round_as(
   let ew = tt.Why.app(tt.Mark.many, tt.Term.own, z, tt.Why.glob, tt.Why.low(tt.Why.glob));
   let stop = tt.Term.pi(tt.Mark.owned, i, e);
   tt.holds(
-    x.first(),
+    x.procs(true),
     tt.Why.round(
       z, i, tt.Why.pi(z, z, tt.Why.glob, ew),
       tt.Why.lam(
@@ -534,7 +548,7 @@ fn x.q(b: tt.Term, w: tt.Why, on: i64, ends: Bool) -> Bool {
   let z = tt.Term.sort(0);
   let e = tt.Why.app(tt.Mark.many, tt.Term.own, z, tt.Why.glob, tt.Why.low(tt.Why.glob));
   tt.stands(
-    x.procs(), tt.Def.acts(x.proc_type(), b, 1, on, ends),
+    x.procs(false), tt.Def.acts(x.proc_type(), b, 1, on, ends),
     tt.Proof.proof(z, tt.Why.pi(z, z, tt.Why.glob, e), tt.Why.lam(z, tt.effect(tt.i64()), tt.Why.glob, w))
   )
 }
@@ -636,3 +650,64 @@ fn bad_lasts_calls() -> x.lasts_proc(x.p_one(), x.p_one_is()) { auto }
 fn bad_lasts_value() -> x.lasts(
   tt.Term.pi(tt.Mark.many, tt.i64(), tt.i64()), tt.Why.glob, tt.Term.var(1), tt.i64(), tt.Why.var
 ) { auto }
+// `fn q(n: i64) -> R { b }` after `p`, where `ty` is `(n: i64) -> R`. It has the number 32. `falls`: it says that it ends because `n` falls, and `b`
+// sees `n` and the function itself.
+fn x.fn_q(falls: Bool, r: tt.Term, s: tt.Term, rw: tt.Why, b: tt.Term, w: tt.Why) -> Bool {
+  let z = tt.Term.sort(0);
+  let n = tt.Term.var(0);
+  let ty = tt.Term.pi(tt.Mark.many, tt.i64(), r);
+  let tw = tt.Why.pi(z, s, tt.Why.glob, rw);
+  let bool_ = tt.Term.pi(tt.Mark.many, tt.i64(), tt.bool());
+  let of = fn(x: tt.Why) => tt.Why.eqn(
+    z, tt.Why.glob,
+    tt.Why.app(
+      tt.Mark.many, tt.i64(), tt.bool(),
+      tt.Why.app(tt.Mark.many, tt.i64(), bool_, tt.Why.glob, x), tt.Why.var
+    ), tt.Why.glob
+  );
+  if falls {
+    tt.stands(
+      x.procs(false), tt.Def.falls(ty, b, 1, n),
+      tt.Proof.proof(
+        z, tw,
+        tt.Why.lam(
+          z, tt.Term.pi(tt.Mark.many, tt.itself_as(ty, 1, n), r), tt.Why.glob,
+          tt.Why.lam(
+            z, r,
+            tt.Why.pi(
+              z, z, tt.Why.glob,
+              tt.Why.pi(z, z, of(tt.Why.var), tt.Why.pi(z, s, of(tt.Why.int), rw))
+            ), w
+          )
+        )
+      )
+    )
+  } else {
+    tt.stands(
+      x.procs(false), tt.Def.fun(ty, b, 1, -1), tt.Proof.proof(z, tw, tt.Why.lam(z, r, tt.Why.glob, w))
+    )
+  }
+}
+fn x.effect_is() -> tt.Why {
+  tt.Why.app(tt.Mark.many, tt.Term.own, tt.Term.sort(0), tt.Why.glob, tt.Why.low(tt.Why.glob))
+}
+// One that gives its parameter, one that gives a `proc`, which calls `p` or gives its own parameter, and one that is a statement.
+fn x.fn_value(falls: Bool, r: tt.Term, rw: tt.Why, w: tt.Why) -> Bool {
+  x.fn_q(falls, r, tt.Term.sort(0), rw, tt.Term.var(if falls { 1 } else { 0 }), w)
+}
+fn x.fn_proc(falls: Bool, b: tt.Term, w: tt.Why) -> Bool {
+  let z = tt.Term.sort(0);
+  x.fn_q(
+    falls, x.proc_type(), z, tt.Why.pi(z, z, tt.Why.glob, x.effect_is()),
+    tt.Term.lam(tt.Mark.many, tt.i64(), b), tt.Why.lam(z, tt.effect(tt.i64()), tt.Why.glob, w)
+  )
+}
+fn x.fn_calls(falls: Bool) -> Bool { x.fn_proc(falls, x.p_one(), x.p_one_is()) }
+fn x.fn_value_is() -> x.fn_value(false, tt.i64(), tt.Why.glob, tt.Why.var) { auto }
+fn x.falls_value_is() -> x.fn_value(true, tt.i64(), tt.Why.glob, tt.Why.var) { auto }
+fn bad_fn_gives() -> x.fn_proc(false, tt.Term.var(0), x.gives_x()) { auto }
+fn bad_falls_gives() -> x.fn_proc(true, tt.Term.var(0), x.gives_x()) { auto }
+fn bad_fn_calls() -> x.fn_calls(false) { auto }
+fn bad_falls_calls() -> x.fn_calls(true) { auto }
+fn bad_fn_statement() -> x.fn_value(false, tt.effect(tt.i64()), x.effect_is(), x.gives_x()) { auto }
+fn bad_falls_statement() -> x.fn_value(true, tt.effect(tt.i64()), x.effect_is(), x.gives_x()) { auto }

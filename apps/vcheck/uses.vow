@@ -659,7 +659,7 @@ fn tt.is_place(l: tt.Defs, g: tt.Around, x: tt.Term) -> Bool {
 fn tt.Def.arity(d: tt.Def) -> i64 {
   match tt.Def.body(d) {
     some(n) => n,
-    acts(n, _) => n,
+    acts(n, _, _) => n,
     _ => 0,
   }
 }
@@ -890,7 +890,10 @@ fn tt.many_times(u: tt.Use) -> tt.Use {
     _ => u,
   }
 }
-// The same of a loop that stands where a view is asked for. These rules do not say what its `break` lends.
+// Whether nothing is known of a loop with `n` variables that stands at `at`: these rules do not say what its `break` lends, and `tt.At.rounds` has
+// one bit for each variable.
+fn tt.At.unclear(at: tt.At, n: i64) -> Bool { tt.At.is_lent(at) || 62 < n }
+// The same of a loop. `lent`: nothing is known of it.
 fn tt.rounds_use(lent: Bool, u: tt.Use) -> tt.Use {
   if lent { tt.Use.open } else { tt.many_times(u) }
 }
@@ -905,7 +908,7 @@ fn tt.use(l: tt.Defs, g: tt.Around, t: tt.Term, at: tt.At, ty: tt.Term) -> tt.Us
       tt.use(l, tt.Around.more(tt.At.role(at), tt.of_param(a), g), b, tt.At.body(at), tt.Term.done)
     ),
     round(n, _, _, b) => tt.rounds_use(
-      tt.At.is_lent(at), tt.use(l, g, b, tt.At.vars(n, n, tt.At.flags(at)), tt.Term.done)
+      tt.At.unclear(at, n), tt.use(l, g, b, tt.At.vars(n, n, tt.At.flags(at)), tt.Term.done)
     ),
     // The arguments run from left to right, and then the call.
     app(f, x) => {
@@ -1156,7 +1159,7 @@ fn tt.call_well(l: tt.Defs, g: tt.Around, t: tt.Term, lent: Bool) -> tt.Sure {
 fn tt.Def.named(d: tt.Def, all: i64) -> i64 {
   match tt.Def.body(d) {
     some(n) => n,
-    acts(n, _) => if n < 0 { all } else { n },
+    acts(n, _, _) => if n < 0 { all } else { n },
     _ => all,
   }
 }
@@ -1262,9 +1265,10 @@ fn tt.owns(l: tt.Defs, g: tt.Around, t: tt.Term, at: tt.At, look: Bool, ty: tt.T
         ),
       )
     },
-    // A loop has all its arguments, and its variables are like the parameters of a function. These rules say nothing of one that gives a view.
+    // A loop has all its arguments, and its variables are like the parameters of a function. These rules say nothing of one that gives a view, or has
+    // too many.
     round(n, _, _, b) => tt.rounds_own(
-      tt.At.is_lent(at),
+      tt.At.unclear(at, n),
       tt.both(
         tt.sure(tt.At.is_call(at)),
         tt.owns(l, g, b, tt.At.params(n +% 2, false), false, tt.Term.done)
