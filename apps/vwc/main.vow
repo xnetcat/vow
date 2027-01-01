@@ -452,7 +452,7 @@ proc main() -> i64 {
   );
   let p = args.preset(p, "auto");
   let added(p, files) = args.positional(p, "FILE", "What to read; - is the standard input.");
-  let p = args.version(args.many(args.optional(p)), "0.3.1");
+  let p = args.version(args.many(args.optional(p)), "0.4.0");
   match args.read(p) {
     stop(status) => status,
     ok(a) => {

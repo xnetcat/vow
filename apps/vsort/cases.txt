@@ -3194,5 +3194,5 @@ run	-C	words	words
 status	2
 # ours: the version.
 run	--version
-out	vsort 0.3.1
+out	vsort 0.4.0
 status	0
