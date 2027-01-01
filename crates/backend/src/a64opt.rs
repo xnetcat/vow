@@ -1761,6 +1761,7 @@ fn executable(
     functions: impl Iterator<Item = Made>,
 ) -> Result<Native, BackendError> {
     let limit = if optimized { MAX_PROGRAM_BYTES } else { MOST_PLAIN };
+    let not_compared = compared.unknown;
     crate::symbols::restart();
     let mut asm = Asm::new(way.reach);
     asm.on_any_stack = way.library || way.os == Os::Windows;
@@ -1865,7 +1866,7 @@ fn executable(
     } else {
         stack::ROUTINES_SYSTEM
     };
-    let need = nested.need(&frames, program, routines);
+    let need = stack::StackUse { not_compared, ..nested.need(&frames, program, routines) };
     let bytes = runtime.finish(asm, limit, library, &need)?;
     Ok((bytes, need))
 }

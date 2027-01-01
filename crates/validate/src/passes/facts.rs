@@ -435,8 +435,9 @@ impl Facts {
             _ => return None,
         };
         let (most, least) = (self.over(t, (x, 0), (y, 0), CHAIN, deep), self.over(t, (y, 0), (x, 0), CHAIN, deep));
-        let half = 1i128 << 64;
-        let (most, least) = (most.unwrap_or(half), -least.unwrap_or(half));
+        // No two numbers are further apart. So one that is below the other one differs from it by 1 at least, whatever wraps.
+        let far = u64::MAX.into();
+        let (most, least) = (most.map_or(far, |m: i128| m.min(far)), -least.map_or(far, |l: i128| l.min(far)));
         let more = u64::try_from(most - least).ok()?;
         rule!(Some(Span { lo: least as u64, more }.plus(Span::one(s.k))))
     }

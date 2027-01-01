@@ -9,7 +9,7 @@ use super::facts::{Facts, Span};
 use super::sem::{Around, Did, Event, Fixed, Sem, What};
 use super::shape::{edges, Shape, NO};
 use super::terms::{Map, Node, Op, Terms, NONE, ONE, T, ZERO};
-use super::{ends_of, Claim, Ends, Hints, Part, Promise, Said, Was, TURNS};
+use super::{alike_in_size, ends_of, Claim, Ends, Hints, Part, Promise, Said, Was, TURNS};
 use crate::{Arg, Does, End, Function, Inst, Value};
 use std::collections::HashSet;
 
@@ -768,7 +768,8 @@ impl<'a> Walk<'a> {
     /// The question of each edge of a branch, `NONE` for a jump.
     fn questions(&mut self, old: bool, end: &End) -> Result<Vec<T>> {
         Ok(match end {
-            End::Branch { args, test, real, .. } => {
+            // Where the edges lead is the matter of whoever takes one, and what is known is looked at below.
+            End::Branch { args, test, real, known, edges: _ } => {
                 let (a, b) = (self.arg(old, &args[0])?, self.arg(old, &args[1])?);
                 let around = Around { memory: ZERO, size: ZERO, own: ZERO };
                 let mut sem = Sem { t: &mut self.t, wide: &[], fixed: &self.fixed, around, apart: &|_, _, _| false };
@@ -777,12 +778,21 @@ impl<'a> Walk<'a> {
                     (_, Some(asks)) => sem.asks(*asks, a, b),
                     _ => return differs("nobody says what a branch asks"),
                 };
+                // Then the code may have this way only.
+                if known.is_some_and(|k| !old && holds != if k { ONE } else { ZERO }) {
+                    return differs("a branch says that its way is known, and it is not");
+                }
                 let not = self.t.not(holds);
                 vec![holds, not]
             }
-            End::Switch { arg, edges, .. } => {
+            // [`Walk::is_exact`] looks at that of the new graph, and `step` at that of the old one.
+            End::Switch { arg, edges, exact: _ } => {
                 let x = self.arg(old, arg)?;
                 let last = edges.len() - 1;
+                if last == 0 {
+                    // There is no other way for any number.
+                    return Ok(vec![ONE]);
+                }
                 (0..edges.len())
                     .map(|k| {
                         if k == last {
@@ -796,6 +806,23 @@ impl<'a> Walk<'a> {
             End::Jump(_) => vec![ONE],
             End::Ret(_) | End::Tail(..) | End::Exit(_) => Vec::new(),
         })
+    }
+
+    /// What a branch takes for granted: that a number has an edge. The code asks nothing then.
+    fn says_exact(&mut self, old: bool, end: &End) -> Result<Option<T>> {
+        let End::Switch { arg, edges, exact: true } = end else { return Ok(None) };
+        let x = self.arg(old, arg)?;
+        Ok(Some(self.t.inside(x, 0, edges.len() as u64)))
+    }
+
+    /// Whether what the new graph takes for granted there is so: it is known here, or the old graph surely gets to where it says so, too.
+    fn is_exact(&mut self, end: &End) -> Result<()> {
+        let Some(q) = self.says_exact(false, end)? else { return Ok(()) };
+        let holds = |me: &Walk| me.facts.decide(&me.t, q) == Some(true);
+        if !self.ahead(&holds, &|me| me.same(q, ONE))? {
+            return differs(format!("it takes for granted that {} holds", self.t.show(q)));
+        }
+        Ok(())
     }
 
     /// Goes along an edge of the old graph.
@@ -854,6 +881,10 @@ impl<'a> Walk<'a> {
         }
         if edges(&block.end).is_empty() {
             return Ok(Step::End);
+        }
+        // No run gets here with another number, or else the graph as it was does not say what happens.
+        if let Some(q) = self.says_exact(true, &block.end)? {
+            let _ = self.facts.assume(&mut self.t, q, true);
         }
         let all = self.questions(true, &block.end)?;
         if let Some(k) = all.iter().position(|q| self.facts.decide(&self.t, *q) == Some(true)) {
@@ -1005,7 +1036,7 @@ impl<'a> Walk<'a> {
                 match self.step()? {
                     Step::On => {}
                     Step::Split if self.merge(not_through, left)? => {}
-                    Step::Event(did) if self.is_check(&did) => {}
+                    Step::Event(did) if self.is_check(&did) || self.is_known_to_hold(&did) => {}
                     _ => {
                         fits = false;
                         break;
@@ -1065,6 +1096,17 @@ impl<'a> Walk<'a> {
             self.commit(true, was, did);
             self.here.at.1 += 1;
             self.check = Some(([q, text], true));
+        }
+        holds
+    }
+
+    /// Whether an event of the old graph is a check that holds with what was asked before. Then it is behind it.
+    fn is_known_to_hold(&mut self, did: &Did) -> bool {
+        let holds = did.event.as_ref().is_some_and(|e| e.what == What::Unless && self.holds(e.args[0]));
+        if holds {
+            let old = self.old;
+            self.commit(true, &old.blocks[self.here.at.0 as usize].insts[self.here.at.1 as usize], did);
+            self.here.at.1 += 1;
         }
         holds
     }
@@ -1143,6 +1185,12 @@ impl<'a> Walk<'a> {
             match self.step()? {
                 Step::On => {}
                 Step::Split => {
+                    if let (Some((check, false)), 0) = (self.check, self.trying) {
+                        if self.asks_first(check)? {
+                            self.check = Some((check, true));
+                            return Ok(Step::On);
+                        }
+                    }
                     if self.merge(NO, &mut left)? || self.renewed()? {
                         if matches!(self.check, Some((_, true))) {
                             return Ok(Step::On);
@@ -1267,13 +1315,6 @@ impl<'a> Walk<'a> {
             self.check = (e.what == What::Unless).then(|| ([e.args[0], e.args[1]], false));
             let step = self.next();
             self.check = None;
-            if matches!(step, Err(Stop::Differs(_))) && e.what == What::Unless && self.trying == 0 {
-                self.undo(before);
-                self.here = from;
-                if self.asks_first([e.args[0], e.args[1]])? {
-                    return Ok(self.facts.assume(&mut self.t, e.args[0], true));
-                }
-            }
             let did = match step? {
                 Step::Event(did) => did,
                 // Some ways had it, and the others need none.
@@ -1290,6 +1331,9 @@ impl<'a> Walk<'a> {
                 let x = self.t.leaf();
                 was.results.iter().for_each(|v| self.set(*v, x));
                 self.here.at.1 += 1;
+                continue;
+            }
+            if !alike && self.is_known_to_hold(&did) {
                 continue;
             }
             if !alike {
@@ -1321,6 +1365,9 @@ impl<'a> Walk<'a> {
             };
             if let Some((g, params, _)) = known {
                 self.promises(&e.args, params, |k, end| Promise::Param(*g, k, end));
+            }
+            if e.what != What::Unless && !alike_in_size([self.old, self.new], [&was.results, &i.results]) {
+                return differs(format!("{:?} gives something else", e.what));
             }
             self.commit(true, was, &did);
             for (k, (a, b)) in was.results.iter().zip(i.results.iter()).filter(|_| e.what != What::Unless).enumerate() {
@@ -1559,6 +1606,10 @@ impl<'a> Walk<'a> {
             let m = self.mark();
             return self.end(&block.end).or_else(|e| self.unless_impossible(m, e));
         }
+        let m = self.mark();
+        if let Err(e) = self.is_exact(&block.end) {
+            return self.unless_impossible(m, e);
+        }
         if count > 1 || self.hints.children.of(b).len() > 1 {
             self.goes_to_the_end(b);
         }
@@ -1734,10 +1785,7 @@ impl<'a> Walk<'a> {
                             self.here.at.1 += 1;
                         }
                         // What the new graph has asked before may say so.
-                        Some(Event { what: What::Unless, ref args }) if self.holds(args[0]) => {
-                            self.commit(true, was, &did);
-                            self.here.at.1 += 1;
-                        }
+                        Some(_) if self.is_known_to_hold(&did) => {}
                         Some(e) => return differs(format!("{:?} is gone, which was in block {}", e.what, self.here.at.0)),
                         None => return differs("an event is missing"),
                     }
@@ -2109,6 +2157,7 @@ impl<'a> Walk<'a> {
         };
         // Parameters that are a value of the old graph.
         let mut same: Vec<(Value, Known)> = Vec::new();
+        let mut nameless: Vec<(Value, Known)> = Vec::new();
         for (k, q) in params.iter().enumerate() {
             let claim = self.claim(n, *q, o);
             // A short one gets its value from that of the old graph, which has a name of its own as well.
@@ -2117,6 +2166,24 @@ impl<'a> Walk<'a> {
                 Some(Claim::Same(v) | Claim::Short(v)) => match same.iter().find(|(w, _)| *w == v) {
                     Some((_, said)) => *said,
                     None => {
+                        // One that no block between has made again is what it was, on ways that come later, too. Nobody tests it there.
+                        let home = self.old_home.get(v as usize).copied().unwrap_or(NO);
+                        if !chain.contains(&home) || self.old.params.contains(&v) {
+                            let is = self.cur[v as usize];
+                            if is == NONE {
+                                // Then it is a value like others, and the same as those of which that is said, too.
+                                let other = nameless.iter().find(|(w, _)| *w == v).map(|(_, said)| *said);
+                                let args = arrivals.iter().map(|a| a.args[k]).collect();
+                                let said = other.unwrap_or_else(|| say(self, *q | NEW, args, true));
+                                nameless.push((v, said));
+                                kept.values.push((*q | NEW, said));
+                                self.val[*q as usize] = of(&said);
+                                continue;
+                            }
+                            same.push((v, Known::Is(is)));
+                            self.val[*q as usize] = if short { NONE } else { is };
+                            continue;
+                        }
                         // It has been checked that both are the same. One that is not known on all ways is not looked for.
                         let known = arrivals.iter().all(|a| a.values.iter().any(|(w, _)| *w == v));
                         if short && !known {

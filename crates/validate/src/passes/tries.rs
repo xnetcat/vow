@@ -2,7 +2,7 @@
 //!
 //! A graph is written as text: `N ARGS:` begins a block, and what is behind it is one instruction in each part up to `;`. `v = OP a b` computes,
 //! `v = load a DISP` and `store a DISP v` are 8 bytes, `v = call F a b` calls and may write, `fits a b` ends the program unless the sum fits.
-//! `jump N a b`, `if a < b N a : M b`, `ret a` and `exit a` end a block. Values are names of one letter.
+//! `jump N a b`, `if a < b N a : M b`, `switch a N M`, `exact a N M`, `ret a` and `exit a` end a block. Values are names of one letter.
 
 use super::shape::Shape;
 use super::{compare, direct, settle, Claim, Promise, Said, Was};
@@ -108,6 +108,10 @@ fn graph(text: &str) -> Function {
             }
             ["ret", all @ ..] => End::Ret(all.iter().map(|a| arg(a)).collect()),
             ["exit", a] => End::Exit(arg(a)),
+            [how @ ("switch" | "exact"), a, ways @ ..] => {
+                let edges = ways.iter().map(|w| edge(std::slice::from_ref(w))).collect();
+                End::Switch { arg: arg(a), edges, exact: *how == "exact" }
+            }
             _ => panic!("{line}"),
         };
         f.blocks.push(Block { params, insts: parts.into_iter().filter(|p| !p.is_empty()).map(one).collect(), end });
@@ -693,7 +697,8 @@ fn a_store_stays_behind_what_was_asked_for_it() {
     same(fits, fits, &[0]);
     other(fits, "0: store a 0 b; fits a b; ret a", &[0], "");
     // The second of two to one place may go in front.
-    same("0: store a 0 7; fits a b; store a 0 b; ret a", "0: store a 0 7; fits a b; store a 0 b; ret a", &[0]);
+    same("0: store a 0 7; fits a b; store a 0 b; ret a", "0: store a 0 b; fits a b; ret a", &[0]);
+    other("0: store a 0 7; fits a b; store a 8 b; ret a", "0: store a 8 b; fits a b; store a 0 7; ret a", &[0], "");
     // A call may not come back.
     other("0: x = call 3 a; store a 0 b; ret a", "0: store a 0 b; x = call 3 a; ret a", &[0], "");
 }
@@ -816,9 +821,9 @@ fn a_rotation_by_a_variable_is_no_sum() {
 /// A fault of the checker ends no build where it is used. Where it is tested it does.
 #[test]
 fn a_checker_that_stops_has_not_finished() {
-    let found = super::caught(|| -> Result<(), super::Difference> { panic!("this is what the test is for") });
+    let found = super::always_caught(|| -> Result<(), super::Difference> { panic!("this is what the test is for") });
     assert!(found.expect_err("it stopped").unfinished);
-    assert!(super::caught(|| Ok(5)) == Ok(5));
+    assert!(super::always_caught(|| Ok(5)) == Ok(5));
 }
 
 /// A function of which nothing is known keeps nothing, and the others may take nothing of it for granted.
@@ -844,4 +849,231 @@ fn what_is_not_compared_keeps_no_promise() {
         compare(same.clone(), same, Said { was: vec![Was::Block(0), Was::Block(1), Was::Block(2)], ..told(0) }).expect("the same");
     let sum = settle(&mut [needs_nothing, super::unknown(&one, &told(1))], &[0], Workers(1)).expect("it does not matter");
     assert_eq!((sum.functions, sum.unknown), (1, 1));
+}
+
+/// All numbers go on by the last edge that have none, so with one edge there is one way.
+#[test]
+fn a_switch_with_one_edge_is_a_jump() {
+    let to = |n| format!("0: switch a 1\n 1: ret {n}");
+    same(&to(1), &to(1), &[0, 1]);
+    same("0: jump 1\n 1: ret 1", &to(1), &[0, 1]);
+    same(&to(1), "0: jump 1\n 1: ret 1", &[0, 1]);
+    for old in ["0: ret 1", "0: jump 1\n 1: ret 1", &to(1)] {
+        other(old, &to(2), &[0, 1], "");
+        other(old, "0: switch a 1\n 1: store a 0 b; ret 1", &[0, 1], "");
+        other(old, "0: switch a 1\n 1: jump 1", &[0, 1], "");
+    }
+    // Each of several edges is a way, too.
+    let many = |x, y, z| format!("0: switch a 1 2 3\n 1: ret {x}\n 2: ret {y}\n 3: ret {z}");
+    same(&many(7, 8, 9), &many(7, 8, 9), &[0, 1, 2, 3]);
+    for new in [many(6, 8, 9), many(7, 6, 9), many(7, 8, 6)] {
+        other(&many(7, 8, 9), &new, &[0, 1, 2, 3], "");
+    }
+}
+
+/// Values of the same name that have another number of words are not the same.
+#[test]
+fn what_both_have_has_the_same_size() {
+    for (text, v) in [("0: ret a", "a"), ("0: x = call 3 a; ret x", "x"), ("0: x = call 3 a; jump 1 x\n 1 y: ret y", "x")] {
+        let (old, mut new) = (graph(text), graph(text));
+        same(text, text, &[0, 1][..old.blocks.len()]);
+        new.words[value(v) as usize] = 2;
+        for (old, new) in [(&old, &new), (&new, &old)] {
+            check(old, new, &said(&[0, 1][..old.blocks.len()])).expect_err("one of them is larger");
+            direct::check(old, new, &Said::default(), [&Shape::of(old), &Shape::of(new)], u64::MAX).expect_err("one of them is larger");
+        }
+    }
+    let (old, mut new) = (graph("0: x = call 3 a; ret a"), graph("0: x = call 3 a; ret a"));
+    new.blocks[0].insts[0].results = [value("x"), value("y")].into_iter().collect();
+    check(&old, &new, &said(&[0])).expect_err("it gives two results");
+}
+
+/// A check may be in front of a branch if each way that needs it has it next.
+#[test]
+fn a_check_goes_in_front_of_a_branch() {
+    let old = |one: &str, other: &str| {
+        format!("0: c = add b 0; if c = 0 1 : 2\n 1: {one}; jump 3\n 2: {other}; jump 3\n 3: ret a")
+    };
+    let new = "0: c = add b 0; fits a b; if c = 0 1 : 2\n 1: jump 3\n 2: jump 3\n 3: ret a";
+    let was = [0, 1, 2, 3];
+    // `a + 0` always fits.
+    same(&old("d = add a 1", "fits a b"), new, &was);
+    same(&old("fits a b", "fits a b"), new, &was);
+    same(&old("d = call 3 a", "fits a b"), &new.replace("1: jump", "1: d = call 3 a; jump"), &was);
+    // Nobody asked, or asked for something else, or something came before that.
+    for (one, two) in [("d = add a 1", "d = add a 1"), ("d = add a 1", "fits a 1"), ("d = add a 1", "d = call 3 a; fits a b")] {
+        other(&old(one, two), new, &was, "");
+    }
+    other(&old("d = add a 1", "d = call 3 a; fits a b"), &new.replace("2: jump", "2: d = call 3 a; jump"), &was, "");
+    // The way that does not ask does not say that it fits.
+    other(&old("d = add a 1", "fits a b").replace("c = 0", "c = 1"), &new.replace("c = 0", "c = 1"), &was, "");
+    // The one that asks goes around for ever first.
+    other("0: if b = 0 1 : 2\n 1: ret a\n 2: if a < b 2 : 3\n 3: fits a b; ret a", "0: fits a b; if b = 0 1 : 2\n 1: ret a\n 2: if a < b 2 : 3\n 3: ret a", &was, "");
+}
+
+/// What cannot be equal behind a comparison.
+#[test]
+fn of_two_that_are_less_the_difference_is_not_zero() {
+    let old = |c| format!("0: if a < b 1 : 2\n 1: c = {c}; if c = 0 2 : 3\n 2: ret 0\n 3: ret 1");
+    let new = "0: if a < b 1 : 2\n 1: ret 1\n 2: ret 0";
+    same(&old("sub b a"), new, &[0, 3, 2]);
+    same(&old("sub a b"), new, &[0, 3, 2]);
+    other(&old("add a b"), new, &[0, 3, 2], "");
+    other(&old("sub b a").replace("c = 0", "c = 1"), new, &[0, 3, 2], "");
+}
+
+/// A table of ways without a question whether the number has one: only where the graph as it was had none either, or where it is known.
+#[test]
+fn a_table_may_take_for_granted_only_what_is_known() {
+    let ways = "1: ret 1\n 2: ret 2\n 3: ret 3";
+    let all = |first: &str| format!("0: {first}\n {ways}");
+    let was = [0, 1, 2, 3];
+    same(&all("exact a 1 2 3"), &all("exact a 1 2 3"), &was);
+    same(&all("exact a 1 2 3"), &all("switch a 1 2 3"), &was);
+    other(&all("switch a 1 2 3"), &all("exact a 1 2 3"), &was, "takes for granted");
+    // With fewer ways, and of another number.
+    other(&all("exact a 1 2 3 3"), &all("exact a 1 2 3"), &was, "takes for granted");
+    other(&all("exact a 1 1 1"), &all("exact b 1 1 1"), &was, "takes for granted");
+    other("0: switch a 1\n 1: ret 1", "0: exact a 1\n 1: ret 1", &[0, 1], "takes for granted");
+    // The same number in other words, and a call may not come back.
+    same(&all("c = add a 0; exact c 1 2 3"), &all("exact a 1 2 3"), &was);
+    let called = |end: &str| format!("0: {end}\n 1: x = call 3 a; exact a 2 3\n 2: ret 1\n 3: ret 2");
+    same(&called("jump 1"), &called("jump 1"), &[0, 1, 2, 3]);
+    other(&called("jump 1"), "0: exact a 1 1\n 1: x = call 3 a; switch a 2 3\n 2: ret 1\n 3: ret 2", &[0, 1, 2, 3], "takes for granted");
+    // Only one of two ways says it.
+    let one = "0: if b < 0 1 : 2\n 1: exact a 3 3\n 2: jump 3\n 3: switch a 4 5\n 4: ret 1\n 5: ret 2";
+    other(one, &one.replace("3: switch", "3: exact"), &[0, 1, 2, 3, 4, 5], "takes for granted");
+    // A question in front of it says it.
+    let asked = |n: i32, how: &str| format!("0: if a < 0 5 : 1\n 1: if a < {n} 2 : 5\n 2: {how} a 3 4\n 3: ret 1\n 4: ret 2\n 5: ret 3");
+    let was = [0, 1, 2, 3, 4, 5];
+    same(&asked(2, "switch"), &asked(2, "exact"), &was);
+    other(&asked(3, "switch"), &asked(3, "exact"), &was, "takes for granted");
+}
+
+/// What a branch says of its own outcome is so.
+#[test]
+fn what_is_known_of_a_branch_is_so() {
+    let with = |a: &str, says: Option<bool>| {
+        let mut f = graph(&format!("0: if {a} < 5 1 : 2\n 1: ret 1\n 2: ret 2"));
+        let End::Branch { known, .. } = &mut f.blocks[0].end else { panic!("it ends in a branch") };
+        *known = says;
+        f
+    };
+    for (a, holds) in [("3", Some(true)), ("7", Some(false)), ("a", None)] {
+        let old = with(a, holds);
+        for says in [None, Some(true), Some(false)] {
+            let new = with(a, says);
+            let good = says.is_none() || says == holds;
+            assert_eq!(check(&old, &new, &said(&[0, 1, 2])).is_ok(), good, "{a} {says:?}");
+            let direct = direct::check(&old, &new, &Said::default(), [&Shape::of(&old), &Shape::of(&new)], u64::MAX);
+            assert_eq!(direct.is_ok(), good, "{a} {says:?}");
+        }
+    }
+}
+
+fn claimed(old: &str, new: &str, claims: &[(&str, &str)]) -> Result<(), super::Difference> {
+    let (old, new) = (graph(old), graph(new));
+    let claims = claims.iter().map(|(q, v)| (value(q), Claim::Same(value(v)))).collect();
+    let was = (0..new.blocks.len() as u32).map(Was::Block).collect();
+    check(&old, &new, &Said { was, claims, ..Said::default() })
+}
+
+/// A parameter that is said to be a value from in front of a loop is that value on the ways that come later, too, and not what the first way had.
+#[test]
+fn a_loop_with_two_entrances_is_told_what_is_passed_to_it() {
+    // The graph as it was calls with 5 each time, and the new one with `a`, which is 5 only on the way from block 0.
+    let old = "0: if a = 5 1 : 2
+               1: x = call 3 5; if x < b 2 : 3
+               2: z = call 4 a; if z < b 1 : 3
+               3: ret a";
+    let new = "0: if a = 5 1 5 : 2
+               1 q: x = call 3 q; if x < b 2 : 3
+               2: z = call 4 a; if z < b 1 a : 3
+               3: ret a";
+    claimed(old, new, &[("q", "a")]).expect_err("it calls with something else");
+    claimed(&old.replace("call 3 5", "call 3 a"), new, &[("q", "a")]).expect("it is the same");
+    // The one counts `w`, and the other has what it was at first.
+    let old = "0: if a < b 1 : 4
+               1: if a = 5 2 : 3
+               2: jump 5 5
+               3: jump 5 a
+               4: jump 6 0
+               5 w: x = call 3 w; c = add w 1; if x < b 6 c : 7
+               6 v: z = call 4 v; if z < b 5 v : 7
+               7: ret a";
+    let new = "0: if a < b 1 : 4
+               1: if a = 5 2 : 3
+               2: jump 5 5 5
+               3: jump 5 a a
+               4: jump 6 0
+               5 w q: x = call 3 q; c = add w 1; if x < b 6 c : 7
+               6 v: z = call 4 v; if z < b 5 v a : 7
+               7: ret a";
+    claimed(old, new, &[("q", "a")]).expect_err("it calls with something else");
+    claimed(&old.replace("call 3 w", "call 3 a"), new, &[("q", "a")]).expect("it is the same");
+}
+
+/// What a block gives is another value if it is there twice, and the blocks behind the second one may not take that of the first one.
+#[test]
+fn a_block_that_is_there_twice_gives_two_values() {
+    let old = "0: jump 1
+               1: x = call 3 a; jump 2
+               2: if x < b 1 : 3
+               3: ret x";
+    let new = |last: &str| {
+        format!(
+            "0: jump 1
+             1: x = call 3 a; jump 2
+             2: if x < b 4 : 3
+             3: ret x
+             4: w = call 3 a; jump 5
+             5: if {last} < b 4 : 6
+             6: ret {last}"
+        )
+    };
+    let was = [0, 1, 2, 3, 1, 2, 3];
+    other(old, &new("x"), &was, "");
+    same(old, &new("w"), &was);
+}
+
+/// What was seen to be wrong is so, whoever has seen it, if only one of both comes to an end.
+#[test]
+fn what_was_seen_to_be_wrong_is_never_unknown() {
+    let (one, two) = (graph("0: ret 1"), graph("0: ret 2"));
+    let by = |new, of: fn(&super::Both, super::Compared, u64) -> Result<super::Found, super::Difference>| {
+        super::compared_by(&one, new, &said(&[0]), false, of).map(|_| ()).map_err(|d| d.unfinished)
+    };
+    // The first one did not finish, or stopped with a fault.
+    assert_eq!(by(&two, |_, _, _| Err(super::Difference::unfinished("it takes too long"))), Err(false));
+    assert_eq!(by(&two, |_, _, _| super::always_caught(|| panic!("this is what the test is for"))), Err(false));
+    assert_eq!(by(&one, |_, _, _| super::always_caught(|| panic!("this is what the test is for"))), Ok(()));
+    // None of both finished.
+    let shapes = [&Shape::of(&one), &Shape::of(&two)];
+    let tired = direct::check(&graph("0: c = add a b; ret c"), &graph("0: c = add a b; ret a"), &Said::default(), shapes, 0);
+    assert_eq!(tired.map(|_| ()).map_err(|d| d.unfinished), Err(true));
+}
+
+/// A pass may say of a parameter what the way back gives it, in a value that is not there on the first way: then it is meant of the parameter that
+/// gets this value.
+#[test]
+fn a_claim_about_what_the_way_back_passes_is_one_about_a_parameter() {
+    let old = "0: jump 1 a
+               1 i: x = load i 8; store b 0 x; j = add i 16; if x < b 1 j : 2
+               2: ret a";
+    let new = "0: y = load a 8; jump 1 a y
+               1 i q: store b 0 q; j = add i 16; if q < b 3 : 2
+               2: ret a
+               3: z = load j 8; jump 1 j z";
+    let with = |new: &str, v: &str, k: u64| {
+        let claims = vec![(value("q"), Claim::Load(vec![(super::Part::Old(value(v)), 1)], k, 8))];
+        let was = vec![Was::Block(0), Was::Block(1), Was::Block(2), Was::Nothing];
+        check(&graph(old), &graph(new), &Said { was, claims, ..Said::default() })
+    };
+    with(new, "i", 8).expect("it is the same");
+    with(new, "j", 8).expect("it is the same in other words");
+    for (from, to) in [("load a 8", "load a 16"), ("load j 8", "load j 16"), ("load j 8", "load i 8")] {
+        for v in ["i", "j", "a", "b"] {
+            with(&new.replace(from, to), v, 8).expect_err("it loads something else");
+        }
+    }
 }

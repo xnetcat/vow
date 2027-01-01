@@ -3884,6 +3884,9 @@ pub(crate) fn finish(f: &mut Fun, funcs: &[Effects], traits: &Traits) -> Option<
 pub(crate) fn begin(f: &mut Fun, funcs: &[Effects], traits: &Traits) {
     let bounds_checks = traits.bounds_checks;
     let (copies, moves) = (traits.fewer < 1, traits.fewer < 2);
+    // Another version of the function may be between its halves.
+    #[cfg(debug_assertions)]
+    crate::faults::compared(false);
     if lanewise::any(f) {
         lanewise::lower(f, traits.has);
         check(f, "lanewise::lower");
@@ -3980,6 +3983,8 @@ fn only_needed(f: &mut Fun, traits: &Traits) {
 pub(crate) fn complete(f: &mut Fun, funcs: &[Effects], traits: &Traits) -> Option<B> {
     let bounds_checks = traits.bounds_checks;
     let (copies, moves) = (traits.fewer < 1, traits.fewer < 2);
+    #[cfg(debug_assertions)]
+    crate::faults::compared(true);
     if traits.fewer >= passes::FEWEST {
         only_needed(f, traits);
         #[cfg(debug_assertions)]

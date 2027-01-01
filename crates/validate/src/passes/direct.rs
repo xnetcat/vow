@@ -7,7 +7,7 @@
 use super::sem::{Around, Did, Event, Fixed, Sem, What};
 use super::shape::{edges, Shape, NO};
 use super::terms::{Map, Terms, NONE, ONE, T, ZERO};
-use super::{ends, ends_of, uses, Ends, Promise, Said, Was};
+use super::{alike_in_size, ends, ends_of, uses, Difference, Ends, Promise, Said, Was};
 use crate::{Arg, Does, Edge, End, Function, Value};
 
 type Result<X> = std::result::Result<X, String>;
@@ -32,17 +32,34 @@ pub(super) struct Kept {
     pub(super) given: Vec<(Promise, Vec<Promise>)>,
 }
 
-/// Whether both do the same in each block.
-pub(super) fn check(old: &Function, new: &Function, said: &Said, shapes: [&Shape; 2], most_work: u64) -> Result<Kept> {
+/// Whether both do the same in each block. What is different is known to be so, unless the work was too much: then it is `unfinished`.
+pub(super) fn check(
+    old: &Function,
+    new: &Function,
+    said: &Said,
+    shapes: [&Shape; 2],
+    most_work: u64,
+) -> std::result::Result<Kept, Difference> {
+    if old.params != new.params {
+        // Names say here what is the same. So of these nothing is seen.
+        return Err(Difference::unfinished("the parameters have other names"));
+    }
     let mut t = Terms::new();
     t.has_at_most(most_work);
+    check_with(&mut t, old, new, said, shapes).map_err(|message| {
+        if t.is_tired() {
+            Difference::unfinished("it takes too long, block by block, too")
+        } else {
+            Difference::new(message)
+        }
+    })
+}
+
+fn check_with(t: &mut Terms, old: &Function, new: &Function, said: &Said, shapes: [&Shape; 2]) -> Result<Kept> {
     let secret = std::array::from_fn(|_| t.leaf());
     let fixed = Fixed { secret, held: t.leaf() };
     // The same name stands for the same number. For that it has to be so in the block that defines it, which is looked at, too.
     let names: Vec<T> = old.words.iter().map(|_| t.leaf()).collect();
-    if old.params != new.params {
-        return Err("the parameters have other names".into());
-    }
     let homes = [shapes[0].homes(old), shapes[1].homes(new)].map(|all| all.into_iter().map(|b| (b != NO).then_some(b)).collect::<Vec<_>>());
     // The new graph may have the address of the memory in a value of its own, which is the same everywhere.
     let all = new.blocks.iter().flat_map(|b| &b.insts).filter(|i| matches!(i.does, Does::Held(_)));
@@ -59,6 +76,8 @@ pub(super) fn check(old: &Function, new: &Function, said: &Said, shapes: [&Shape
     let mut values = [vec![NONE; old.words.len()], vec![NONE; new.words.len()]];
     let mut twin: Vec<Option<u32>> = vec![None; new.blocks.len()];
     twin[0] = Some(0);
+    let mut there = vec![false; old.blocks.len()];
+    there[0] = true;
     let mut work = vec![(0, 0)];
     while let Some((o, n)) = work.pop() {
         let (was, is) = (&old.blocks[o as usize], &new.blocks[n as usize]);
@@ -93,7 +112,7 @@ pub(super) fn check(old: &Function, new: &Function, said: &Said, shapes: [&Shape
         }
         let around = Around { memory: t.leaf(), size: t.leaf(), own: t.leaf() };
         let mut b = Block {
-            t: &mut t,
+            t: &mut *t,
             fixed: &fixed,
             values: &mut values,
             around: [around; 2],
@@ -145,6 +164,10 @@ pub(super) fn check(old: &Function, new: &Function, said: &Said, shapes: [&Shape
             }
             match twin[to.to as usize] {
                 None => {
+                    // A second one would give its values other names, and what comes behind it could still take those of the first one.
+                    if std::mem::replace(&mut there[was.to as usize], true) {
+                        return Err(format!("block {} of the graph as it was is there twice", was.to));
+                    }
                     twin[to.to as usize] = Some(was.to);
                     work.push((was.to, to.to));
                 }
@@ -232,7 +255,7 @@ impl Block<'_> {
             if let Some((g, params, _)) = known {
                 self.promises(e.args.iter(), params, |k, end| Promise::Param(*g, k, end), broken);
             }
-            if was.results.len() != is.results.len() {
+            if !alike_in_size(f, [&was.results, &is.results]) {
                 return Err("an event has other results".into());
             }
             for (k, (a, b)) in was.results.iter().zip(is.results.iter()).enumerate() {
@@ -305,7 +328,7 @@ impl Block<'_> {
         for k in [0, 1] {
             match ends[k] {
                 End::Jump(_) => asked[k].push(ONE),
-                End::Branch { args, test, real, .. } => {
+                End::Branch { args, test, real, known, edges: _ } => {
                     let (a, b) = (self.arg(k, &args[0])?, self.arg(k, &args[1])?);
                     let (mut sem, _) = self.sem(k);
                     let holds = match (test, real) {
@@ -313,9 +336,17 @@ impl Block<'_> {
                         (_, Some(asks)) => sem.asks(*asks, a, b),
                         _ => return Err("nobody says what a branch asks".into()),
                     };
+                    // Then the code may have this way only.
+                    if known.is_some_and(|way| k == 1 && holds != if way { ONE } else { ZERO }) {
+                        return Err("a branch says that its way is known, and it is not".into());
+                    }
                     asked[k].extend([holds, ZERO]);
                 }
-                End::Switch { arg, edges, .. } => {
+                End::Switch { arg, edges, exact } => {
+                    // The old one is looked at first.
+                    if *exact && !matches!(ends[0], End::Switch { exact: true, .. }) {
+                        return Err("it takes for granted that a number has an edge".into());
+                    }
                     let x = self.arg(k, arg)?;
                     asked[k].extend((0..edges.len()).map(|_| x));
                 }

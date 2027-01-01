@@ -74,10 +74,14 @@ impl Before {
         let of = &self.claims;
         let mut all = Vec::with_capacity(of.len());
         for (q, mut c) in of {
-            while let Claim::Same(v) = c {
-                match of.get(v).filter(|_| *v >= self.f.nv) {
-                    Some(next) => c = next,
-                    None => break,
+            // New values that are only names for each other go in a circle, and say nothing.
+            for _ in 0..of.len() {
+                match c {
+                    Claim::Same(v) if *v >= self.f.nv => match of.get(v) {
+                        Some(next) => c = next,
+                        None => break,
+                    },
+                    _ => break,
                 }
             }
             // Of a value that is new there is nothing to say.
@@ -121,6 +125,9 @@ impl Before {
 impl Fun {
     /// `new` is `v` under another name: what that is now, as it may be something else later.
     pub(crate) fn is_like(&mut self, new: V, v: V) {
+        if new == v {
+            return;
+        }
         self.claims(new, |b| b.claim(v));
     }
 

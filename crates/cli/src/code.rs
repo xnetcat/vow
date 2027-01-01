@@ -105,13 +105,13 @@ impl Code {
         crate::usable(Shelf::open(cache, DIR, MARK)).map(|shelf| Code { shelf })
     }
 
-    /// What was kept of `program`, or else what `make` makes, which is kept.
+    /// What was kept of `program`, or else what `make` makes, which is kept if it says so.
     pub fn get_or<E>(
         &self,
         program: &Program,
         target: Target,
         options: &vow_backend::Options,
-        make: impl FnOnce() -> Result<Vec<u8>, E>,
+        make: impl FnOnce() -> Result<(Vec<u8>, bool), E>,
     ) -> Result<Vec<u8>, E> {
         let keys = keys(program, target, options);
         if let Some(bytes) = self.shelf.get(&keys.without).and_then(|entry| filled(entry, program, &keys, target)) {
@@ -120,9 +120,8 @@ impl Code {
         if let Some(bytes) = self.shelf.get(&keys.with) {
             return Ok(bytes);
         }
-        let bytes = make()?;
-        // That functions were not compared is said each time, and who takes the code from here would not know it.
-        if options.counts.and_then(|c| c.lock().ok()).is_some_and(|c| c.passes.unknown > 0) {
+        let (bytes, may_be_kept) = make()?;
+        if !may_be_kept {
             return Ok(bytes);
         }
         let places: Option<Vec<usize>> = keys.pieces.iter().map(|(k, _)| once(&bytes, &program.data[*k].1)).collect();

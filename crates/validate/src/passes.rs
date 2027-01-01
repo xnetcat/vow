@@ -352,6 +352,11 @@ fn ends(end: &crate::End) -> impl Iterator<Item = Arg> + '_ {
     asks.iter().chain(edges(end).iter().flat_map(|e| &e.args)).copied()
 }
 
+/// Whether as many values have as many words each, one by one.
+fn alike_in_size([old, new]: [&Function; 2], [a, b]: [&[Value]; 2]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| old.words.get(*a as usize) == new.words.get(*b as usize))
+}
+
 /// Each value has one definition, which comes before whatever uses it, on all ways. And no edge leads to the first block.
 fn is_sound(f: &Function, shape: &Shape) -> Result<(), Difference> {
     let wrong = |b: u32, k: usize, message: String| Err(Difference { at: (b, k as u32), ..Difference::new(message) });
@@ -395,8 +400,15 @@ fn is_sound(f: &Function, shape: &Shape) -> Result<(), Difference> {
         if !ends(&block.end).all(|a| known(a, k)) {
             return wrong(*b, k, "it uses a value that is not there on all ways".into());
         }
-        if edges(&block.end).iter().any(|e| e.args.len() != f.blocks[e.to as usize].params.len()) {
-            return wrong(*b, k, "an edge gives a block another number of values than it takes".into());
+        for e in edges(&block.end) {
+            let params = &f.blocks[e.to as usize].params;
+            if e.args.len() != params.len() {
+                return wrong(*b, k, "an edge gives a block another number of values than it takes".into());
+            }
+            let words = |a: &Arg| if let Arg::Value(v) = a { f.words[*v as usize] } else { 1 };
+            if e.args.iter().zip(params).any(|(a, p)| words(a) != f.words[*p as usize]) {
+                return wrong(*b, k, "an edge gives a block a value of another size than it takes".into());
+            }
         }
     }
     Ok(())
@@ -418,18 +430,33 @@ struct Found {
 ///
 /// A fault of the checker ends no build: then nothing is known of the function. Where the tests run, it does.
 fn check(old: &Function, new: &Function, said: &Said, alone: bool) -> Result<Found, Difference> {
-    if cfg!(debug_assertions) {
-        return compared(old, new, said, alone);
-    }
     caught(|| compared(old, new, said, alone))
 }
 
 fn caught<X>(f: impl FnOnce() -> Result<X, Difference>) -> Result<X, Difference> {
+    if cfg!(debug_assertions) {
+        return f();
+    }
+    always_caught(f)
+}
+
+fn always_caught<X>(f: impl FnOnce() -> Result<X, Difference>) -> Result<X, Difference> {
     let stopped = |_| Err(Difference::unfinished("the comparison stopped with a fault of its own"));
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(stopped)
 }
 
 fn compared(old: &Function, new: &Function, said: &Said, alone: bool) -> Result<Found, Difference> {
+    compared_by(old, new, said, alone, walked)
+}
+
+/// `walked` is asked first.
+fn compared_by(
+    old: &Function,
+    new: &Function,
+    said: &Said,
+    alone: bool,
+    walked: impl FnOnce(&Both, Compared, u64) -> Result<Found, Difference>,
+) -> Result<Found, Difference> {
     for f in [old, new] {
         let all = f.blocks.iter().map(|b| (edges(&b.end), &b.end));
         let wrong = |(to, end): (&[crate::Edge], &crate::End)| {
@@ -453,6 +480,9 @@ fn compared(old: &Function, new: &Function, said: &Said, alone: bool) -> Result<
     }
     is_sound(old, &old_shape)?;
     is_sound(new, &new_shape)?;
+    if !alike_in_size([old, new], [&old.params, &new.params]) {
+        return Err(Difference::new("its parameters have other sizes"));
+    }
     let n = new.blocks.len();
     let writes = |f: &Function, b: u32| {
         f.blocks[b as usize].insts.iter().any(|i| {
@@ -485,17 +515,69 @@ fn compared(old: &Function, new: &Function, said: &Said, alone: bool) -> Result<
         ranges: said.ranges.iter().copied().collect(),
         loads: said.loads.iter().copied().collect(),
     };
-    let claims: Map<Value, Claim> = said.claims.iter().cloned().collect();
+    let mut claims: Map<Value, Claim> = said.claims.iter().cloned().collect();
+    known_there(&mut claims, old, &old_shape, new, &hints);
     let meets = shape::meets(old, &old_shape);
     let both = Both { said, old, new, hints: &hints, claims: &claims, old_shape: &old_shape, new_shape: &new_shape, meets: &meets, alone };
     let size = |f: &Function, s: &Shape| s.order.iter().map(|b| f.blocks[*b as usize].insts.len() + 1).sum();
-    let mut compared = Compared { functions: 1, before: size(old, &old_shape), after: size(new, &new_shape), ..Compared::default() };
-    let mut apart = Apart::default();
-    let mut found = Difference::unfinished("it does not come to an end");
+    let compared = Compared { functions: 1, before: size(old, &old_shape), after: size(new, &new_shape), ..Compared::default() };
     let most = WORK + WORK_FOR_EACH * (compared.before + compared.after) as u64;
+    let found = match caught(|| walked(&both, compared.clone(), most)) {
+        Ok(found) => return Ok(found),
+        Err(found) => found,
+    };
+    // It may be too much to follow, and still nearly the same graph.
+    match caught(|| direct::check(old, new, said, [&old_shape, &new_shape], most)) {
+        Ok(direct::Kept { broken, given }) => Ok(Found { compared, broken, given, used: Used::These(Vec::new()) }),
+        // What was seen to be wrong is not built, whoever has seen it.
+        Err(other) if found.unfinished && !other.unfinished => {
+            Err(Difference { message: format!("{}, and block by block {}", found.message, other.message), ..other })
+        }
+        Err(_) => Err(found),
+    }
+}
+
+/// A claim may name a value that is not there in front of the block of the old graph, since the pass has looked at what one of the ways passes.
+/// Then the parameter that gets it stands for it. What is claimed is tested on each way, whatever it is.
+fn known_there(claims: &mut Map<Value, Claim>, old: &Function, shape: &Shape, new: &Function, hints: &Hints) {
+    let home = shape.homes(old);
+    for (block, n) in new.blocks.iter().zip(0..) {
+        let Some((o, _)) = hints.at(n).filter(|_| block.params.iter().any(|q| claims.contains_key(q))) else { continue };
+        let params = &old.blocks[o as usize].params;
+        let there = |v: Value| home.get(v as usize).is_some_and(|h| *h != NO && *h != o && shape.dominates(*h, o)) || params.contains(&v);
+        let passes = |v: Value| {
+            let edges = old.blocks.iter().flat_map(|b| edges(&b.end)).filter(|e| e.to == o);
+            let given = edges.flat_map(|e| params.iter().zip(&e.args)).find(|(_, a)| **a == Arg::Value(v));
+            given.map(|(p, _)| *p)
+        };
+        for q in &block.params {
+            for v in claims.get_mut(q).map_or(Vec::new(), names_of) {
+                if let Some(p) = if there(*v) { None } else { passes(*v) } {
+                    *v = p;
+                }
+            }
+        }
+    }
+}
+
+/// The values of the old graph in it that have to be there in front of the block. Of one alone that is no matter: it may be one of the block.
+fn names_of(c: &mut Claim) -> Vec<&mut Value> {
+    match c {
+        Claim::Same(_) => Vec::new(),
+        Claim::Short(v) => vec![v],
+        Claim::Sum(parts, _) | Claim::Load(parts, ..) => {
+            parts.iter_mut().filter_map(|(p, _)| if let Part::Old(v) = p { Some(v) } else { None }).collect()
+        }
+        Claim::Pair(both) => both.iter_mut().flat_map(|c| if let Claim::Same(v) = c { vec![v] } else { names_of(c) }).collect(),
+    }
+}
+
+/// The same with all that is known of numbers on each way ([`walk`]).
+fn walked(both: &Both, mut compared: Compared, most: u64) -> Result<Found, Difference> {
+    let mut apart = Apart::default();
     let mut left = most;
     for _ in 0..TURNS {
-        let mut walk = Walk::new(&both, &mut apart, left);
+        let mut walk = Walk::new(both, &mut apart, left);
         let end = walk.run();
         compared.steps += walk.steps;
         compared.again += walk.turns;
@@ -506,17 +588,9 @@ fn compared(old: &Function, new: &Function, said: &Said, alone: bool) -> Result<
                 return Ok(Found { compared, broken: walk.broken, given: walk.given, used });
             }
             Err(Stop::Again) => compared.again += 1,
-            Err(Stop::Differs(message)) => {
-                found = Difference { at: walk.place(), ..Difference::new(message) };
-                break;
-            }
-            Err(Stop::TooLong(message)) => {
-                found = Difference { at: walk.place(), ..Difference::unfinished(message) };
-                break;
-            }
+            Err(Stop::Differs(message)) => return Err(Difference { at: walk.place(), ..Difference::new(message) }),
+            Err(Stop::TooLong(message)) => return Err(Difference { at: walk.place(), ..Difference::unfinished(message) }),
         }
     }
-    // It may be too much to follow, and still nearly the same graph.
-    let direct::Kept { broken, given } = direct::check(old, new, said, [&old_shape, &new_shape], most).map_err(|_| found)?;
-    Ok(Found { compared, broken, given, used: Used::These(Vec::new()) })
+    Err(Difference::unfinished("it does not come to an end"))
 }

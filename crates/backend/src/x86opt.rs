@@ -3017,6 +3017,7 @@ fn emit_told(
     } else {
         Compared::NOTHING
     };
+    let not_compared = compared.unknown;
     let mut told = Vec::new();
     // Of those that were known for making a function once more some may be left out.
     let mut called: Vec<u32> = Vec::new();
@@ -3109,7 +3110,7 @@ fn emit_told(
             )
         }));
     }
-    let need = nested.need(&frames, program, routines(&asm, library.is_some()));
+    let need = crate::StackUse { not_compared, ..nested.need(&frames, program, routines(&asm, library.is_some())) };
     emit_thread_stack(&mut asm, &need, threads);
     if windows {
         return Ok((x86win::finish(asm, &need, library)?, need));
