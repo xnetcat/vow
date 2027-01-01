@@ -7,17 +7,28 @@
 use std::rc::Rc;
 
 use crate::facts::{Atoms, Written};
-use crate::machine::{Ctx, Machine, R};
+use crate::machine::{Ctx, Form, Machine, R};
+use crate::normal::{self, Forms};
 use crate::numbers::Fact;
 use vow_core::TermRef;
 
 /// The most unknowns that are kept. When there are more, all is forgotten before the next question.
 const MOST: usize = 1 << 14;
 
-#[derive(Default)]
 pub(crate) struct Given {
     places: Vec<Place>,
     atoms: Atoms,
+    /// For the forms that are computed.
+    short: Forms,
+    open: Forms,
+    full: Forms,
+}
+
+impl Default for Given {
+    fn default() -> Given {
+        let [short, open, full] = [Form::Short, Form::Open, Form::Full].map(Forms::new);
+        Given { places: Vec::new(), atoms: Atoms::default(), short, open, full }
+    }
 }
 
 /// A variable, and what its type says in each form that somebody asked for.
@@ -48,7 +59,7 @@ pub(crate) struct Question<'a> {
 impl Given {
     /// Forgets the variables that are not in scope any more, and takes in the new ones.
     fn enter(&mut self, ctx: &Ctx) {
-        if self.atoms.len() > MOST {
+        if self.atoms.len() > MOST || [&self.short, &self.open, &self.full].iter().any(|f| f.len() > normal::MOST) {
             *self = Given::default();
         }
         let same = |(p, e): &(&Place, &crate::machine::Entry)| {
@@ -60,6 +71,9 @@ impl Given {
                 }
         };
         let kept = self.places.iter().zip(&ctx.e).take_while(same).count();
+        for forms in [&mut self.short, &mut self.open, &mut self.full] {
+            forms.keep(kept, ctx.len());
+        }
         self.places.truncate(kept);
         self.places.extend(ctx.e[kept..].iter().map(|e| Place { ty: e.ty.clone(), def: e.def.clone(), says: Default::default() }));
     }
@@ -74,7 +88,7 @@ impl Given {
         may: impl Fn(&TermRef) -> bool,
     ) -> R<Option<Question<'_>>> {
         self.enter(ctx);
-        let Some(goal) = self.atoms.fact_in(m, ctx, goal, form)? else { return Ok(None) };
+        let Some(goal) = self.fact(m, ctx, goal, form)? else { return Ok(None) };
         for l in 0..self.places.len() {
             let says = &self.places[l].says[form as usize];
             if let Some(s) = says {
@@ -91,12 +105,23 @@ impl Given {
         Ok(Some(Question { hyps, places, goal }))
     }
 
+    fn fact(&mut self, m: &Machine, ctx: &mut Ctx, t: &TermRef, form: Written) -> R<Option<Fact>> {
+        let forms = match form {
+            Written::Light => return self.atoms.fact_in(m, ctx, t, form),
+            Written::Short => &mut self.short,
+            Written::Open => &mut self.open,
+            Written::Normal => &mut self.full,
+        };
+        self.atoms.named_fact(m, ctx, t, forms)
+    }
+
     /// What the type of the variable at place `l` says, read where that type stands: with the variables before it in scope.
     fn read(&mut self, m: &Machine, ctx: &mut Ctx, l: usize, form: Written) -> R<Says> {
         let later = ctx.e.split_off(l);
         let deepest = m.deepest.replace(m.depth.get());
         let before = (m.left_a_call(), m.opened_a_call());
-        let fact = self.atoms.fact_in(m, ctx, &self.places[l].ty, form);
+        let ty = self.places[l].ty.clone();
+        let fact = self.fact(m, ctx, &ty, form);
         let levels = m.deepest.get().saturating_sub(m.depth.get());
         m.deepest.set(m.deepest.get().max(deepest));
         let (left, opened) = (m.left_a_call(), m.opened_a_call());

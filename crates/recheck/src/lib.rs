@@ -102,6 +102,7 @@ mod machine;
 mod made;
 mod member;
 mod narrow;
+mod normal;
 #[doc(hidden)]
 pub mod numbers;
 mod own;

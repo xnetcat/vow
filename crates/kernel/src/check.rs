@@ -2082,6 +2082,12 @@ impl<'g> Checker<'g> {
         out
     }
 
+    /// The unknowns of a new question to the solver.
+    pub(crate) fn question(&self) -> Atoms<'g> {
+        self.ev.begin_question();
+        Atoms::new(self.ev.g)
+    }
+
     /// Runs `f` with everything but numbers written shortly (`Ev::folding`).
     pub(crate) fn folding<T>(&self, ctx: &Ctx, f: impl FnOnce() -> T) -> T {
         self.ev.folding(&ctx.env, &ctx.tys, true, f)
@@ -2105,8 +2111,8 @@ impl<'g> Checker<'g> {
     /// `folding`): a call of a function that is not recursive is then what its body computes to. `tests`: also with the facts of
     /// tests (ran.rs).
     fn proved_computed(&self, ctx: &Ctx, goal: &V, tests: bool) -> bool {
-        let mut atoms = Atoms::new(self.ev.g);
-        let Some(goal) = self.ev.quote(ctx.depth(), goal).and_then(|t| auto::fact(&t, &mut atoms)) else {
+        let mut atoms = self.question();
+        let Some(goal) = self.ev.quote_fact(ctx.depth(), goal).and_then(|t| auto::fact(&t, &mut atoms)) else {
             return false;
         };
         let facts = self.hypotheses(ctx, &mut atoms);
@@ -2154,10 +2160,10 @@ impl<'g> Checker<'g> {
         if self.proved_opened(ctx, goal) {
             return Ok(e);
         }
-        let Some(gt) = self.ev.quote(ctx.depth(), goal) else {
+        let mut atoms = self.question();
+        let Some(gt) = self.ev.quote_fact(ctx.depth(), goal) else {
             return self.auto_unproved(ctx, &told(ctx, &laws), goal, (&argument, None), span);
         };
-        let mut atoms = Atoms::new(self.ev.g);
         let Some(gf) = auto::fact(&gt, &mut atoms) else {
             if let Some(e) = self.by_refl(ctx, goal, span) {
                 return e;
@@ -2395,9 +2401,9 @@ impl<'g> Checker<'g> {
         if more.len() > laws.len() && proved(self, &told(ctx, &more)).is_none() {
             return Ok(more);
         }
-        let mut atoms = Atoms::new(self.ev.g);
+        let mut atoms = self.question();
         let d = ctx.depth();
-        let (Some(nt), Some(mt)) = (self.ev.quote(d, next), self.ev.quote(d, now)) else {
+        let (Some(nt), Some(mt)) = (self.ev.quote_fact(d, next), self.ev.quote_fact(d, now)) else {
             return self.err(E_TOO_LARGE, span, "this normal form is too large for the kernel to write out");
         };
         let exprs = (auto::expr(&nt, &mut atoms), auto::expr(&mt, &mut atoms));

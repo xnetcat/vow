@@ -89,6 +89,37 @@ fn proof_params(ev: &Ev, ty: &V) -> Rc<[bool]> {
     out.into()
 }
 
+/// Which parameters of the global `name` are proofs.
+pub(crate) fn proofs_of(g: &Globals, name: &str) -> Rc<[bool]> {
+    g.proofs(name, |of| proof_params(&Ev::new(g), &of.ty))
+}
+
+/// Whether `name` applied to `args` arguments is arithmetic: an operation or a comparison whose operands the translation reads.
+pub(crate) fn opens(name: &str, args: usize) -> bool {
+    match args {
+        2 => matches!(
+            name,
+            I64_ADD
+                | I64_SUB
+                | I64_MUL
+                | I64_AND
+                | I64_OR
+                | I64_XOR
+                | I64_SHL
+                | I64_SHR_U
+                | I64_SHR_S
+                | I64_EQ
+                | I64_LT
+                | I64_LE
+                | I64_ADD_FITS
+                | I64_SUB_FITS
+                | I64_MUL_FITS
+        ),
+        3 => matches!(name, I64_DIV | I64_REM),
+        _ => false,
+    }
+}
+
 impl<'g> Atoms<'g> {
     pub(crate) fn new(globals: &'g Globals) -> Self {
         Atoms { globals: Some(globals), ..Atoms::default() }
@@ -96,7 +127,7 @@ impl<'g> Atoms<'g> {
 
     /// Which parameters of the global `name` are proofs.
     pub(crate) fn proofs(&self, name: &str) -> Rc<[bool]> {
-        self.globals.map_or_else(|| Rc::from([]), |g| g.proofs(name, |of| proof_params(&Ev::new(g), &of.ty)))
+        self.globals.map_or_else(|| Rc::from([]), |g| proofs_of(g, name))
     }
 
     /// The unknown for `t`, a term in scope of `under` more variables than the fact, all of

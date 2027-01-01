@@ -1979,6 +1979,11 @@ kernel reads first, and it is needed: written out, one call that nothing decides
 `if`s. The obligations of `decreases` are proved in the same way. The forms are never mixed in one
 attempt.
 
+Of a fact the solver reads the sums, the comparisons and the `if`s. Every other part of it is an unknown, and it only matters which of them are the same. So in a form that is computed a checker
+writes no more than the former, and gives each other part a number, which two parts share if and only if they would be written the same way, but for the proofs in them. A value behind
+twenty changes of a vector, each of which reads the one before twice, would be a tree of a million parts; it has twenty numbers. In the kernel a value keeps its number by its address, and in the second checker a
+variable keeps it for as long as its type and value and those before it stay. Both forget all of them after the declaration, or when there are more than some hundred thousand.
+
 **Types that are not proved again.** A type can contain a proof that was found by `auto` in
 another place. With
 
