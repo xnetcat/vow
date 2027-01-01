@@ -484,6 +484,9 @@ enum Seen {
     Stop(u64),
     Exit(u64),
     Ret(Vec<Words>, Bytes),
+    /// It has read a NaN that is not the one of this machine. From here on that would be a number and no longer these bytes, and whether they
+    /// are written back to where they were would show. So nothing is asked of a run in which one of both graphs does this.
+    OtherNan,
     /// These do not happen in the graphs from which others are made, or else nothing is asked of those.
     Fault(String),
     Long,
@@ -558,7 +561,11 @@ impl Run<'_> {
                 self.step()?;
                 let all = self.inst(i, &values)?;
                 for (v, x) in i.results.iter().zip(all) {
-                    values[*v as usize] = tidy_all(g.kinds[*v as usize].like, x);
+                    let same = tidy_all(g.kinds[*v as usize].like, x);
+                    if same != x && matches!(&i.memory, Memory::Access(_)) {
+                        return self.stop(Seen::OtherNan);
+                    }
+                    values[*v as usize] = same;
                 }
             }
             self.step()?;
@@ -702,6 +709,9 @@ fn unlike(old: &[Graph], new: &[Graph], d: &mut Dice) -> Option<String> {
     (0..24).find_map(|_| {
         let x = inputs(d);
         let (a, b) = (run(old, &x).seen, run(new, &x).seen);
+        if [&a, &b].iter().any(|seen| seen.last() == Some(&Seen::OtherNan)) {
+            return None;
+        }
         if matches!(a.last(), Some(Seen::Fault(_) | Seen::Long)) {
             return None;
         }

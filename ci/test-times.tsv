@@ -14,10 +14,10 @@ vow-lower:lib:vow_lower	227	177
 vow-cli:test:units	208	230
 vow-syntax:test:robust	199	225
 vow-backend:test:vector_shapes	207	145
-vow-backend:test:random	420	470
+vow-backend:test:random	470	520
 vow-cli:test:db	193	93
 vow-cli:test:lint	169	145
-vow-backend:test:loops	330	250
+vow-backend:test:loops	420	320
 vow-cli:lib:vow_cli	162	146
 vow-backend:test:simd	108	73
 vow-recheck:test:agreement	96	107
@@ -155,7 +155,7 @@ vow-lower:test:derive	6	7
 vow-lower:test:library	6	7
 vow-lower:test:owners	6	6
 vow-lower:test:stored	6	6
-vow-validate:lib:vow_validate	6	9
+vow-validate:lib:vow_validate	25	30
 vow-arith:test:equations	5	5
 vow-backend:test:addresses	5	5
 vow-backend:test:floats	5	10
