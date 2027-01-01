@@ -1,0 +1,66 @@
+#### head
+import "std/fun.vow"; import "std/vec.vow"; import "std/shared.vow"; import "std/task.vow"; import "std/chan.vow"; import "std/option.vow";
+proc nothing(e: Unit) -> Unit { Unit.unit }
+proc stored(f: $F) -> fun.Proc(i64, i64) { fun.new(Unit, i64, i64, Unit.unit, proc(ref e: Unit, n: i64) => f(n), nothing) }
+proc keep(f: $F) -> i64 { let p = stored(f); let r = fun.call(i64, i64, p, 1); fun.drop(i64, i64, p); r }
+proc calls(f: $F) -> i64 { f(1) }
+//// ok retry with a callback that borrows
+proc retry(ghost T: Type, n: i64, run: proc(i: i64) -> T, good: proc(x: T) -> Bool, log: proc(i: i64)) -> T { let r = run(n); let g = good(r); if g { r } else if n <= 0 { r } else { log(n); retry(T, n - 1, run, good, log) } }
+$MAIN(retry(i64, 3, proc(i: i64) => Str.len(s) + i, proc(x: i64) => x < 3, proc(i: i64) => { let a = i + Str.len(s); }))$
+//// ok middleware: handler wrapped by handler
+proc timed(next: $F, n: i64) -> i64 { let r = next(n); r + 1 }
+proc auth(ref key: Str, next: $F, n: i64) -> i64 { if Str.len(key) < n { 0 } else { next(n) } }
+proc serve(h: $F) -> i64 { task.start(2, proc(i: i64) => { let a = h(i); }); 1 }
+$MAIN(serve(proc(n: i64) => auth(s, proc(n: i64) => timed(proc(n: i64) => n + Str.len(s), n), n)))$
+//// ok middleware as a parameter of an unknown app: wrapper gets keeper and borrow
+proc app(wrap: proc(reg: proc(h: $F) -> i64, h: $F) -> i64, ref s: Str) -> i64 { wrap(keep, $L) }
+$MAIN(app(proc(reg, h) => { let a = reg(proc(n: i64) => n); a + h(1) }, s))$
+//// ok the same as a declaration
+proc w(reg: proc(h: $F) -> i64, h: $F) -> i64 { let a = reg(proc(n: i64) => n); a + h(1) }
+$MAIN(w(keep, $L))$
+//// ok lends to one, keeps the other
+proc lend(k: proc(a: $F, b: $F) -> i64) -> i64 { let s = Str.concat("a","b"); let r = k($L, proc(n: i64) => n); Str.drop(s); r }
+$MAIN(lend(proc(a: $F, b: $F) => { let x = a(1); x + keep(b) }))$
+//// ok transaction pattern: with_tx(db, body) where body registers an after-commit hook
+proc with_tx(body: proc(exec: $F, hook: proc(h: $F) -> i64) -> i64) -> i64 { let db = Str.concat("d","b"); let r = body(proc(n: i64) => n + Str.len(db), keep); Str.drop(db); r }
+$MAIN(with_tx(proc(exec, hook) => { let a = exec(1); let b = hook(proc(n: i64) => n + 1); a + b }))$
+//// ok transaction pattern as service
+service Tx { exec(n: i64) -> i64, hook(f: $F) -> i64 }
+proc body() -> i64 needs Tx { let a = Tx.exec(1); let b = Tx.hook(proc(n: i64) => n + 1); a + b }
+$MAIN(provide Tx { exec(n) => n + Str.len(s), hook(f) => keep(f) } { body() })$
+//// ok service with hook that keeps and a lambda that borrows passed to exec
+service Tx { each(f: $F) -> i64, hook(f: $F) -> i64 }
+proc body(ref s: Str) -> i64 needs Tx { let a = Tx.each($L); let b = Tx.hook(proc(n: i64) => n + 1); a + b }
+$MAIN(provide Tx { each(f) => f(Str.len(s)), hook(f) => keep(f) } { body(s) })$
+//// ok service whose hook keeps passed down through helper with borrowed callback
+service Reg { on(f: $F) -> i64 }
+proc each(f: $F) -> i64 needs Reg { let b = Reg.on(proc(n: i64) => n + 1); f(b) }
+$MAIN(provide Reg { on(f) => keep(f) } { each($L) })$
+//// ok service helper passed as a function value along with borrowed callback
+service Reg { on(f: $F) -> i64 }
+proc each(f: $F) -> i64 needs Reg { let b = Reg.on(proc(n: i64) => n + 1); f(b) }
+proc twice(g: proc(f: $F) -> i64, f: $F) -> i64 { let a = g(f); a + g(f) }
+$MAIN(provide Reg { on(f) => keep(f) } { twice(proc(f) => each(f), $L) })$
+//// ok unknown higher-order with service inside provide
+service Reg { on(f: $F) -> i64 }
+proc run(h: proc(f: $F) -> i64 , f: $F) -> i64 { h(f) }
+$MAIN(provide Reg { on(f) => keep(f) } { run(proc(f) => { let x = Reg.on(proc(n: i64) => n); f(x) }, $L) })$
+//// ok parser from functions
+proc seq(a: $F, b: $F, n: i64) -> i64 { let x = a(n); b(x) }
+proc alt(a: $F, b: $F, n: i64) -> i64 { let x = a(n); if x < 0 { b(n) } else { x } }
+$MAIN(seq($L, proc(n: i64) => alt($L, proc(n: i64) => seq($L, $L, n), n), 1))$
+//// ok callback with state in shared cell, stored
+proc on(c: shared.Cell(i64)) -> fun.Proc(i64, i64) { fun.new(shared.Cell(i64), i64, i64, c, proc(ref c: shared.Cell(i64), n: i64) => n, proc(c: shared.Cell(i64)) => shared.drop(c, proc(n: i64) => Unit.unit)) }
+$MAIN({ let p = on(shared.new(1)); let r = fun.call(p, 1); fun.drop(p); r })$
+//// ok number type alias given to a keeper
+fn Num() -> Type { i64 }
+proc st(x: Num()) -> i64 { let p = fun.new(Num(), i64, i64, x, proc(ref e: Num(), n: i64) => n, proc(e: Num()) => Unit.unit); fun.drop(i64, i64, p); 1 }
+$MAIN(st(Str.len(s)))$
+//// ok visitor with two callbacks, one of them starts a thread
+proc quiet(n: i64) { let a = n; }
+proc walk(v: proc(enter: $F, leave: $F) -> i64) -> i64 { v(proc(n: i64) => n, proc(n: i64) => { spawn quiet(n); 1 }) }
+$MAIN(walk(proc(e, l) => { let a = e(Str.len(s)); let b = l(1); a + b }))$
+//// ok event loop: body gets a `later` that spawns
+proc quiet(f: $F) { let a = f(1); }
+proc loop_(body: proc(later: proc(f: $F) -> i64, now: $F) -> i64, ref s: Str) -> i64 { body(proc(f: $F) => { spawn quiet(f); 1 }, $L) }
+$MAIN(loop_(proc(later, now) => { let a = later(proc(n: i64) => n); let b = now(1); a + b }, s))$

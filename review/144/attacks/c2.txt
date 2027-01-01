@@ -1,0 +1,19 @@
+#### head
+import "std/fun.vow"; import "std/vec.vow"; import "std/shared.vow"; import "std/task.vow"; import "std/chan.vow"; import "std/option.vow";
+proc nothing(e: Unit) -> Unit { Unit.unit }
+proc stored(f: $F) -> fun.Proc(i64, i64) { fun.new(Unit, i64, i64, Unit.unit, proc(ref e: Unit, n: i64) => f(n), nothing) }
+proc keep(f: $F) -> i64 { let p = stored(f); let r = fun.call(i64, i64, p, 1); fun.drop(i64, i64, p); r }
+//// ok unknown app gets keeper and borrow
+proc app(wrap: proc(reg: proc(h: $F) -> i64, h: $F) -> i64, ref s: Str) -> i64 { wrap(keep, $L) }
+$MAIN(app(proc(reg: proc(h: $F) -> i64, h: $F) => { let a = reg(proc(n: i64) => n); let b = h(1); a + b }, s))$
+//// ok with_tx
+proc with_tx(body: proc(exec: $F, hook: proc(h: $F) -> i64) -> i64) -> i64 { let db = Str.concat("d","b"); let r = body(proc(n: i64) => n + Str.len(db), keep); Str.drop(db); r }
+$MAIN(with_tx(proc(exec, hook) => { let a = exec(1); let b = hook(proc(n: i64) => n + 1); a + b }))$
+//// ok event loop
+proc quiet(f: $F) { let a = f(1); }
+proc loop_(body: proc(later: proc(f: $F) -> i64, now: $F) -> i64, ref s: Str) -> i64 { body(proc(f: $F) => { spawn quiet(f); 1 }, $L) }
+$MAIN(loop_(proc(later, now) => { let a = later(proc(n: i64) => n); let b = now(1); a + b }, s))$
+//// ok second form
+proc lend(k: proc(a: $F, b: $F) -> i64, g: $F) -> i64 { let s = Str.concat("a","b"); let r = k($L, g); Str.drop(s); r }
+proc app(h: proc(k: proc(a: $F, b: $F) -> i64) -> i64) -> i64 { h(proc(a: $F, b: $F) => { let x = a(1); let y = keep(b); x + y }) }
+$MAIN(app(proc(k) => lend(k, proc(n: i64) => n)))$

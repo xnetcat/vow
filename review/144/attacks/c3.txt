@@ -1,0 +1,31 @@
+#### head
+import "std/fun.vow"; import "std/vec.vow"; import "std/shared.vow"; import "std/task.vow"; import "std/option.vow";
+type Two(A: Type, B: Type) { two(a: A, b: B) }
+type Cfg { cfg(name: i64, on: $F) }
+//// ok match on data made here
+proc k(f: $F) -> i64 { match Cfg.cfg(1, f) { cfg(n, g) => g(n) } }
+$MAIN(k($L))$
+//// ok match on data made here, in a let
+proc k(f: $F) -> i64 { let c = Cfg.cfg(1, f); match c { cfg(n, g) => g(n) } }
+$MAIN(k($L))$
+//// ok data given on
+proc u(c: Cfg) -> i64 { match c { cfg(n, g) => g(n) } }
+proc k(f: $F) -> i64 { u(Cfg.cfg(1, f)) }
+$MAIN(k($L))$
+//// ok data given on, unborrowed
+proc u(c: Cfg) -> i64 { match c { cfg(n, g) => g(n) } }
+proc k(f: $F) -> i64 { u(Cfg.cfg(1, f)) }
+$MAIN(k(proc(n: i64) => n))$
+//// ok option of function
+proc k(f: $F, b: Bool) -> i64 { let o = if b { option.Option.some($F, f) } else { option.Option.none($F) }; match o { some(g) => g(1), none => 0 } }
+$MAIN(k(proc(n: i64) => n, true))$
+//// ok loop var
+proc rounds(f: $F) -> i64 { loop (i: i64 = 0, g: $F = f) -> i64 { if i < 2 { continue(i + 1, g) } else { break(g(i)) } } }
+$MAIN(rounds($L))$
+//// ok choose
+proc c(b: Bool, f: $F, g: $F) -> i64 { let h: $F = proc(n: i64) => if b { f(n) } else { g(n) }; h(1) }
+$MAIN(c(true, $L, $L))$
+//// ok a ghost function field
+type Spec { spec(ghost f: $F, n: i64) }
+proc k(f: $F) -> i64 { let c = Spec.spec(f, 2); match c { spec(g, n) => n } }
+$MAIN(k($L))$

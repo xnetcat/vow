@@ -1,0 +1,69 @@
+#### head
+import "std/fun.vow"; import "std/vec.vow"; import "std/shared.vow"; import "std/task.vow"; import "std/chan.vow"; import "std/map.vow";
+proc nothing(e: Unit) -> Unit { Unit.unit }
+proc stored(f: $F) -> fun.Proc(i64, i64) { fun.new(Unit, i64, i64, Unit.unit, proc(ref e: Unit, n: i64) => f(n), nothing) }
+proc keep(f: $F) -> i64 { let p = stored(f); let r = fun.call(i64, i64, p, 1); fun.drop(i64, i64, p); r }
+proc calls(f: $F) -> i64 { f(1) }
+fn held(f: (n: i64) -> i64) -> i64 { let v = vec.push(vec.new((n: i64) -> i64), f); let n = vec.len(v); vec.drop(v); n }
+fn use(f: (n: i64) -> i64) -> i64 { f(1) }
+//// bad zero params proc
+proc k0(f: proc() -> i64) -> i64 { let p = fun.new(Unit, i64, i64, Unit.unit, proc(ref e: Unit, n: i64) => f(), nothing); fun.drop(i64, i64, p); 1 }
+$MAIN(k0(proc() => Str.len(s)))$
+//// bad zero params proc, no result
+proc q(f: proc()) { f(); }
+proc k0(f: proc()) -> i64 { spawn q(f); 1 }
+$MAIN(k0(proc() => print(s)))$
+//// bad ref param function
+proc k0(f: proc(ref t: Str) -> i64) -> i64 { let p = fun.new(Unit, i64, i64, Unit.unit, proc(ref e: Unit, n: i64) => { let t = Str.clone("x"); let r = f(t); Str.drop(t); r }, nothing); fun.drop(i64, i64, p); 1 }
+$MAIN(k0(proc(ref t: Str) => Str.len(t) + Str.len(s)))$
+//// bad linear param function
+proc k0(f: proc(t: Str) -> i64) -> i64 { let p = fun.new(Unit, i64, i64, Unit.unit, proc(ref e: Unit, n: i64) => f(Str.clone("x")), nothing); fun.drop(i64, i64, p); 1 }
+$MAIN(k0(proc(t: Str) => { let n = Str.len(t) + Str.len(s); Str.drop(t); n }))$
+//// bad borrowed view captured
+proc k0(f: $F) -> i64 { keep(f) }
+proc v(ref t: Str) -> i64 { k0(proc(n: i64) => n + Str.len(t)) }
+$MAIN(v(s))$
+//// bad borrow of vec element
+proc v(ref t: vec.Vec(Str)) -> i64 { if 0 < vec.len(t) { keep(proc(n: i64) => n + Str.len(vec.at(t, 0))) } else { 0 } }
+$MAIN({ let w = vec.push(vec.new(Str), Str.clone("z")); let r = v(w); vec.free(w, Str.drop); r })$
+//// bad given to for loop body
+$MAIN({ let n = 0; for i in 0..2 { let r = keep($L); } 1 })$
+//// bad let alias of decl
+$MAIN({ let k = keep; k($L) })$
+//// bad let alias of generic decl
+proc hand(ghost T: Type, x: T, k: proc(x: T) -> i64) -> i64 { k(x) }
+$MAIN({ let k = proc(f: $F) => hand($F, f, keep); k($L) })$
+//// bad default of option
+$MAIN({ let r = if Str.len(s) > 1 { keep($L) } else { 0 }; r })$
+//// bad string interpolation
+proc str(f: $F) -> Str { let n = keep(f); $"{n}" }
+$MAIN({ let t = str($L); let n = Str.len(t); Str.drop(t); n })$
+//// bad shared update
+proc put(f: $F) -> i64 { let c = shared.new(0); let r = shared.update(c, proc(n: i64) => n + keep(f)); shared.drop(c, proc(n: i64) => Unit.unit); 1 }
+$MAIN(put($L))$
+//// bad order 64 params edge: result of many
+fn mk(a: i64) -> (x: i64, f: (n: i64) -> i64) -> i64 { fn(x: i64, f: (n: i64) -> i64) => held(f) }
+fn on(k: (a: i64, x: i64, f: (n: i64) -> i64) -> i64, f: (n: i64) -> i64) -> i64 { k(1, 2, f) }
+proc main() -> i64 { let s = Str.concat("a", "b"); let r = on(mk, fn(n: i64) => n + Str.len(s)); Str.drop(s); r - r }
+//// ok order: result of many
+fn mk(a: i64) -> (x: i64, f: (n: i64) -> i64) -> i64 { fn(x: i64, f: (n: i64) -> i64) => use(f) }
+fn on(k: (a: i64, x: i64, f: (n: i64) -> i64) -> i64, f: (n: i64) -> i64) -> i64 { k(1, 2, f) }
+proc main() -> i64 { let s = Str.concat("a", "b"); let r = on(mk, fn(n: i64) => n + Str.len(s)); Str.drop(s); r - r }
+//// bad ghost params shift places
+fn hold2(ghost T: Type, ghost p: i64, x: T, ghost q: i64, f: (n: i64) -> i64) -> i64 { held(f) }
+fn on(k: (ghost T: Type, ghost p: i64, x: T, ghost q: i64, f: (n: i64) -> i64) -> i64, f: (n: i64) -> i64) -> i64 { k(i64, 1, 2, 3, f) }
+proc main() -> i64 { let s = Str.concat("a", "b"); let r = on(hold2, fn(n: i64) => n + Str.len(s)); Str.drop(s); r - r }
+//// bad borrow via where T: eq function
+import "std/hash.vow";
+proc main() -> i64 { let s = Str.concat("a", "b"); let r = held(fn(n: i64) => n + Str.len(s)); Str.drop(s); r - r }
+//// bad pure fn given where proc expected
+proc main() -> i64 { let s = Str.concat("a", "b"); let r = keep(fn(n: i64) => n + Str.len(s)); Str.drop(s); r - r }
+//// bad order.
+type Cfg { cfg(name: i64, on: $F) }
+proc mkc(f: $F) -> i64 { let c = Cfg { name: 1, on: f }; let g = c.on; keep(g) }
+$MAIN(mkc($L))$
+//// bad record handed to library proc
+type Cfg { cfg(name: i64, on: $F) }
+proc usec(c: Cfg) -> i64 { let g = c.on; g(1) }
+proc mkc(f: $F) -> i64 { usec(Cfg { name: 1, on: f }) }
+$MAIN(mkc($L))$

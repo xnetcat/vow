@@ -1,0 +1,17 @@
+// The first form that the PR names, as a library would have it: the body of a transaction gets what borrows the database, and what
+// registers a function for later. main builds and runs this. PR 144 refuses `with_tx` itself, whatever body it is given.
+import "std/fun.vow";
+proc nothing(e: Unit) -> Unit { Unit.unit }
+proc keep(f: proc(n: i64) -> i64) -> i64 {
+  let p = fun.new(Unit, i64, i64, Unit.unit, proc(ref e: Unit, n: i64) => f(n), nothing);
+  let r = fun.call(i64, i64, p, 1);
+  fun.drop(i64, i64, p);
+  r
+}
+proc with_tx(body: proc(exec: proc(n: i64) -> i64, later: proc(f: proc(n: i64) -> i64) -> i64) -> i64) -> i64 {
+  let db = Str.concat("d", "b");
+  let r = body(proc(n: i64) => n + Str.len(db), keep);
+  Str.drop(db);
+  r
+}
+proc main() -> i64 { let r = with_tx(proc(exec, later) => { let a = exec(1); let b = later(proc(n: i64) => n + 1); a + b }); r - 5 }

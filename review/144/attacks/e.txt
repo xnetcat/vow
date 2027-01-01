@@ -1,0 +1,45 @@
+#### head
+import "std/fun.vow"; import "std/vec.vow";
+fn same(ghost T: Type, x: T) -> T { x }
+fn eat(s: Str) -> i64 { let n = Str.len(s); Str.drop(s); n }
+fn look(ref s: Str) -> i64 { Str.len(s) }
+fn two(ref a: Str, b: Str) -> i64 { let n = Str.len(a) + Str.len(b); Str.drop(b); n }
+proc pid(ghost T: Type, x: T) -> T { x }
+//// ok owned through same
+proc main() -> i64 { let s = Str.concat("a", "b"); let n = same((s: Str) -> i64, eat)(s); n - 2 }
+//// ok owned through same one call
+proc main() -> i64 { let s = Str.concat("a", "b"); let n = same((s: Str) -> i64, eat, s); n - 2 }
+//// ok in match arm
+proc main() -> i64 { let s = Str.concat("a", "b"); let n = if Str.len(s) == 2 { same((s: Str) -> i64, eat, s) } else { Str.drop(s); 2 }; n - 2 }
+//// ok in loop
+proc main() -> i64 { let n = loop (i: i64 = 0) -> i64 { if i < 2 { let s = Str.concat("a", "b"); let m = same((s: Str) -> i64, eat, s); continue(i + 1) } else { break(i) } }; n - 2 }
+//// ok linear result function consumed
+fn mk(s: Str) -> Str { s }
+proc main() -> i64 { let s = Str.concat("a", "b"); let t = same((s: Str) -> Str, mk, s); let n = Str.len(t); Str.drop(t); n - 2 }
+//// ok ghost args behind T
+fn gh(ghost p: i64, s: Str) -> i64 { eat(s) }
+proc main() -> i64 { let s = Str.concat("a", "b"); same((ghost p: i64, s: Str) -> i64, gh, 7, s) - 2 }
+//// ok partial: two stage behind T
+fn st(n: i64) -> (s: Str) -> i64 { fn(s: Str) => eat(s) + n }
+proc main() -> i64 { let s = Str.concat("a", "b"); same((n: i64) -> (s: Str) -> i64, st, 0, s) - 2 }
+//// ok vec of linear moved
+fn all(v: vec.Vec(i64)) -> i64 { let n = vec.len(v); vec.drop(v); n }
+proc main() -> i64 { same((v: vec.Vec(i64)) -> i64, all, vec.new(i64)) }
+//// ok generic in a lambda
+fn app(f: (ghost R: Type, x: R) -> R) -> i64 { f((s: Str) -> i64, eat, Str.clone("ab")) + f((n: i64) -> i64, fn(n: i64) => n, 1) }
+proc main() -> i64 { app(same) - 3 }
+//// ok type alias
+fn E() -> Type { (s: Str) -> i64 }
+proc main() -> i64 { let s = Str.concat("a", "b"); same(E(), eat, s) - 2 }
+//// ok type alias via bool
+fn E(b: Bool) -> Type { if b { (s: Str) -> i64 } else { (ref s: Str) -> i64 } }
+fn g(k: (ghost b: Bool, f: E(b)) -> E(b), s: Str) -> i64 { k(true, eat, s) }
+proc main() -> i64 { let s = Str.concat("a", "b"); g(fn(ghost b: Bool, f: E(b)) => f, s) - 2 }
+//// bad lent used after eaten, alias
+fn E(b: Bool) -> Type { if b { (s: Str) -> i64 } else { (ref s: Str) -> i64 } }
+fn g(k: (ghost b: Bool, f: E(b)) -> E(b), s: Str) -> i64 { let n = k(true, eat, s); n + Str.len(s) }
+proc main() -> i64 { let s = Str.concat("a", "b"); g(fn(ghost b: Bool, f: E(b)) => f, s) - 2 }
+//// bad borrowed by ref type through alias then leak
+fn E(b: Bool) -> Type { if b { (s: Str) -> i64 } else { (ref s: Str) -> i64 } }
+fn g(k: (ghost b: Bool, f: E(b)) -> E(b), s: Str) -> i64 { k(false, look, s) }
+proc main() -> i64 { let s = Str.concat("a", "b"); g(fn(ghost b: Bool, f: E(b)) => f, s) - 2 }

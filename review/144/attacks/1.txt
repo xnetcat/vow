@@ -1,0 +1,72 @@
+#### head
+import "std/fun.vow"; import "std/vec.vow"; import "std/shared.vow"; import "std/task.vow"; import "std/chan.vow"; import "std/map.vow";
+proc nothing(e: Unit) -> Unit { Unit.unit }
+proc stored(f: $F) -> fun.Proc(i64, i64) { fun.new(Unit, i64, i64, Unit.unit, proc(ref e: Unit, n: i64) => f(n), nothing) }
+proc keep(f: $F) -> i64 { let p = stored(f); let r = fun.call(i64, i64, p, 1); fun.drop(i64, i64, p); r }
+proc calls(f: $F) -> i64 { f(1) }
+//// bad basic
+$MAIN(keep($L))$
+//// ok basic
+$MAIN(calls($L))$
+//// bad third order
+proc lend(k: $K) -> i64 { let s = Str.concat("a","b"); let r = k($L); Str.drop(s); r }
+proc three(h: proc(k: $K) -> i64, k: $K) -> i64 { h(k) }
+$MAIN(three(lend, keep))$
+//// bad fourth order
+proc lend(k: $K) -> i64 { let s = Str.concat("a","b"); let r = k($L); Str.drop(s); r }
+proc three(h: proc(k: $K) -> i64, g: proc(h: proc(k: $K) -> i64) -> i64) -> i64 { g(h) }
+$MAIN(three(lend, proc(h) => h(keep)))$
+//// bad fifth order
+proc lend(k: $K) -> i64 { let s = Str.concat("a","b"); let r = k($L); Str.drop(s); r }
+proc five(g: proc(h: proc(k: $K) -> i64) -> i64, j: proc(g: proc(h: proc(k: $K) -> i64) -> i64) -> i64) -> i64 { j(g) }
+$MAIN(five(proc(h) => h(keep), proc(g) => g(lend)))$
+//// ok fifth order that calls
+proc lend(k: $K) -> i64 { let s = Str.concat("a","b"); let r = k($L); Str.drop(s); r }
+proc five(g: proc(h: proc(k: $K) -> i64) -> i64, j: proc(g: proc(h: proc(k: $K) -> i64) -> i64) -> i64) -> i64 { j(g) }
+$MAIN(five(proc(h) => h(calls), proc(g) => g(lend)))$
+//// bad refinement of a function
+type Fn { mk(f: $F) }
+proc of(f: Fn) -> i64 { match f { mk(g) => keep(g) } }
+$MAIN(of(Fn.mk($L)))$
+//// bad environment of fun.new given through env type
+proc envs(f: $F) -> i64 { let p = fun.new($F, i64, i64, f, proc(ref e: $F, n: i64) => e(n), proc(e: $F) => Unit.unit); fun.drop(i64, i64, p); 1 }
+$MAIN(envs($L))$
+//// bad free function keeps
+proc envs(f: $F) -> i64 { let p = fun.new(Unit, i64, i64, Unit.unit, proc(ref e: Unit, n: i64) => n, proc(e: Unit) => { f(1); Unit.unit }); fun.drop(i64, i64, p); 1 }
+$MAIN(envs($L))$
+//// bad a proc arg of fun.call lends to stored
+proc x(f: $F) -> i64 { let p = fun.new(Unit, $K, i64, Unit.unit, proc(ref e: Unit, k: $K) => k(f), nothing); fun.drop($K, i64, p); 1 }
+$MAIN(x($L))$
+//// bad stored function keeps its function argument
+$MAIN({ let p = fun.new(Unit, $F, i64, Unit.unit, proc(ref e: Unit, f: $F) => keep(f), nothing); let r = fun.call($F, i64, p, $L); fun.drop($F, i64, p); r })$
+//// bad result type of fun.call is a function
+$MAIN({ let p = fun.new(Unit, $F, $F, Unit.unit, proc(ref e: Unit, f: $F) => f, nothing); let g = fun.call($F, $F, p, $L); let r = keep(g); fun.drop($F, $F, p); r })$
+//// bad shared with_
+proc put(f: $F) -> i64 { let c = shared.new(1); let r = shared.with(c, proc(n: i64) => Two.two(n, keep(f))); shared.drop(c, proc(n) => Unit.unit); 1 }
+$MAIN(put($L))$
+//// bad spawn in a lambda given to task.start
+proc quiet(f: $F) { f(1); }
+proc go(f: $F) -> i64 { task.start(2, proc(i: i64) => { spawn quiet(f); }); 1 }
+$MAIN(go($L))$
+//// bad spawn of lambda's own argument
+proc quiet(f: $F) { f(1); }
+proc hand(f: $F, k: proc(f: $F)) -> i64 { k(f); 1 }
+$MAIN(hand($L, proc(f) => { spawn quiet(f); }))$
+//// bad spawn with a keeper under generic
+proc gen(ghost T: Type, x: T, k: proc(x: T)) { k(x); }
+proc go(ghost T: Type, x: T, k: proc(x: T)) -> i64 { spawn gen(T, x, k); 1 }
+$MAIN(go($F, $L, proc(f: $F) => { f(1); }))$
+//// bad generic only spawn of use
+proc gen(ghost T: Type, x: T, k: proc(x: T)) { k(x); }
+proc go(ghost T: Type, x: T, k: proc(x: T)) -> i64 { spawn gen(T, x, k); 1 }
+$MAIN(go(i64, 1, proc(n: i64) => { let x = n + Str.len(s); }))$
+//// bad through an interface
+interface Sink(T: Type) { proc sink(x: T, f: $F) -> i64; }
+instance Sink(i64) { proc sink(x, f) { keep(f) } }
+proc all(ghost T: Type, x: T, f: $F) -> i64 where T: Sink { Sink.sink(x, f) }
+$MAIN(all(1, $L))$
+//// ok an instance that keeps, no borrow
+interface Sink(T: Type) { proc sink(x: T, f: $F) -> i64; }
+instance Sink(i64) { proc sink(x, f) { keep(f) } }
+proc all(ghost T: Type, x: T, f: $F) -> i64 where T: Sink { Sink.sink(x, f) }
+$MAIN(all(1, proc(n: i64) => n))$

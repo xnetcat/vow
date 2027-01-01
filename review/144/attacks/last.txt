@@ -1,0 +1,42 @@
+#### head
+import "std/fun.vow"; import "std/vec.vow"; import "std/shared.vow"; import "std/chan.vow";
+proc nothing(e: Unit) -> Unit { Unit.unit }
+proc stored(f: $F) -> fun.Proc(i64, i64) { fun.new(Unit, i64, i64, Unit.unit, proc(ref e: Unit, n: i64) => f(n), nothing) }
+proc keep(f: $F) -> i64 { let p = stored(f); let r = fun.call(i64, i64, p, 1); fun.drop(i64, i64, p); r }
+//// bad stored generic function keeps its argument
+proc reg(ghost T: Type, use: proc(x: T) -> i64) -> fun.Proc(T, i64) { fun.new(Unit, T, i64, Unit.unit, proc(ref e: Unit, x: T) => { let p = fun.new(Unit, i64, i64, Unit.unit, proc(ref e: Unit, n: i64) => use(x), nothing); fun.drop(i64, i64, p); 1 }, nothing) }
+proc ask(ref p: fun.Proc($F, i64), f: $F) -> i64 { fun.call($F, i64, p, f) }
+$MAIN({ let p = reg($F, proc(f: $F) => f(1)); let r = ask(p, $L); fun.drop($F, i64, p); r })$
+//// ok the same with a number
+proc reg(ghost T: Type, use: proc(x: T) -> i64) -> fun.Proc(T, i64) { fun.new(Unit, T, i64, Unit.unit, proc(ref e: Unit, x: T) => { let p = fun.new(Unit, i64, i64, Unit.unit, proc(ref e: Unit, n: i64) => use(x), nothing); fun.drop(i64, i64, p); 1 }, nothing) }
+$MAIN({ let p = reg(i64, proc(n: i64) => n); let r = fun.call(i64, i64, p, Str.len(s)); fun.drop(i64, i64, p); r })$
+//// bad into the state of a cell through shared.use
+proc put(ref c: shared.Cell(fun.Proc(i64, i64)), f: $F) -> i64 { shared.use(c, 1, proc(p: fun.Proc(i64, i64), a: i64) => { fun.drop(i64, i64, p); shared.Did.did(stored(f), 1) }) }
+$MAIN({ let c = shared.new(stored(proc(n: i64) => n)); let r = put(c, $L); shared.drop(c, proc(p) => fun.drop(i64, i64, p)); r })$
+//// bad into the state of a cell, as its argument
+proc put(ref c: shared.Cell(fun.Proc(i64, i64)), f: $F) -> i64 { shared.use(fun.Proc(i64, i64), $F, i64, c, f, proc(p: fun.Proc(i64, i64), a: $F) => { fun.drop(i64, i64, p); shared.Did.did(stored(a), 1) }) }
+$MAIN({ let c = shared.new(stored(proc(n: i64) => n)); let r = put(c, $L); shared.drop(c, proc(p) => fun.drop(i64, i64, p)); r })$
+//// bad into the state of a cell that a stored function owns
+proc hub() -> fun.Proc($F, i64) { fun.new(shared.Cell(fun.Proc(i64, i64)), $F, i64, shared.new(stored(proc(n: i64) => n)), proc(ref c: shared.Cell(fun.Proc(i64, i64)), f: $F) => shared.use(fun.Proc(i64, i64), $F, i64, c, f, proc(p: fun.Proc(i64, i64), a: $F) => { fun.drop(i64, i64, p); shared.Did.did(stored(a), 1) }), proc(c: shared.Cell(fun.Proc(i64, i64))) => shared.drop(c, proc(p) => fun.drop(i64, i64, p))) }
+proc ask(ref p: fun.Proc($F, i64), f: $F) -> i64 { fun.call($F, i64, p, f) }
+$MAIN({ let p = hub(); let r = ask(p, $L); fun.drop($F, i64, p); r })$
+//// bad nested provide that keeps
+service A { a(f: $F) -> i64 }
+service B { b(f: $F) -> i64 }
+proc use(ref s: Str) -> i64 needs B { B.b($L) }
+$MAIN(provide A { a(f) => keep(f) } { provide B { b(f) => A.a(f) } { use(s) } })$
+//// bad nested provide through a proc
+service A { a(f: $F) -> i64 }
+service B { b(f: $F) -> i64 }
+proc use(ref s: Str) -> i64 needs B { B.b($L) }
+proc mid(ref s: Str) -> i64 needs A { provide B { b(f) => A.a(proc(n) => f(n)) } { use(s) } }
+$MAIN(provide A { a(f) => keep(f) } { mid(s) })$
+//// bad service that is used in a thread
+service Log { put(n: i64) -> i64 }
+proc w(n: i64) needs Log { let a = Log.put(n); }
+proc use() -> i64 needs Log { spawn w(1); 1 }
+$MAIN(provide Log { put(n) => n + Str.len(s) } { use() })$
+//// bad result of fun.call of a generic stored function
+proc mk(ghost T: Type) -> fun.Proc(T, T) { fun.new(Unit, T, T, Unit.unit, proc(ref e: Unit, x: T) => x, nothing) }
+proc go(ref p: fun.Proc($F, $F), f: $F) -> i64 { let g = fun.call($F, $F, p, f); keep(g) }
+$MAIN({ let p = mk($F); let r = go(p, $L); fun.drop($F, $F, p); r })$

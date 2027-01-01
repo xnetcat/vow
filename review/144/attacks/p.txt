@@ -1,0 +1,51 @@
+#### head
+import "std/fun.vow"; import "std/vec.vow";
+proc nothing(e: Unit) -> Unit { Unit.unit }
+proc stored(f: $F) -> fun.Proc(i64, i64) { fun.new(Unit, i64, i64, Unit.unit, proc(ref e: Unit, n: i64) => f(n), nothing) }
+proc keep(f: $F) -> i64 { let p = stored(f); let r = fun.call(i64, i64, p, 1); fun.drop(i64, i64, p); r }
+fn ap(ghost A: Type, ghost B: Type, f: (a: A) -> B, a: A) -> B { f(a) }
+fn same(ghost A: Type, a: A) -> A { a }
+fn flip(ghost A: Type, ghost B: Type, ghost C: Type, f: (a: A, b: B) -> C) -> (b: B, a: A) -> C { fn(b: B, a: A) => f(a, b) }
+//// bad marker as B
+$MAIN(ap(keep, $L))$
+//// bad marker as B, let
+$MAIN({ let r = ap(keep, $L); r })$
+//// bad same keep
+$MAIN(same(keep)($L))$
+//// bad same keep one call
+$MAIN(same(keep, $L))$
+//// bad same keep let
+$MAIN({ let k = same($K, keep); k($L) })$
+//// bad flip
+proc k2(n: i64, f: $F) -> i64 { keep(f) }
+$MAIN({ let k = flip(k2); k($L, 1) })$
+//// bad hand with marker T
+fn hand(ghost T: Type, f: $F, k: (f: $F) -> T) -> T { k(f) }
+$MAIN(hand($L, keep))$
+//// ok hand with marker T
+fn hand(ghost T: Type, f: $F, k: (f: $F) -> T) -> T { k(f) }
+proc calls(f: $F) -> i64 { f(1) }
+$MAIN(hand($L, calls))$
+//// bad delayed effect
+fn hand(ghost T: Type, f: $F, k: (f: $F) -> T) -> T { k(f) }
+proc calls(f: $F) -> i64 { f(1) }
+proc main() -> i64 { let s = Str.concat("a", "b"); let r = hand($L, calls); Str.drop(s); let q = r; q - q }
+//// ok interface fn with function param
+interface Ap(T: Type) { fn go(x: T, f: (n: i64) -> i64) -> i64; }
+instance Ap(i64) { fn go(x, f) { f(x) } }
+fn all(ghost T: Type, x: T, f: (n: i64) -> i64) -> i64 where T: Ap { Ap.go(x, f) }
+$MAIN(all(1, fn(n: i64) => n + Str.len(s)))$
+//// bad interface fn that keeps in a generic derived instance
+interface Ap(T: Type) { fn go(x: T, f: (n: i64) -> i64) -> i64; }
+instance Ap(i64) { fn go(x, f) { let v = vec.push(vec.new((n: i64) -> i64), f); let n = vec.len(v); vec.drop(v); n } }
+type B(A: Type) { b(a: A) }
+instance Ap(A: Type, B(A)) where A: Ap { fn go(x, f) { match x { b(a) => Ap.go(a, f) } } }
+fn all(ghost T: Type, x: T, f: (n: i64) -> i64) -> i64 where T: Ap { Ap.go(x, f) }
+$MAIN(all(B.b(1), fn(n: i64) => n + Str.len(s)))$
+//// ok interface fn in a generic derived instance
+interface Ap(T: Type) { fn go(x: T, f: (n: i64) -> i64) -> i64; }
+instance Ap(i64) { fn go(x, f) { f(x) } }
+type B(A: Type) { b(a: A) }
+instance Ap(A: Type, B(A)) where A: Ap { fn go(x, f) { match x { b(a) => Ap.go(a, f) } } }
+fn all(ghost T: Type, x: T, f: (n: i64) -> i64) -> i64 where T: Ap { Ap.go(x, f) }
+$MAIN(all(B.b(1), fn(n: i64) => n + Str.len(s)))$

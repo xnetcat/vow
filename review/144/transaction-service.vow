@@ -1,0 +1,17 @@
+// The same with a service, which both checkers accept and which is built.
+import "std/fun.vow";
+proc nothing(e: Unit) -> Unit { Unit.unit }
+proc keep(f: proc(n: i64) -> i64) -> i64 {
+  let p = fun.new(Unit, i64, i64, Unit.unit, proc(ref e: Unit, n: i64) => f(n), nothing);
+  let r = fun.call(i64, i64, p, 1);
+  fun.drop(i64, i64, p);
+  r
+}
+service Tx { exec(n: i64) -> i64, later(f: proc(n: i64) -> i64) -> i64 }
+proc body() -> i64 needs Tx { let a = Tx.exec(1); let b = Tx.later(proc(n: i64) => n + 1); a + b }
+proc main() -> i64 {
+  let db = Str.concat("d", "b");
+  let r = provide Tx { exec(n) => n + Str.len(db), later(f) => keep(f) } { body() };
+  Str.drop(db);
+  r - 5
+}

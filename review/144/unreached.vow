@@ -1,0 +1,6 @@
+// main builds this, because `unused` is never reached. PR 144: E2521.
+import "std/fun.vow";
+proc nothing(e: Unit) -> Unit { Unit.unit }
+proc keep(f: proc(n: i64) -> i64) -> i64 { let p = fun.new(Unit, i64, i64, Unit.unit, proc(ref e: Unit, n: i64) => f(n), nothing); fun.drop(i64, i64, p); 1 }
+proc unused(ref s: Str) -> i64 { keep(proc(n: i64) => n + Str.len(s)) }
+proc main() -> i64 { 0 }

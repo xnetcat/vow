@@ -1,0 +1,11 @@
+#### head
+import "std/fun.vow";
+//// bad consumed and borrowed in one call
+proc e(t: Str, f: $F) -> i64 { Str.drop(t); f(1) }
+proc main() -> i64 { let s = Str.concat("a", "b"); e(s, $L) }
+//// bad provide then drop
+service Log { put(n: i64) -> i64 }
+proc main() -> i64 { let s = Str.concat("a", "b"); provide Log { put(n) => n + Str.len(s) } { Str.drop(s); Log.put(1) } }
+//// bad view of a text that was dropped, in a stored function
+proc nothing(e: Unit) -> Unit { Unit.unit }
+proc main() -> i64 { let s = Str.concat("a", "b"); let p = fun.new(Unit.unit, $L, nothing); Str.drop(s); let r = fun.call(p, 1); fun.drop(p); r }

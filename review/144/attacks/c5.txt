@@ -1,0 +1,20 @@
+#### head
+import "std/fun.vow";
+proc nothing(e: Unit) -> Unit { Unit.unit }
+proc keep(f: $F) -> i64 { let p = fun.new(Unit, i64, i64, Unit.unit, proc(ref e: Unit, n: i64) => f(n), nothing); let r = fun.call(i64, i64, p, 1); fun.drop(i64, i64, p); r }
+//// ok third form
+proc setup(run: proc(body: proc(on: $K) -> i64) -> i64, ref s: Str) -> i64 { run(proc(on: $K) => { let a = on(proc(n: i64) => n); a + Str.len(s) }) }
+$MAIN(setup(proc(body: proc(on: $K) -> i64) => body(keep), s))$
+//// ok third form with the lambda as a declaration
+proc setup(run: proc(body: proc(on: $K) -> i64) -> i64, ref s: Str) -> i64 { run(proc(on: $K) => { let a = on(proc(n: i64) => n); a + Str.len(s) }) }
+proc runner(body: proc(on: $K) -> i64) -> i64 { body(keep) }
+$MAIN(setup(runner, s))$
+//// ok without an order
+proc runner(body: proc(on: $K) -> i64) -> i64 { body(keep) }
+$MAIN(runner(proc(on: $K) => { let a = on(proc(n: i64) => n); a + Str.len(s) }))$
+//// ok local name for it
+proc runner(body: proc(on: $K) -> i64) -> i64 { body(keep) }
+$MAIN({ let r: proc(body: proc(on: $K) -> i64) -> i64 = proc(body: proc(on: $K) -> i64) => body(keep); r(proc(on: $K) => { let a = on(proc(n: i64) => n); a + Str.len(s) }) })$
+//// ok mirrored: gets one that borrows, and is a function that keeps
+proc setup(run: proc(body: $K) -> i64) -> i64 { run(proc(f: $F) => { let a = f(1); a + keep(proc(n: i64) => n) }) }
+$MAIN(setup(proc(body: $K) => body($L)))$

@@ -1,0 +1,86 @@
+#### head
+import "std/fun.vow"; import "std/vec.vow"; import "std/shared.vow"; import "std/task.vow"; import "std/chan.vow"; import "std/map.vow";
+proc nothing(e: Unit) -> Unit { Unit.unit }
+proc stored(f: $F) -> fun.Proc(i64, i64) { fun.new(Unit, i64, i64, Unit.unit, proc(ref e: Unit, n: i64) => f(n), nothing) }
+proc keep(f: $F) -> i64 { let p = stored(f); let r = fun.call(i64, i64, p, 1); fun.drop(i64, i64, p); r }
+proc calls(f: $F) -> i64 { f(1) }
+fn held(f: (n: i64) -> i64) -> i64 { let v = vec.push(vec.new((n: i64) -> i64), f); let n = vec.len(v); vec.drop(v); n }
+fn use(f: (n: i64) -> i64) -> i64 { f(1) }
+//// bad match gives keeper
+$MAIN((match Str.len(s) == 2 as z returns $K { true => proc(f: $F) => keep(f), false => proc(f: $F) => 1 })($L))$
+//// ok match gives caller
+$MAIN((match Str.len(s) == 2 as z returns $K { true => proc(f: $F) => calls(f), false => proc(f: $F) => 1 })($L))$
+//// bad keeper under equation
+proc k(ghost T: Type, ghost e: Eq(Type, $F, T), g: proc(x: T) -> i64, f: $F) -> i64 { g(Eq.elim(Type, $F, T, fn(X: Type, e: Eq(Type, $F, X)) => X, e, f)) }
+$MAIN(k($F, refl(Type, $F), keep, $L))$
+//// ok caller under equation
+proc k(ghost T: Type, ghost e: Eq(Type, $F, T), g: proc(x: T) -> i64, f: $F) -> i64 { g(Eq.elim(Type, $F, T, fn(X: Type, e: Eq(Type, $F, X)) => X, e, f)) }
+$MAIN(k($F, refl(Type, $F), calls, $L))$
+//// bad equation says function is not one i64=F conditional
+proc k(ghost T: Type, ghost e: Eq(Type, T, $F), x: T) -> i64 { let p = fun.new(T, i64, i64, x, proc(ref e: T, n: i64) => n, proc(y: T) => { let r = Eq.elim(Type, T, $F, fn(X: Type, e: Eq(Type, T, X)) => X, e, y)(1); Unit.unit }); fun.drop(i64, i64, p); 1 }
+$MAIN(k($F, refl(Type, $F), $L))$
+//// bad ghost bool decides type
+fn A(b: Bool) -> Type { if b { $F } else { i64 } }
+proc k(ghost b: Bool, x: A(b), g: proc(x: A(b)) -> i64) -> i64 { g(x) }
+$MAIN(k(true, $L, keep))$
+//// bad ghost nat type function, nested arrows
+type N { z, s(n: N) }
+fn A(b: N) -> Type decreases b { match b { z => i64, s(m) => proc(x: A(m)) -> i64 } }
+proc k(ghost b: N, x: A(b), g: proc(x: A(b)) -> i64) -> i64 { g(x) }
+$MAIN(k(N.s(N.z), $L, keep))$
+//// bad ghost nat type function, deeper
+type N { z, s(n: N) }
+fn A(b: N) -> Type decreases b { match b { z => i64, s(m) => proc(x: A(m)) -> i64 } }
+proc k(ghost b: N, x: A(N.s(b)), g: proc(x: A(N.s(b))) -> i64) -> i64 { g(x) }
+$MAIN(k(N.z, $L, keep))$
+//// bad type operator F(A)
+proc k(ghost G: (X: Type) -> Type, ghost A: Type, x: G(A), g: proc(x: G(A)) -> i64) -> i64 { g(x) }
+$MAIN(k(fn(X: Type) => X, $F, $L, keep))$
+//// bad type operator F(A) stored
+proc k(ghost G: (X: Type) -> Type, ghost A: Type, x: G(A), g: proc(x: G(A)) -> i64) -> i64 { let p = fun.new(Unit, i64, i64, Unit.unit, proc(ref e: Unit, n: i64) => g(x), nothing); fun.drop(i64, i64, p); 1 }
+$MAIN(k(fn(X: Type) => $F, i64, $L, calls))$
+//// bad type operator with data arg
+type Pk : Type(1) { pk(A: Type) }
+fn El(p: Pk) -> Type { match p { pk(A) => A } }
+proc k(ghost p: Pk, x: El(p), g: proc(x: El(p)) -> i64) -> i64 { let p = fun.new(Unit, i64, i64, Unit.unit, proc(ref e: Unit, n: i64) => g(x), nothing); fun.drop(i64, i64, p); 1 }
+$MAIN(k(Pk.pk($F), $L, calls))$
+//// bad partial application waits for keeper (pure)
+fn hand(f: (n: i64) -> i64, k: (f: (n: i64) -> i64) -> i64) -> i64 { k(f) }
+fn p(f: (n: i64) -> i64) -> i64 { let h = hand(f); h(held) }
+proc main() -> i64 { let s = Str.concat("a", "b"); let r = p(fn(n: i64) => n + Str.len(s)); Str.drop(s); r - r }
+//// bad partial application of pair lambda (pure)
+fn g(k: (f: (n: i64) -> i64) -> i64, f: (n: i64) -> i64) -> i64 { let h = fn(a: (f: (n: i64) -> i64) -> i64, b: (n: i64) -> i64) => a(b); let q = h(k); q(f) }
+proc main() -> i64 { let s = Str.concat("a", "b"); let r = g(held, fn(n: i64) => n + Str.len(s)); Str.drop(s); r - r }
+//// ok same with use
+fn g(k: (f: (n: i64) -> i64) -> i64, f: (n: i64) -> i64) -> i64 { let h = fn(a: (f: (n: i64) -> i64) -> i64, b: (n: i64) -> i64) => a(b); let q = h(k); q(f) }
+proc main() -> i64 { let s = Str.concat("a", "b"); let r = g(use, fn(n: i64) => n + Str.len(s)); Str.drop(s); r - r }
+//// bad compose
+fn comp(ghost A: Type, ghost B: Type, ghost C: Type, f: (a: A) -> B, g: (b: B) -> C, a: A) -> C { g(f(a)) }
+proc main() -> i64 { let s = Str.concat("a", "b"); let r = comp((n: i64) -> i64, (n: i64) -> i64, i64, fn(f: (n: i64) -> i64) => f, held, fn(n: i64) => n + Str.len(s)); Str.drop(s); r - r }
+//// bad church pair selecting
+fn pair(a: (n: i64) -> i64, b: (f: (n: i64) -> i64) -> i64, sel: (x: (n: i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> i64 { sel(a, b) }
+proc main() -> i64 { let s = Str.concat("a", "b"); let r = pair(fn(n: i64) => n + Str.len(s), held, fn(x: (n: i64) -> i64, y: (f: (n: i64) -> i64) -> i64) => y(x)); Str.drop(s); r - r }
+//// bad church encoded pair, all types
+fn pair(ghost R: Type, a: (n: i64) -> i64, sel: (x: (n: i64) -> i64) -> R) -> R { sel(a) }
+proc main() -> i64 { let s = Str.concat("a", "b"); let r = pair(i64, fn(n: i64) => n + Str.len(s), held); Str.drop(s); r - r }
+//// bad continuation passing twice
+fn cps(f: (n: i64) -> i64, k: (c: (f: (n: i64) -> i64, j: (f: (n: i64) -> i64) -> i64) -> i64) -> i64) -> i64 { k(fn(g: (n: i64) -> i64, j: (f: (n: i64) -> i64) -> i64) => j(f)) }
+proc main() -> i64 { let s = Str.concat("a", "b"); let r = cps(fn(n: i64) => n + Str.len(s), fn(c: (f: (n: i64) -> i64, j: (f: (n: i64) -> i64) -> i64) -> i64) => c(fn(n: i64) => n, held)); Str.drop(s); r - r }
+//// bad compile fn
+fn a(f: (n: i64) -> i64) -> i64 { 1 }
+fn b(f: (n: i64) -> i64) -> i64 { let v = vec.push(vec.new((n: i64) -> i64), f); vec.drop(v); 1 }
+compile fn a_is_b(f: (n: i64) -> i64) -> Eq(i64, a(f), b(f)) { auto }
+proc main() -> i64 { let s = Str.concat("a", "b"); let r = a(fn(n: i64) => n + Str.len(s)); Str.drop(s); r - r }
+//// bad zero arity function gives keeper
+proc kk() -> $K { proc(f: $F) => keep(f) }
+$MAIN({ let q = kk(); q($L) })$
+//// bad constant keeper
+fn kk() -> (f: (n: i64) -> i64) -> i64 { fn(f: (n: i64) -> i64) => held(f) }
+proc main() -> i64 { let s = Str.concat("a", "b"); let r = kk()(fn(n: i64) => n + Str.len(s)); Str.drop(s); r - r }
+//// bad loop gives keeper
+$MAIN({ let q = loop (i: i64 = 0) -> $K { if i < 2 { continue(i + 1) } else { break(proc(f: $F) => keep(f)) } }; q($L) })$
+//// bad vec.fold keeping its element function
+$MAIN({ let v = vec.push(vec.new(i64), 1); let r = vec.fold(i64, i64, v, 0, fn(acc: i64, x: i64) => acc + held(fn(n: i64) => n + Str.len(s))); vec.drop(v); r })$
+//// ok order swapped param via rec group, and only `h` is kept
+rec { proc a(k: i64, f: $F, g: $F, h: $F) -> i64 { if k <= 0 { keep(h) } else { b(k - 1, g, h, f) } } proc b(k: i64, f: $F, g: $F, h: $F) -> i64 { if k <= 0 { f(1) } else { a(k - 1, h, f, g) } } }
+$MAIN(a(3, proc(n: i64) => n, $L, proc(n: i64) => n))$

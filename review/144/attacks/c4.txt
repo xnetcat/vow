@@ -1,0 +1,32 @@
+#### head
+import "std/fun.vow"; import "std/vec.vow"; import "std/shared.vow"; import "std/task.vow"; import "std/option.vow";
+proc nothing(e: Unit) -> Unit { Unit.unit }
+proc stored(f: $F) -> fun.Proc(i64, i64) { fun.new(Unit, i64, i64, Unit.unit, proc(ref e: Unit, n: i64) => f(n), nothing) }
+proc keep(f: $F) -> i64 { let p = stored(f); let r = fun.call(i64, i64, p, 1); fun.drop(i64, i64, p); r }
+//// ok generic stored value with callbacks
+proc later(ghost T: Type, x: T, show: proc(x: T) -> i64) -> i64 { let p = fun.new(T, i64, i64, x, proc(ref e: T, n: i64) => n, proc(e: T) => Unit.unit); fun.drop(i64, i64, p); show(x) }
+$MAIN(later(i64, 1, $L))$
+//// ok generic with two types, callback borrows, value stored behind function of T
+proc later(ghost T: Type, ghost U: Type, x: T, show: proc(x: T) -> U, done: proc(u: U) -> i64) -> i64 { let u = show(x); let p = fun.new(U, i64, i64, u, proc(ref e: U, n: i64) => n, proc(e: U) => Unit.unit); fun.drop(i64, i64, p); done(u) }
+$MAIN(later(i64, i64, 1, $L, $L))$
+//// ok same in a lambda that is generic in the caller
+proc later(ghost T: Type, x: T, show: proc(x: T) -> i64) -> i64 { let p = fun.new(T, i64, i64, x, proc(ref e: T, n: i64) => n, proc(e: T) => Unit.unit); fun.drop(i64, i64, p); show(x) }
+proc each(ghost T: Type, x: T, f: proc(x: T) -> i64) -> i64 { later(T, x, proc(y: T) => later(T, y, f)) }
+$MAIN(each(i64, 1, $L))$
+//// ok keeps one of the two arguments of a callback
+proc both(a: $F, b: $F, k: proc(f: $F, g: $F) -> i64) -> i64 { k(a, b) }
+$MAIN(both($L, proc(n: i64) => n, proc(f: $F, g: $F) => { let x = f(1); x + keep(g) }))$
+//// ok keeps what the callback is given by position, two levels
+proc both(a: $F, b: $F, k: proc(f: $F, g: $F) -> i64) -> i64 { k(a, b) }
+proc deep(a: $F, b: $F, k: proc(f: $F, g: $F) -> i64) -> i64 { both(a, b, proc(f: $F, g: $F) => k(f, g)) }
+$MAIN(deep($L, proc(n: i64) => n, proc(f: $F, g: $F) => { let x = f(1); x + keep(g) }))$
+//// ok keeps a fresh function chosen by what borrows
+proc pick(b: $F, k: proc(f: $F) -> i64) -> i64 { let n = b(1); k(proc(m: i64) => m + n) }
+$MAIN(pick($L, keep))$
+//// ok wrapper that returns wrapped result
+proc wrap(k: proc(f: $F) -> i64, f: $F) -> i64 { let a = f(1); k(proc(n: i64) => n + a) }
+$MAIN(wrap(keep, $L))$
+//// ok same wrap behind a parameter
+proc wrap(k: proc(f: $F) -> i64, f: $F) -> i64 { let a = f(1); k(proc(n: i64) => n + a) }
+proc on(w: proc(k: proc(f: $F) -> i64, n: i64) -> i64, n: i64) -> i64 { w(keep, n) }
+$MAIN(on(proc(k, n) => wrap(k, proc(m: i64) => m + Str.len(s)), 1))$

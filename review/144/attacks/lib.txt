@@ -1,0 +1,26 @@
+#### head
+import "std/fun.vow"; import "std/vec.vow"; import "std/shared.vow"; import "std/task.vow"; import "std/chan.vow"; import "std/arc.vow"; import "std/order.vow"; import "std/par.vow"; import "std/list.vow";
+//// ok pool with borrowing worker
+$MAIN(order.pool(1, 2, proc(n) => if n <= 10 { order.Made.made(n + 1, n) } else { order.Made.end() }, proc(n) => n + Str.len(s), 0, proc(sum, x) => sum + x))$
+//// ok pool with borrowing reader
+$MAIN(order.pool(1, 2, proc(n) => if n <= 10 { order.Made.made(n + 1, n) } else { order.Made.end() }, proc(n) => n, 0, proc(sum, x) => sum + x + Str.len(s)))$
+//// ok pool with borrowing source
+$MAIN(order.pool(1, 2, proc(n) => if n <= Str.len(s) { order.Made.made(n + 1, n) } else { order.Made.end() }, proc(n) => n, 0, proc(sum, x) => sum + x))$
+//// ok par map
+$MAIN({ let v = vec.push(vec.new(i64), 1); let sized(w) = par.map(v, 4, proc(i, ref x) => x + Str.len(s)); let n = vec.len(w); vec.drop(v); vec.drop(w); n })$
+//// ok arc free
+$MAIN({ let a = arc.new(Str.clone("x")); arc.free(a, proc(t) => { let n = Str.len(s); Str.drop(t) }); 1 })$
+//// ok order run with lock
+$MAIN({ let l = order.new(0, 0); let r = order.run(0, proc(u, turn) => order.use(turn, l, 5, proc(x, by, turn) => order.Did.did(x + by + Str.len(s), 1, turn))); order.drop(l, proc(n) => Unit.unit); r })$
+//// ok shared use and read
+$MAIN({ let c = shared.new(5); let r = shared.use(c, 2, proc(x, a) => shared.Did.did(x + a + Str.len(s), 1)); let q = shared.read(c, 1, proc(ref x, a) => a + Str.len(s)); shared.drop(c, proc(n) => Unit.unit); r + q })$
+//// ok task.all nested in task.start
+$MAIN({ task.start(2, proc(i) => { let v = task.all(2, 2, proc(j: i64) => i + j + Str.len(s)); vec.drop(v); }); 1 })$
+//// bad order.start
+$MAIN({ order.start(1, 2, proc(x, a, turn) => { let n = Str.len(s); turn }); 1 })$
+//// ok vec sort with borrowed compare
+$MAIN({ let v = vec.push(vec.new(i64), 1); let n = vec.fold(v, 0, fn(acc, x) => acc + x + Str.len(s)); vec.drop(v); n })$
+//// bad function as the argument of shared.use that is stored in the state
+type St { st(p: fun.Proc(i64, i64)) }
+proc nothing(e: Unit) -> Unit { Unit.unit }
+$MAIN({ let c = shared.new(fun.new(Unit.unit, proc(ref e: Unit, n: i64) => n, nothing)); let r = shared.use(c, 1, proc(p, a: i64) => { fun.drop(p); shared.Did.did(fun.new(Unit.unit, proc(ref e: Unit, n: i64) => n + Str.len(s), nothing), 1) }); shared.drop(c, proc(p) => fun.drop(p)); r })$

@@ -1,0 +1,15 @@
+// main builds and runs this. PR 144: `vow check` says E2521 at the call in `main`, "`setup` gives a function that borrows a variable to one that keeps what it is given".
+// Nothing keeps it: `runner` gives `keep` to it, and it hands `on` a function that borrows nothing.
+import "std/fun.vow";
+proc nothing(e: Unit) -> Unit { Unit.unit }
+proc keep(f: proc(n: i64) -> i64) -> i64 {
+  let p = fun.new(Unit, i64, i64, Unit.unit, proc(ref e: Unit, n: i64) => f(n), nothing);
+  let r = fun.call(i64, i64, p, 1);
+  fun.drop(i64, i64, p);
+  r
+}
+proc setup(run: proc(body: proc(on: proc(f: proc(n: i64) -> i64) -> i64) -> i64) -> i64, ref s: Str) -> i64 {
+  run(proc(on: proc(f: proc(n: i64) -> i64) -> i64) => { let a = on(proc(n: i64) => n); a + Str.len(s) })
+}
+proc runner(body: proc(on: proc(f: proc(n: i64) -> i64) -> i64) -> i64) -> i64 { body(keep) }
+proc main() -> i64 { let s = Str.concat("a", "b"); let r = setup(runner, s); Str.drop(s); r - 3 }
