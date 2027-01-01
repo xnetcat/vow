@@ -454,7 +454,7 @@ program, with written rules, looks at the same declarations.
 - a declaration that cannot be read among others, and files with a name twice or a line feed in a name;
 - damaged files, files with a depth of 40,000, and terms of 2^60 nodes in a small file.
 
-Of 2,447 damaged declarations of the test 549 were accepted by both, 950 refused by both, and 947 not judged, and one only the second accepted. In a long run (20 seeds, 407,581 damaged declarations: 88,038, 161,465 and 158,058) the third accepted none that the second refuses. The other 20 only the second accepted, one of them a proc.
+Of 2,447 damaged declarations of the test 549 were accepted by both, 950 refused by both, and 947 not judged, and one only the second accepted. In a long run (20 seeds, 407,584 damaged declarations: 88,038, 161,465 and 158,058) the third accepted none that the second refuses. The other 23 only the second accepted, one of them a proc.
 
 Differences that remain:
 
@@ -462,7 +462,7 @@ Differences that remain:
   against `Own` itself, and not against a name of it.
 - **Two `fn` that differ only in `ghost` or `ref` on a parameter** are equal for the second checker, as arguments of a type for example, or as what a loop gives. For the third they are not.
 
-They make the third checker refuse what the second takes: 20 of the damaged declarations of the long run, and none of the library or the examples.
+They make the third checker refuse what the second takes: 23 of the damaged declarations of the long run, and none of the library or the examples.
 
 The comparison found one mistake in the rules of typing: they allowed `let ref` for a value that is copied, and `ref` parameters of data types, which are `E2625` in the language. Nothing false followed from it. The rules say so now.
 
