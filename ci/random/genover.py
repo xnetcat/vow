@@ -1,6 +1,7 @@
 """Checked sums, differences and products in counted and nested loops: where the program stops, and what it printed before."""
-import os, random, sys, time
+import random
 from common import *
+from drive import main
 
 class Stop(Exception): pass
 
@@ -185,33 +186,12 @@ def gen(seed):
         stopped = True
     return src, ''.join(l + '\n' for l in log), stopped
 
+def made(seed, mean):
+    try:
+        return gen(seed)
+    except RuntimeError:
+        return None
+
+
 if __name__ == '__main__':
-    os.makedirs('work', exist_ok=True)
-    seed, budget = int(sys.argv[1]), float(sys.argv[2])
-    modes = modes_or(['native', 'noopt', 'wasm'])
-    t0 = time.time(); n = found = rejected = stops = 0
-    while time.time() - t0 < budget:
-        try:
-            src, want, stopped = gen(seed)
-        except RuntimeError:
-            seed += 1; continue
-        path = 'work/o%d.vow' % seed
-        open(path, 'w').write(src)
-        rc, so, se = run([VOW, 'check', path], 60)
-        if rc != 0:
-            rejected += 1
-            if rejected <= 2: print('rejected', seed, rc, so[-800:], se[-800:], flush=True)
-            else: os.remove(path)
-        else:
-            res = build_run(path, 'work', 'o', modes)
-            bad = judge(res, want, stopped)
-            n += 1; stops += stopped
-            if bad:
-                found += 1
-                open(path + '.want', 'w').write(want)
-                print('BAD seed', seed, bad, stopped, [(m, res[m][0], res[m][1][-200:], res[m][2][-400:]) for m in bad][:2], flush=True)
-                if found >= 6: break
-            else:
-                os.remove(path)
-        seed += 1
-    print('ran', n, 'stops', stops, 'found', found, 'rejected', rejected, 'last seed', seed)
+    main(made, 'o')

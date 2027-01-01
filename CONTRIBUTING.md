@@ -39,7 +39,7 @@ node site/play/tests/run.mjs                                 # and its JavaScrip
 python3 ci/bench_smoke.py                                    # benchmark programs print what C prints
 python3 ci/check_links.py                                    # links in the Markdown files
 python3 ci/arm_orders.py                                     # the order of memory of threads on ARM64
-python3 ci/random/genvec.py 1 60                             # random programs against Python for a minute (`ci/random/README.md`)
+python3 ci/random/genvec.py 1 60                             # random programs against Python for a minute, after a release build (`ci/random/README.md`)
 python3 ci/trusted.py                                        # the sizes of what is trusted, in docs/TRUST.md and on the site
 ci/package.sh x86_64-unknown-linux-musl dist                 # a release archive, tried in an empty directory
 ```

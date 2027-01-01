@@ -1,6 +1,7 @@
 """Random scalar programs: many live values, many arguments, tail calls, records, switches, u64 and i128."""
-import os, random, sys, time
+import random
 from common import *
+from drive import main
 from genvec import G, const, shift
 
 U = M - 1
@@ -307,34 +308,4 @@ def gen(seed):
 
 
 if __name__ == '__main__':
-    work = 'work'
-    os.makedirs(work, exist_ok=True)
-    seed, budget = int(sys.argv[1]), float(sys.argv[2])
-    modes = modes_or(['native', 'noopt', 'avx2', 'wasm'])
-    t0 = time.time()
-    n = found = rejected = 0
-    while time.time() - t0 < budget:
-        src, want = gen(seed)
-        path = '%s/s%d.vow' % (work, seed)
-        open(path, 'w').write(src)
-        rc, so, se = run([VOW, 'check', path], 60)
-        if rc != 0:
-            rejected += 1
-            if rejected <= 2:
-                print('rejected', seed, rc, so[-800:], se[-800:], flush=True)
-            else:
-                os.remove(path)
-        else:
-            res = build_run(path, work, 's', modes)
-            bad = judge(res, want)
-            n += 1
-            if bad:
-                found += 1
-                open(path + '.want', 'w').write(want)
-                print('BAD seed', seed, bad, [(m, res[m][0], res[m][2][-600:]) for m in bad][:2], flush=True)
-                if found >= 6:
-                    break
-            else:
-                os.remove(path)
-        seed += 1
-    print('ran', n, 'found', found, 'rejected', rejected, 'last seed', seed)
+    main(lambda seed, mean: gen(seed), 's', ('native', 'noopt', 'avx2', 'wasm'))

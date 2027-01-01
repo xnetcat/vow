@@ -1,6 +1,7 @@
 """Random float loops and straight-line code, the answer computed in Python."""
-import os, random, struct, math, sys, time
+import random, struct, math
 from common import *
+from drive import main
 
 NAN = float('nan'); INF = float('inf')
 SPECIAL = [0.0, -0.0, 1.0, -1.0, 1.5, -2.5, 0.5, -0.5, 2.5, 3.5, 0.1, 1e-45, 1e-40, 1.17549435e-38, 5e-324, 2.2250738585072014e-308,
@@ -194,29 +195,4 @@ def gen(seed):
     return head + 'proc main() {\n' + main + '}\n', ''.join(x + '\n' for x in want)
 
 if __name__ == '__main__':
-    os.makedirs('work', exist_ok=True)
-    seed, budget = int(sys.argv[1]), float(sys.argv[2])
-    modes = modes_or(['native', 'noopt', 'avx2', 'wasm'])
-    t0 = time.time(); n = found = rejected = 0
-    while time.time() - t0 < budget:
-        src, want = gen(seed)
-        path = 'work/f%d.vow' % seed
-        open(path, 'w').write(src)
-        rc, so, se = run([VOW, 'check', path], 60)
-        if rc != 0:
-            rejected += 1
-            if rejected <= 2: print('rejected', seed, rc, so[-800:], se[-800:], flush=True)
-            else: os.remove(path)
-        else:
-            res = build_run(path, 'work', 'f', modes)
-            bad = judge(res, want)
-            n += 1
-            if bad:
-                found += 1
-                open(path + '.want', 'w').write(want)
-                print('BAD seed', seed, bad, [(m, res[m][0], res[m][2][-600:]) for m in bad][:2], flush=True)
-                if found >= 6: break
-            else:
-                os.remove(path)
-        seed += 1
-    print('ran', n, 'found', found, 'rejected', rejected, 'last seed', seed)
+    main(lambda seed, mean: gen(seed), 'f', ('native', 'noopt', 'avx2', 'wasm'))

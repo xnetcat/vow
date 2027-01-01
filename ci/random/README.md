@@ -3,7 +3,9 @@
 Each `gen*.py` writes programs, works out the right output in Python, builds each program in several ways (with and without the optimiser, with and
 without vectors, for AVX2, for WebAssembly) and compares.
 
-    VOW=$PWD/target/release/vow CAP="ci/capped.sh 3" python3 ci/random/genvec.py SEED SECONDS [native,noopt,wasm]
+    CAP="ci/capped.sh 3" python3 ci/random/genvec.py SEED SECONDS [native,noopt,wasm]
+
+`VOW` names the compiler; without it that is `target/release/vow` of this checkout. The WebAssembly modes need Node.
 
 It works in `./work` of the directory where it is started, so two that run at the same time need two directories. A program with a wrong answer stays in `work/`, with
 `.want` for the right output. `CAP` stands in front of each command and limits its memory; leave it empty on macOS.
@@ -21,4 +23,7 @@ It works in `./work` of the directory where it is started, so two that run at th
 | `genappend` | loops that append, `min(a, min(b, old) + 1)`, numbers to text and back, `u64.div_wide`, `i128.mul_div` |
 | `genbytes` | hashes and encodings against Python's, every length up to 300 and around 4096; named vectors and byte shuffles |
 
-The last six share the loop in `drive.py`; their modes are `native,noopt,wasm` unless named, and `MEAN=1` gives the harder programs (more live values).
+The loop is in `drive.py`. `MEAN=1` gives the harder programs of the last six (more live values). A program that `vow check` refuses is counted
+and left out; one at which it crashes or does not end is a fault like a wrong answer, and stays in `work/` as well. With any fault the status is 1.
+
+`edge.py` computes sums, differences and products beside the limits of `i64` in one program, each with a constant: 438 expressions, about 2 minutes.

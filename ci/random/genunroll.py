@@ -1,6 +1,7 @@
 """Random loops over narrow and wide arrays, the answer computed in Python."""
-import os, random, sys, time
+import random
 from common import *
+from drive import main
 
 ELEMS = {'i64': (64, True), 'i32': (32, True), 'i16': (16, True), 'u8': (8, False)}
 TY = {'i64': 'Array(i64, n)', 'i32': 'I32s(n)', 'i16': 'I16s(n)', 'u8': 'Bytes(n)'}
@@ -292,34 +293,4 @@ def gen(seed):
 
 
 if __name__ == '__main__':
-    work = 'work'
-    os.makedirs(work, exist_ok=True)
-    start, seed = float(sys.argv[2]), int(sys.argv[1])
-    modes = modes_or(['native', 'noopt', 'avx2', 'wasm', 'nosimd'])
-    t0 = time.time()
-    n = found = rejected = 0
-    while time.time() - t0 < start:
-        src, want = gen(seed)
-        path = '%s/u%d.vow' % (work, seed)
-        open(path, 'w').write(src)
-        rc, so, se = run([VOW, 'check', path], 60)
-        if rc != 0:
-            rejected += 1
-            if rejected <= 2:
-                print('rejected', seed, so[-1500:], se[-1500:], flush=True)
-            else:
-                os.remove(path)
-        else:
-            res = build_run(path, work, 'u', modes)
-            bad = judge(res, want)
-            n += 1
-            if bad:
-                found += 1
-                open(path + '.want', 'w').write(want)
-                print('BAD seed', seed, bad, [(m, res[m][0], res[m][2][-300:]) for m in bad][:2], flush=True)
-                if found >= 6:
-                    break
-            else:
-                os.remove(path)
-        seed += 1
-    print('ran', n, 'found', found, 'rejected', rejected, 'last seed', seed)
+    main(lambda seed, mean: gen(seed), 'u', ('native', 'noopt', 'avx2', 'wasm', 'nosimd'))

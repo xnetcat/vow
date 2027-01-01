@@ -1,6 +1,7 @@
 """String patterns, `in` tests and number patterns, the answer computed in Python."""
-import os, random, sys, time
+import random
 from common import *
+from drive import main
 
 def slit(b):
     return '"' + ''.join(chr(c) if 32 <= c < 127 and c not in (34, 92) else '\\x%02x' % c for c in b) + '"'
@@ -52,26 +53,4 @@ def gen(seed):
     return src + 'proc main() {\n' + main + '}\n', ''.join('%d\n' % v for v in want)
 
 if __name__ == '__main__':
-    os.makedirs('work', exist_ok=True)
-    seed, budget = int(sys.argv[1]), float(sys.argv[2])
-    modes = ['native', 'noopt', 'wasm']
-    t0 = time.time(); n = found = rejected = 0
-    while time.time() - t0 < budget:
-        src, want = gen(seed)
-        path = 'work/p%d.vow' % seed
-        open(path, 'w').write(src)
-        rc, so, se = run([VOW, 'check', path], 60)
-        if rc != 0:
-            rejected += 1
-            if rejected <= 2: print('rejected', seed, rc, so[-800:], se[-800:], flush=True)
-            else: os.remove(path)
-        else:
-            res = build_run(path, 'work', 'p', modes)
-            bad = judge(res, want); n += 1
-            if bad:
-                found += 1; open(path + '.want', 'w').write(want)
-                print('BAD seed', seed, bad, [(m, res[m][0], res[m][2][-400:]) for m in bad][:2], flush=True)
-                if found >= 4: break
-            else: os.remove(path)
-        seed += 1
-    print('ran', n, 'found', found, 'rejected', rejected, 'last seed', seed)
+    main(lambda seed, mean: gen(seed), 'p')

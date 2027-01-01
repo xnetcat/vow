@@ -1,6 +1,7 @@
 """Calls and tail calls with many arguments of mixed classes (integers, floats, truth values, vectors), and records of them."""
-import os, random, struct, sys, time
+import random, struct
 from common import *
+from drive import main
 
 TYPES = ['i64', 'f64', 'Bool', 'simd.u8x16', 'simd32.u8x32', 'simd.f64x2']
 def fbits(x):
@@ -166,26 +167,4 @@ def gen(seed):
     return out + 'proc main() {\n' + main + '}\n', ''.join(x + '\n' for x in want)
 
 if __name__ == '__main__':
-    os.makedirs('work', exist_ok=True)
-    seed, budget = int(sys.argv[1]), float(sys.argv[2])
-    modes = modes_or(['native', 'noopt', 'avx2', 'wasm', 'nosimd'])
-    t0 = time.time(); n = found = rejected = 0
-    while time.time() - t0 < budget:
-        src, want = gen(seed)
-        path = 'work/g%d.vow' % seed
-        open(path, 'w').write(src)
-        rc, so, se = run([VOW, 'check', path], 60)
-        if rc != 0:
-            rejected += 1
-            if rejected <= 2: print('rejected', seed, rc, so[-700:], se[-700:], flush=True)
-            else: os.remove(path)
-        else:
-            res = build_run(path, 'work', 'g', modes)
-            bad = judge(res, want); n += 1
-            if bad:
-                found += 1; open(path + '.want', 'w').write(want)
-                print('BAD seed', seed, bad, [(m, res[m][0], res[m][1][-200:], res[m][2][-400:]) for m in bad][:3], flush=True)
-                if found >= 4: break
-            else: os.remove(path)
-        seed += 1
-    print('ran', n, 'found', found, 'rejected', rejected, 'last seed', seed)
+    main(lambda seed, mean: gen(seed), 'g', ('native', 'noopt', 'avx2', 'wasm', 'nosimd'))

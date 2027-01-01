@@ -61,8 +61,12 @@ def one(job):
     m, i, a = job
     d = 'work/edge-' + m
     cmd = ['node', d + '/run.mjs', str(i), str(a)] if m == 'wasm' else [d + '/p', str(i), str(a)]
-    p = subprocess.run(cmd, capture_output=True, timeout=20)
-    return job, p.returncode, p.stdout.decode()
+    try:
+        p = subprocess.run(cmd, capture_output=True, timeout=20)
+    except subprocess.TimeoutExpired:
+        return job, 'TIMEOUT', ''
+    rc = 'ANOTHER STOP' if p.returncode == 134 and b'does not fit' not in p.stderr else p.returncode
+    return job, rc, p.stdout.decode(errors='replace')
 with ThreadPoolExecutor(2) as ex:
     for k in range(0, len(todo), 100):
         if time.time() - t0 > 150: break
@@ -74,3 +78,4 @@ with ThreadPoolExecutor(2) as ex:
                 bad += 1
                 if bad < 8: print('BAD', m, cases[i][0], 'a =', a, 'rc', rc, so, 'want', v if fits else 'stop')
 print('done', done, 'bad', bad)
+sys.exit(bad > 0)

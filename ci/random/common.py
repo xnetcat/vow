@@ -1,8 +1,8 @@
 import os, platform, subprocess, sys
 
-# VOW: the compiler; CAP: a command in front of each program that limits its memory, `ci/capped.sh 3`, or nothing (macOS).
+# VOW: the compiler, if not the one built here; CAP: a command in front of each program that limits its memory, `ci/capped.sh 3`, or nothing (macOS).
 HERE = os.path.dirname(os.path.abspath(__file__))
-VOW = os.environ['VOW']
+VOW = os.environ.get('VOW', os.path.join(HERE, '..', '..', 'target', 'release', 'vow'))
 CAP = os.environ.get('CAP', '').split()
 M = 1 << 64
 MIN = -(1 << 63)
