@@ -21,7 +21,8 @@ pub(super) fn fits(f: &Function, i: &Inst) -> bool {
     }
     match &i.memory {
         Memory::Nothing => {}
-        Memory::Runtime(_) | Memory::Address(_) => return gives(1),
+        Memory::Runtime(_) => return gives(1),
+        Memory::Address(a) => return of(&a.base) == 1 && of(&a.index) == 1 && gives(1),
         Memory::Below(_) => return i.results.is_empty(),
         Memory::Access(a) => {
             let moved = u8::try_from(a.bytes / 8).map_or(0, |n| n.max(1));
@@ -39,7 +40,8 @@ pub(super) fn fits(f: &Function, i: &Inst) -> bool {
     match i.meaning {
         // The words that it moves.
         Meaning::Elsewhere => {
-            let there = i.words.iter().all(|(k, word)| *word < arg(usize::from(*k)));
+            // Of four words a term has the two halves and not each word.
+            let there = i.words.iter().all(|(k, word)| *word < arg(usize::from(*k)) && arg(usize::from(*k)) <= 2);
             there && (gives(1) && i.words.len() <= 1 || gives(2))
         }
         Meaning::Same => gives(arg(0)),
