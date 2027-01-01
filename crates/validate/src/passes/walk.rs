@@ -2329,7 +2329,9 @@ impl<'a> Walk<'a> {
             }
             for i in if *b == o { &block.insts[..end as usize] } else { &block.insts[..] } {
                 // One that a parameter stands for is made again, too, if it is not what it was on the first ways: how it is made says more than a name.
-                let known = i.results.iter().all(|r| same.iter().any(|(w, said)| w == r && !(looped && matches!(said, Known::Named(_)))));
+                // But that it has no more than 32 bits is known of the name only.
+                let has_a_name = |r: &Value, said: &Known| looped && matches!(said, Known::Named(_)) && !singles.contains(r);
+                let known = i.results.iter().all(|r| same.iter().any(|(w, said)| w == r && !has_a_name(r, said)));
                 if !known
                     && matches!(i.does, Does::Compute | Does::Copy | Does::Const(_) | Does::Secret(_) | Does::Held(_))
                     && i.stops.is_none()

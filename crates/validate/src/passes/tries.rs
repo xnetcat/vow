@@ -638,6 +638,29 @@ fn a_short_parameter_has_all_of_its_value() {
     assert!(check(&old("b"), &new, &nothing).is_err());
 }
 
+/// The same if it stands for a value that each turn of the loop computes in front of the place where the new one begins: that it has 32 bits is known
+/// of its name, and not of how it is made.
+#[test]
+fn a_short_parameter_for_what_a_loop_computes() {
+    let old = |other: &str| {
+        graph(&format!(
+            "0 a b: c = short a; d = long c; e = short b; f = long e; if a < b 1 d : 1 {other}
+             1 p: v = copy p; jump 2
+             2: q = add v 1; if a < q 1 d : 3
+             3: ret v"
+        ))
+    };
+    let new = graph(
+        "0 a b: c = short a; e = short b; if a < b 1 c : 1 e
+         1 x: y = long x; q = add y 1; if a < q 1 c : 2
+         2: ret y",
+    );
+    let said = Said { claims: vec![(value("x"), Claim::Short(value("v")))], ..said(&[0, 2, 3]) };
+    check(&old("f"), &new, &said).expect("it is the same");
+    check(&old("b"), &new, &said).expect_err("something is lost on one way");
+    check(&old("d"), &new, &said).expect_err("it is another one on one way");
+}
+
 #[test]
 fn a_loop_with_two_entrances_has_as_many_turns() {
     let old = "0: jump 1 0
