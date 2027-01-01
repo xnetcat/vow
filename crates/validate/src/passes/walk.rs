@@ -1488,7 +1488,7 @@ impl<'a> Walk<'a> {
             return self.end(&block.end).or_else(|e| self.unless_impossible(m, e));
         }
         if count > 1 || self.hints.children.of(b).len() > 1 {
-            self.to_the_end(b);
+            self.goes_to_the_end(b);
         }
         let shape = self.new_shape;
         let joins = self.hints.children.of(b).iter().filter(|c| shape.into[**c as usize] > 1);
@@ -1510,7 +1510,7 @@ impl<'a> Walk<'a> {
     }
 
     /// Runs the old graph to the end of the block that it is in, which is done once for all ways from there.
-    fn to_the_end(&mut self, b: u32) {
+    fn goes_to_the_end(&mut self, b: u32) {
         let o = self.here.at.0;
         if self.hints.behind[o as usize] || self.here.at.1 == 0 && self.hints.was(b) != Was::Block(o) {
             return;
@@ -1547,7 +1547,7 @@ impl<'a> Walk<'a> {
                 self.val[*p as usize] = a;
             }
             self.keep_up(e.to)?;
-            if let Some(Was::Block(o)) = Some(self.hints.was(e.to)).filter(|_| self.hints.at(e.to).is_some()) {
+            if let (Was::Block(o), Some(_)) = (self.hints.was(e.to), self.hints.at(e.to)) {
                 self.here.late = if o == self.here.at.0 { NO } else { o };
             }
             tasks.push(Task::Undo(m));

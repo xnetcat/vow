@@ -233,7 +233,7 @@ fn the_validator_finds_mistakes_in_divisions() {
         .into_iter()
         .map(|(name, program)| {
             let run = interp_session(&program, &[("main", vec![])], None).expect("interpret");
-            Case { name, program, right: (run.output, run.exits[0].status()) }
+            Case { name, program, checks: false, right: (run.output, run.exits[0].status()) }
         })
         .collect();
     let run = |elf: &[u8]| run_elf_timeout(elf, std::time::Duration::from_secs(5));

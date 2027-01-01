@@ -159,7 +159,7 @@ impl World {
         let d = self.of(&[3, 5, 6, 7, 9, 10, 12, 60, 100, 1000, 86400, 1_000_000_007, 641, 2, 4, 64]);
         match self.d.below(22) {
             // `n / d` with a sign: the multiplier is the next one above `2^p / d`, or one that is too large or too small.
-            0 | 1 | 2 => {
+            0..=2 => {
                 let s = self.d.below(24) as u32;
                 let m = ((1u128 << (64 + s)) / u128::from(d) + 1) as i128 + self.of(&[0, 0, 0, 0, 1, -1]);
                 let (m, negative) = if self.d.below(4) == 0 { (-m, true) } else { (m, false) };
@@ -175,7 +175,7 @@ impl World {
                 self.whole(Whole::Add, &q, &sign)
             }
             // Of a small number, with one product.
-            3 | 4 | 5 => {
+            3..=5 => {
                 let bits = 4 + self.d.below(26) as u32;
                 let n = self.by(Whole::And, &a, (1 << bits) - 1);
                 let n = if self.d.below(3) == 0 { self.by(Whole::Add, &n, d) } else { n };
@@ -209,7 +209,7 @@ impl World {
                 }
             }
             // A rest, also of a rest, and one that is mended.
-            9 | 10 | 11 => {
+            9..=11 => {
                 let q = self.div(&a, d);
                 let whole = self.by(Whole::Mul, &q, d);
                 let r = self.whole(Whole::Sub, &a, &whole);
@@ -257,7 +257,7 @@ impl World {
                 let k = self.d.below(64) as u64;
                 let a = if self.d.below(3) == 0 { self.by(Whole::Add, &a, d) } else { a };
                 let (up, down) = if self.d.below(2) == 0 {
-                    (self.by(Whole::Shl, &a, k), self.by(Whole::ShrU, &a, 64 - k & 63))
+                    (self.by(Whole::Shl, &a, k), self.by(Whole::ShrU, &a, (64 - k) & 63))
                 } else {
                     let by = self.int();
                     let (zero, by) = (self.constant(0), if self.d.below(2) == 0 { self.by(Whole::And, &by, 63) } else { by });

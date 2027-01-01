@@ -824,7 +824,10 @@ impl Terms {
             }
             _ => return None,
         };
-        (self.ones(a) & self.ones(b) == 0).then(|| rule!((a, b)))
+        if self.ones(a) & self.ones(b) == 0 {
+            return rule!(Some((a, b)));
+        }
+        None
     }
 
     /// `x` as `n + (2^k - 1) * (n < 0)`: gives `n`. This is what is shifted for a quotient by `2^k` that is rounded towards 0.
