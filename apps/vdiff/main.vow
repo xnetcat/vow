@@ -832,7 +832,7 @@ proc main() -> i64 {
       let s = if 0 < posix.given(options, "h") {
         vdiff.usage()
       } else {
-        "vdiff 0.4.0, after GNU diff 3.10\n"
+        "vdiff 0.5.0, after GNU diff 3.10\n"
       };
       io.print_str(s);
       Str.drop(s);

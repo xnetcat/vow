@@ -1,4 +1,4 @@
 package vwc
-version 0.4.0
+version 0.5.0
 allow read-files arguments threads input output
 dep posix path "../posix"

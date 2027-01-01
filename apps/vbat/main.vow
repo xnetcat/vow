@@ -988,7 +988,7 @@ proc main() -> i64 {
     wrong(why) => vbat.wrong_use(why),
     ok(options, names) => if 0 < posix.given(options, "help")
       || 0 < posix.given(options, "version") {
-      let s = if 0 < posix.given(options, "help") { vbat.usage() } else { "vbat 0.4.0\n" };
+      let s = if 0 < posix.given(options, "help") { vbat.usage() } else { "vbat 0.5.0\n" };
       io.print_str(s);
       Str.drop(s);
       posix.free_given(options, names);
