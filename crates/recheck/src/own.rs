@@ -31,6 +31,11 @@ use crate::env::*;
 use crate::machine::{Ctx, Entry, Machine, R};
 use crate::FUEL;
 
+/// `builtin`s whose result is an element of a container, of a type that they do not know. An element was made before it was put in, where
+/// no function that borrows is taken, so it holds neither the container nor an index. About any other function without a body nothing is
+/// believed: what `fun.call` gives was computed by the function that is stored there.
+const ELEMENT: [&str; 3] = ["Array.get", "vec.at", "arc.at"];
+
 /// What a term does with one anchor. When both are there, the borrows come first.
 #[derive(Clone, Copy, Default)]
 struct Use {
@@ -644,8 +649,9 @@ impl<'g, 'a> Owner<'g, 'a> {
             }
         }
         self.kept(t, (head, &args), &how)?;
-        // (What is called holds nothing that it is not seen to give.)
-        if (functions || named) && self.may_give_back(t, !functions)? {
+        // A name of a lambda puts nothing that borrows into what it gives: its body was looked at where it is written. But what it gives can be
+        // the lambda itself, waiting for more: `proc(n: i64) => fn(m: i64) => ..` has one body, and its type shows one parameter.
+        if functions && self.may_give_back(t)? || named && self.gives_function(t)? {
             let msg = "the result of a call may keep a function that borrows what is around it".to_string();
             return self.refuse(E_OWN_FUNCTION, t.span(), msg);
         }
@@ -708,7 +714,7 @@ impl<'g, 'a> Owner<'g, 'a> {
                 if self.no_arrow(given.unwrap_or(result)) {
                     return Ok(false);
                 }
-                if let Some(Term::Var { idx, span }) = given.map(|t| &**t) {
+                if let (Some(Term::Var { idx, span }), true) = (given.map(|t| &**t), self.body_seen(head, args.len())) {
                     let b = self.var(*idx, *span)?;
                     if matches!((b.ty, b.def), (Ty::Known(sort), None) if matches!(&**sort, Term::Own { .. } | Term::Type { .. })) {
                         return Ok(false);
@@ -1030,16 +1036,15 @@ impl<'g, 'a> Owner<'g, 'a> {
         may_copy(m, &mut ctx, ty)
     }
 
-    /// Whether `head` is a declaration with `n` parameters.
-    fn is_whole(&self, head: &TermRef, n: usize) -> bool {
+    /// Whether `head` with `n` arguments is the whole call of a declaration that was checked to put none of them into a function that it
+    /// gives back. Without a body there was nothing to check, except for [`ELEMENT`].
+    fn body_seen(&self, head: &TermRef, n: usize) -> bool {
         let Term::Global { name, .. } = &**head else { return false };
-        let arity = match self.kind_of(name) {
-            Some(Kind::Fn { arity, .. } | Kind::Proc { arity, .. } | Kind::BuiltinFn { arity }) => *arity,
-            Some(Kind::Ctor { data, index }) => data.params.len() + data.ctors.get(*index).map_or(0, |c| c.fields.len()),
-            Some(Kind::Prim(op)) => op.arity(),
-            _ => return false,
-        };
-        arity == n
+        match self.kind_of(name) {
+            Some(Kind::Fn { arity, .. } | Kind::Proc { arity, body: true, .. }) => *arity == n,
+            Some(Kind::BuiltinFn { arity }) => *arity == n && ELEMENT.contains(&&**name),
+            _ => false,
+        }
     }
 
     /// How a call of `head` with `args` passes them and what it gives, from the computed type of `head`.
@@ -1055,7 +1060,7 @@ impl<'g, 'a> Owner<'g, 'a> {
             ty = m.subst1(cod, a)?;
         }
         let more = matches!(&*m.whnf(&ctx, &ty)?, Term::Pi { .. });
-        let whole = self.is_whole(head, args.len());
+        let whole = self.body_seen(head, args.len());
         Ok(Computed { mults, more, function: more || self.is_function_type(&ty, whole)? })
     }
 

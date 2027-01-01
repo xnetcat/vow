@@ -724,22 +724,150 @@ fn what_a_body_assumes_cannot_be_left_out() {
     assert!(tried > 50, "{tried}");
 }
 
-/// A builtin has no body that could be looked at, so nothing is assumed of its types. Those that take functions keep them, and what comes
-/// out of `fun.call` and `fun.run` later is the result of a call like any other. One more of them needs a look at that.
+/// Builtins that have a result of a type which they do not know, and give a part of what they were given: with a function for that type it
+/// could hold another argument. Whoever calls one with a `T` is asked for it, as it is where a parameter is called.
+const COMPUTED: [&str; 2] = ["fun.call", "fun.run"];
+/// The same, and the result is an element that was put in before. A function that borrows is refused there, so an element holds nothing.
+const ELEMENTS: [&str; 3] = ["Array.get", "arc.at", "vec.at"];
+/// Those that are given a function at run time. The first two keep it, and only `fun.call` and `fun.run` give back what it gives. `task.threads`
+/// gives a number.
+const TAKES: [&str; 3] = ["fun.new", "fun.once", "task.threads"];
+
+/// The declarations of the modules of the library that have builtins, in order, as far as the builtins need them.
+fn with_all_builtins() -> Base {
+    fn visit(name: &str, order: &mut Vec<(String, String)>) {
+        if order.iter().any(|(n, _)| n == name) {
+            return;
+        }
+        let src = read(&repo().join(format!("std/{name}.vow")));
+        assert!(!src.is_empty(), "{name}");
+        for line in src.lines() {
+            if let Some(of) = line.strip_prefix("import \"std/").and_then(|l| l.split_once(".vow")) {
+                visit(of.0, order);
+            }
+        }
+        order.push((name.into(), src));
+    }
+    let mut order = Vec::new();
+    ["builtins", "std", "operators"].iter().for_each(|m| visit(m, &mut order));
+    let files = vow_files(&repo().join("std"));
+    for file in files.iter().filter(|f| read(f).lines().any(|l| l.starts_with("builtin "))) {
+        let name = file.strip_prefix(repo().join("std")).expect("in std").with_extension("");
+        visit(&name.to_string_lossy().replace('\\', "/"), &mut order);
+    }
+    let mut globals = Globals::with_builtins();
+    let parsed: Vec<Decl> = (0..)
+        .zip(&order)
+        .flat_map(|(i, (name, src))| {
+            parse_file(&mut globals, i, src, &ParseOptions { allow_builtin: true, visible: None })
+                .unwrap_or_else(|d| panic!("{name}: {d:?}"))
+        })
+        .collect();
+    // A name that is written in a declaration is that of one before it.
+    let mut wanted = std::collections::HashSet::new();
+    let mut needed: Vec<Decl> = Vec::new();
+    for d in parsed.into_iter().rev() {
+        let given = matches!(d, Decl::Extern(_) | Decl::TypeConst(_) | Decl::Data(_));
+        if given || vow_core::later::brings(&d).iter().any(|n| wanted.contains(&n.to_string())) {
+            let text = format!("{d:?}");
+            wanted.extend(text.split("Global { name: \"").skip(1).map(|t| t.split('"').next().unwrap_or_default().to_string()));
+            needed.push(d);
+        }
+    }
+    let mut b = Base { globals, env: Env::new(), second: Rechecker::new(), added: Vec::new(), steps: [0; 2] };
+    for d in needed.iter().rev() {
+        let d = b.env.check_decl(d).unwrap_or_else(|e| panic!("{}: {e:?}", d.name()));
+        b.second.assume(&d).unwrap_or_else(|e| panic!("{}: {e:?}", d.name()));
+    }
+    b
+}
+
+fn vow_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut all = Vec::new();
+    for e in std::fs::read_dir(dir).expect("a folder").flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            all.extend(vow_files(&p));
+        } else if p.extension().is_some_and(|x| x == "vow") {
+            all.push(p);
+        }
+    }
+    all.sort();
+    all
+}
+
+/// What a type is made with: a variable, a global, or an arrow.
+fn head(t: &TermRef) -> TermRef {
+    match &**t {
+        Term::App { fun, .. } => head(fun),
+        _ => t.clone(),
+    }
+}
+
+/// All builtins of the library. A builtin has no body that was checked, so neither checker trusts one that is in no list of its own. A new one
+/// that gives a `T` fails here until somebody has looked at what it does.
 #[test]
-fn no_builtin_calls_a_function_for_its_result() {
-    let found: Vec<String> = vow_kernel::with_big_stack(|| {
-        let b = base();
-        let takes = |e: &vow_core::ExternDecl| e.params.iter().any(|p| matches!(&*p.ty, Term::Pi { .. }) && p.mult != Mult::Ghost);
-        b.env
-            .decls()
-            .iter()
-            .filter_map(|d| if let Decl::Extern(e) = d { Some(e) } else { None })
-            .filter(|e| takes(e))
-            .map(|e| e.name.to_string())
-            .collect()
+fn what_is_known_of_each_builtin() {
+    let (number, asked, gives, takes) = vow_kernel::with_big_stack(|| {
+        let b = with_all_builtins();
+        let (mut asked, mut gives, mut takes) = (Vec::new(), Vec::new(), Vec::new());
+        let decls = b.env.decls();
+        let builtins: Vec<_> = decls.iter().filter_map(|d| if let Decl::Extern(e) = d { Some(e) } else { None }).collect();
+        for e in &builtins {
+            let name = e.name.to_string();
+            if matches!(&*head(&e.ret), Term::Var { .. }) {
+                gives.push(name.clone());
+            }
+            let function = |t: &TermRef| match &*head(t) {
+                Term::Global { name, .. } => **name == *vow_core::builtins::PROC,
+                h => matches!(h, Term::Pi { .. }),
+            };
+            if e.params.iter().any(|p| p.mult != Mult::Ghost && function(&p.ty)) {
+                takes.push(name.clone());
+            }
+            // A declaration that only calls it assumes of its own types what the builtin may not be called with.
+            let (span, n) = (e.span, u32::try_from(e.params.len()).expect("few"));
+            let body = (0..n).fold(Rc::new(Term::Global { name: e.name.clone(), span }), |fun, i| {
+                Rc::new(Term::App { fun, arg: Rc::new(Term::Var { idx: n - 1 - i, span }), span })
+            });
+            let caller = vow_core::FnDecl {
+                kind: e.kind,
+                name: "calls.it".into(),
+                params: e.params.clone(),
+                ret: e.ret.clone(),
+                lends: e.lends.clone(),
+                body,
+                export: false,
+                compile: false,
+                constant: false,
+                decreases: None,
+                ends: vow_core::Ends::Unsaid,
+                member: None,
+                assumes: Vec::new(),
+                span,
+            };
+            let d = b.env.clone().check_decl(&Decl::Fn(caller)).unwrap_or_else(|d| panic!("{name}: {d:?}"));
+            b.second.clone().add(&d).unwrap_or_else(|d| panic!("{name}: {d:?}"));
+            let Decl::Fn(mut f) = d else { unreachable!() };
+            if f.assumes.is_empty() {
+                continue;
+            }
+            assert!(f.assumes.iter().all(|a| a.what == NoFunction::Itself), "{name}");
+            asked.push(name.clone());
+            f.assumes.clear();
+            let second = b.second.clone().add(&Decl::Fn(f));
+            assert!(second.is_err_and(|e| e[0].code == "E4107"), "{name}: the second checker believes it");
+        }
+        (builtins.len(), asked, gives, takes)
     });
-    assert_eq!(found, ["fun.new", "fun.once"]);
+    let sorted = |mut all: Vec<String>| {
+        all.sort();
+        all
+    };
+    assert!(number > 400, "{number}");
+    assert_eq!(sorted(asked), COMPUTED);
+    assert_eq!(sorted(gives), sorted([&COMPUTED[..], &ELEMENTS].concat().iter().map(|s| (*s).to_string()).collect()));
+    assert_eq!(sorted(takes), TAKES);
 }
 
 /// Types that are big when they are written out, given to code that assumes something of them. The steps are those of the kernel and of the

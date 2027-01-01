@@ -182,6 +182,88 @@ fn owt(a: i64, b: i64) -> i64 {{ b + a }}\n{text}\nproc main() {{ print_line(f(1
     }
 }
 
+/// `{name}` for a type `T` without a function, if `s` is there while the function that `k` gets is used.
+fn keeps(name: &str, kept: bool) -> String {
+    let (last, borrowed) = if kept { ("Str.drop(s); use(r)", "Str.len(s)") } else { ("use(r)", "m") };
+    let first = if kept { "" } else { "let m = Str.len(s); Str.drop(s); " };
+    format!(
+        "fn {name}(ghost T: Type, k: (f: (n: i64) -> i64) -> T, use: (x: T) -> i64) -> i64 {{
+  let s = Str.clone(\"7\"); {first}let r = k(fn(n: i64) => {borrowed} + n); {last}
+}}\n"
+    )
+}
+
+/// The lemma that `from` and `to` of [`keeps`] are the same.
+fn same(name: &str, from: &str, to: &str) -> String {
+    format!(
+        "compile fn {name}(ghost T: Type, k: (f: (n: i64) -> i64) -> T, use: (x: T) -> i64) -> Eq(i64, {from}(T, k, use), {to}(T, k, use)) {{
+  refl(i64, {from}(T, k, use))
+}}\n"
+    )
+}
+
+/// Callers are asked for what the function that they name needs of its types (7.2, rule 9), so the one that runs must not need more.
+#[test]
+fn what_the_second_needs_of_its_types() {
+    let call = "proc main() { print_line(CALL); }\n";
+    let (slow, fast) = (keeps("slow", false), keeps("fast", true));
+    let out = run(
+        &format!(
+            "{slow}{fast}{}{}",
+            same("fast_is", "slow", "fast"),
+            call.replace("CALL", "slow((n: i64) -> i64, fn(f) => f, fn(f) => f(1))")
+        ),
+        &[],
+    );
+    let says = "`fast` is right only where `T` has no function in it (7.2, rule 9), and callers of `slow` are not asked for that";
+    assert!(out.stderr.contains("error[E2720]") && out.stderr.contains(says), "{}", out.stderr);
+    // The other way round, and with two that need the same, callers are asked.
+    let back = format!("{slow}{fast}{}", same("slow_is", "fast", "slow"));
+    prints(&format!("{back}{}", call.replace("CALL", "fast(i64, fn(f) => f(1), fn(x) => x)")), "2\n");
+    let two = format!("{fast}{}{}", keeps("other", true), same("other_is", "fast", "other"));
+    prints(&format!("{two}{}", call.replace("CALL", "fast(i64, fn(f) => f(1), fn(x) => x)")), "2\n");
+    for text in [back, two] {
+        let out = run(&format!("{text}{}", call.replace("CALL", "fast((n: i64) -> i64, fn(f) => f, fn(f) => f(1))")), &[]);
+        assert!(out.stderr.contains("error[E2509]") && out.stderr.contains("`fast` is right only where"), "{}", out.stderr);
+    }
+}
+
+/// The same where the second function is in another package, and the caller in a third. What was found of them comes from the cache then.
+#[test]
+fn what_the_second_needs_in_another_package() {
+    let dir = TempDir::new("compile-as-needs");
+    put(&dir, "a/vow.pkg", "package a\nversion 0.1.0\n");
+    put(&dir, "a/a.vow", &format!("{}{}", keeps("a.fast", true), keeps("a.slow", false)));
+    put(&dir, "b/vow.pkg", "package b\nversion 0.1.0\ndep a path \"../a\"\n");
+    put(&dir, "app/vow.pkg", "package app\nversion 0.1.0\ndep b path \"../b\"\n");
+    let b = |kept: bool, other: &str| format!("import \"pkg:a/a.vow\";\n{}{}", keeps("b.own", kept), same("b.own_is", "b.own", other));
+    let app = |call: &str| format!("import \"pkg:b/b.vow\";\nproc main() {{ print_line(b.own({call})); }}\n");
+    let (function, number) = ("(n: i64) -> i64, fn(f) => f, fn(f) => f(1)", "i64, fn(f) => f(1), fn(x) => x");
+    put(&dir, "b/b.vow", &b(false, "a.fast"));
+    put(&dir, "app/main.vow", &app(number));
+    for package in ["b", "app"] {
+        assert_eq!(vow_at(&dir, package, &["fetch"]).status, Some(0));
+    }
+    let refused = |package: &str, file: &str, code: &str, says: &str| {
+        for _ in 0..2 {
+            let out = vow_at(&dir, package, &["check", file]);
+            assert!(out.stderr.contains(&format!("error[{code}]")) && out.stderr.contains(says), "{package}: {}{}", out.stdout, out.stderr);
+        }
+    };
+    let says = "`a.fast` is right only where `T` has no function in it (7.2, rule 9), and callers of `b.own` are not asked for that";
+    refused("b", "b.vow", "E2720", says);
+    refused("app", "main.vow", "E2720", says);
+    // Callers in a third package are asked for what both need, or for what only the one needs that they name.
+    for other in ["a.fast", "a.slow"] {
+        put(&dir, "b/b.vow", &b(true, other));
+        put(&dir, "app/main.vow", &app(function));
+        refused("app", "main.vow", "E2509", "`b.own` is right only where a `T` has no function in it");
+        put(&dir, "app/main.vow", &app(number));
+        let out = vow_at(&dir, "app", &["run", "main.vow"]);
+        assert_eq!((out.status, out.stdout.as_str()), (Some(0), "2\n"), "{other}: {}", out.stderr);
+    }
+}
+
 /// The type in the statement is that of the numbers in the results.
 #[test]
 fn results_with_a_condition() {

@@ -26,7 +26,7 @@ use crate::procs::proc_result;
 use crate::quoted::Quoted;
 use crate::ran::{Facts, Ran};
 use crate::rest::Named;
-use crate::returned::{borrows_around, Given};
+use crate::returned::Given;
 use crate::search::{has_auto, Induction, Left};
 use crate::short::{leaves_out, left_out, Converted};
 use crate::signature::is_no_value;
@@ -1281,7 +1281,7 @@ impl<'g> Checker<'g> {
                     if am == Mode::Runtime && matches!(m, Mult::Linear | Mult::Ref) {
                         owned.push(Given { index: i, mult: *m, ty: dom.clone(), span: arg.span() });
                     }
-                    if am == Mode::Runtime && borrows_around(ctx, &ae) {
+                    if am == Mode::Runtime && self.borrows_around(ctx, &ae) {
                         borrowing.push(arg.span());
                     }
                     if assembles && *m == Mult::Linear && self.is_linear(ctx, dom) && self.view(ctx, &ae, dom) {
@@ -1329,6 +1329,7 @@ impl<'g> Checker<'g> {
             self.projection_ok(ctx, head, nargs, &fty, t.span(), pos)?;
             self.no_function_keeps(ctx, head, nargs, &owned, &fty);
             self.no_result_keeps(ctx, &borrowing, &fty);
+            self.nothing_waits(ctx, head, nargs, &fty, t.span());
             if let (Term::Global { name, .. }, false) = (head, assumed.is_empty()) {
                 self.discharge(ctx, name, &assumed, &vals, t.span());
             }
@@ -1459,7 +1460,7 @@ impl<'g> Checker<'g> {
         // unfolds, so two calls are never definitionally equal.
         let opaque = effect || self.proc_uses != proc_uses;
         let vv = if opaque { vvar(ctx.depth()) } else { self.eval(ctx, &ve) };
-        if mode == Mode::Runtime && m == Mult::Many && borrows_around(ctx, val) {
+        if mode == Mode::Runtime && m == Mult::Many && self.borrows_around(ctx, &ve) {
             ctx.borrowing.push(ctx.depth());
         }
         ctx.push(name.clone(), m, tv, vv, true);

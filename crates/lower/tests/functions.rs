@@ -384,22 +384,22 @@ fn a_type_that_hides_a_function_is_named() {
     let lent = "fn lent(ghost A: Type, s: Str, k: (s: Str) -> A, use: (x: A) -> i64) -> i64 { use(k(s)) }";
     let f = "(n: i64) -> i64";
     let cases = [
-        (keep, format!("fn f() -> i64 {{ keep({f}, fn(f) => f, fn(f) => f(1)) }}"), "T = i64 -> i64", "a `T` has no function in it", "k(fn(n) => n + Str.len(m))"),
-        (lent, format!("fn f() -> i64 {{ lent({f}, \"a\", fn(s) => {{ Str.drop(s); fn(n) => n }}, fn(f) => f(1)) }}"), "A = i64 -> i64", "`A` is no function type", "k(s)"),
+        (keep, format!("fn f() -> i64 {{ keep({f}, fn(f) => f, fn(f) => f(1)) }}"), "T = i64 -> i64", "a `T` has no function in it", "k(|fn(n) => n + Str.len(m)"),
+        (lent, format!("fn f() -> i64 {{ lent({f}, \"a\", fn(s) => {{ Str.drop(s); fn(n) => n }}, fn(f) => f(1)) }}"), "A = i64 -> i64", "`A` is no function type", "k(|s"),
         // With the names of the caller, those of its caller, and one that is only known by a number.
         (
             keep,
             format!("type Of(n: i64) {{ of(x: if n == 0 {{ {f} }} else {{ i64 }}) }} fn f(ghost first: i64, ghost second: i64, k: (f: {f}) -> Of(second)) -> i64 {{ keep(Of(second), k, fn(x) => 1) }}"),
             "T = Of(second)",
             "a `T` has no function in it",
-            "k(fn(n) => n + Str.len(m))",
+            "k(|fn(n) => n + Str.len(m)",
         ),
         (
             keep,
             format!("fn mid(ghost B: Type, k: (f: {f}) -> B) -> i64 {{ keep(B, k, fn(x) => 1) }} fn f() -> i64 {{ mid({f}, fn(f) => f) }}"),
             "B = i64 -> i64",
             "a `B` has no function in it",
-            "keep(B",
+            "keep(|B",
         ),
     ];
     for (code, more, given, without, because) in cases {
@@ -409,9 +409,11 @@ fn a_type_that_hides_a_function_is_named() {
         assert!(d.message.contains(without), "{d:#?}");
         assert_eq!(d.notes[0], format!("given: {given}"), "{d:#?}");
         // The place is that of the argument, by which one finds the call.
-        let at = d.notes[1].strip_prefix("because: the call at ").and_then(|n| n.split_once("..")).unwrap_or_else(|| panic!("{d:#?}"));
-        let at: usize = at.0.parse().unwrap_or_else(|_| panic!("{d:#?}"));
-        assert!(because.contains(p[at..].split([',', ')']).next().expect("something")), "{}: {d:#?}", &p[at..]);
+        let at = d.notes[1].strip_prefix("because: the call at ").and_then(|n| n.split_once(" ")).unwrap_or_else(|| panic!("{d:#?}"));
+        let (from, to) = at.0.split_once("..").unwrap_or_else(|| panic!("{d:#?}"));
+        let place = |n: &str| n.parse::<usize>().unwrap_or_else(|_| panic!("{d:#?}"));
+        let (before, argument) = because.split_once('|').expect("a mark");
+        assert!(&p[place(from)..place(to)] == argument && p[..place(from)].ends_with(before), "{d:#?}");
         assert!(d.notes[2].starts_with("hint: give a type without a function"), "{d:#?}");
     }
     let right = format!("{keep}\nfn f() -> i64 {{ keep(i64, fn(f) => f(1), fn(x) => x) }}\nproc main() -> i64 {{ f() }}\n");
@@ -419,4 +421,43 @@ fn a_type_that_hides_a_function_is_named() {
     let value = format!("{keep}\nfn ask(h: (ghost T: Type, k: (f: {f}) -> T, use: (x: T) -> i64) -> i64) -> i64 {{ 1 }}\nfn f() -> i64 {{ ask(keep) }}\nproc main() -> i64 {{ 0 }}\n");
     let refused = check_files(&[&value]).err().expect("refused");
     assert!(refused[0].message.ends_with("so it is no function for all types"), "{refused:#?}");
+}
+
+/// What to write instead depends on why the type may be that of a function.
+#[test]
+fn what_helps_against_a_hidden_function() {
+    let main = "proc main() -> i64 { 0 }\n";
+    let keep = "fn keep(ghost T: Type, k: (f: (n: i64) -> i64) -> T, use: (x: T) -> i64) -> i64 {\n\
+                let m = Str.from_i64(1); let r = k(fn(n) => n + Str.len(m)); Str.drop(m); use(r) }";
+    // `X(n)` is written out with 2^n parts.
+    let parts: String = (0..16).map(|i| format!("fn X{}(b: Bool, A: Type) -> Type {{ P(X{i}(b, A), X{i}(b, i64)) }}\n", i + 1)).collect();
+    let cases = [
+        // All arguments are there, and a declaration can be asked for `R`.
+        (
+            "fn f(s: Str) -> i64 { let go = fn(ghost R: Type, s: Str, k: (s: Str) -> R) => k(s); go(i64, s, fn(s: Str) => { let n = Str.len(s); Str.drop(s); n }) }".to_string(),
+            "make a declaration of this code, with the type as a parameter",
+        ),
+        (
+            "fn f(ref s: Str) -> i64 { let go = fn(ghost R: Type, k: (f: (n: i64) -> i64) -> R) => k(fn(n) => n + Str.len(s)); go(i64, fn(f) => f(1)) }".into(),
+            "make a declaration of this code, with the type as a parameter",
+        ),
+        (
+            format!("{keep}\ntype P(A: Type, B: Type) {{ p(a: A, b: B) }}\nfn X0(b: Bool, A: Type) -> Type {{ if b {{ A }} else {{ i64 }} }}\n{parts}fn f(b: Bool, k: (f: (n: i64) -> i64) -> X16(b, i64)) -> i64 {{ keep(X16(b, i64), k, fn(x) => 1) }}"),
+            "more than 10,000 parts",
+        ),
+        (
+            "fn f(s: Str, k: (s: Str) -> (n: i64) -> i64) -> i64 { let g = k(s); g(1) }".into(),
+            "give it all its arguments",
+        ),
+        (
+            "fn same(ghost T: Type, ref s: Str, x: T) -> T { x }\nfn f(ref s: Str) -> i64 { let g = same((n: i64) -> i64, s, fn(n) => n); g(1) }".into(),
+            "let the call give a value that is no function",
+        ),
+    ];
+    for (code, helps) in cases {
+        let p = format!("{code}\n{main}");
+        let refused = check_files(&[&p]).err().unwrap_or_else(|| panic!("accepted: {p}"));
+        let d = refused.iter().find(|d| d.code == "E2509").unwrap_or_else(|| panic!("{refused:#?}"));
+        assert!(d.notes.iter().any(|n| n.starts_with("hint: ") && n.contains(helps)), "{d:#?}");
+    }
 }

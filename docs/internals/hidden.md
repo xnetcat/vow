@@ -24,8 +24,12 @@ function itself. `keep` assumes the first of `T`.
 
 1. A call in a body that is given a function which borrows needs a result without a function in it, neither as itself, nor in a field, nor in
    an argument of its type.
-2. A call of something that is not a declaration with all its arguments (a parameter, a field, a lambda, the result of a call), and that is given
-   something linear or borrowed, needs a result that is no function itself. It may be a partial application that waits for more.
+2. A call that is given something linear or borrowed needs a result that is no function itself. It may be a partial application that waits for
+   more. This is asked of every call except that of a declaration with all its arguments and with a body that was checked: of a parameter, a
+   field, a lambda, the result of a call, a constructor, an axiom, an `extern`, and a builtin that is in no list
+   ([below](#what-has-no-body-that-was-checked)).
+   A call of a name that a `let` gave to a function which borrows needs the same, where one sees the type. `proc(n: i64) => fn(m: i64) => ..` is one
+   lambda. Its type is `proc(n: i64) -> (m: i64) -> i64`, and with `n` alone it waits for `m`.
 3. If the type of the result depends on parameters of the declaration, these are assumed to be without a function. If it depends on another
    variable that can be a type, the call is refused: one that a lambda binds, that was read from a field, that a proc gave, or of a loop.
    Nobody is asked what these become.
@@ -53,10 +57,16 @@ Both checkers ask this of the normal form, from the head down:
 | `match x { .. }` that waits for `x` | each arm is, and `x`, if `x` can hold a type |
 | `Eq.elim(.., h, t)` that waits for `h` | `t` is |
 | a data type | its arguments are, and its fields that are not ghost, with these arguments |
+| a data type that waits for more arguments | it is for all arguments |
+| `i64`, a builtin type | its arguments are |
+| an axiom, or what it gives | never |
 | a type function that does not unfold | its arguments are, and its body is if its parameters are |
 
 A field of a data type may have a type that an earlier field holds (`type Any : Type(1) { any(A: Type, x: A) }`). That is any type, so `Any` has
 a function in it. (Ghost fields count for the universe of a data type, `E2008`, so a value of one in `Type` holds no type.) A recursive type is without a function if nothing in it speaks against it.
+
+`D(a)` for a `type D(a: Bool, b: Bool)` is a type function. The fields with `a` alone are not the fields of any type, so the answer is no if it
+depends on the arguments. An axiom can be equal to the type of a function: `axiom F_is: Eq(Type, (n: i64) -> i64, F)`.
 
 The walk stops at an arrow and looks at each data type and type function once, if the answer does not depend on its arguments. Otherwise it
 looks at 10,000 parts at most, and then takes it that there is a function.
@@ -100,16 +110,35 @@ declaration by its name with at least this argument, because without it the name
 asked. It holds there for the same reason, one call further out, and the chain ends at `main` or at a proof, where no variable is left. For every other
 variable the call was refused. A call in a proof, in a type or for a ghost argument does not run and is not asked.
 
-**Builtins** have no body. `fun.new` and `fun.once` keep the function that they are given, and `fun.call` and `fun.run` give back what it gives. The
-last two are declarations that are given a function as an argument and have an `R` as their result, so 1 is asked where they are called. A
-test fails when there is another builtin that takes a function.
-
 **Interfaces** are parameters that are given functions. A member with an assumption is used as a value where the instance is made, and refused
-there. `compile fn` puts one function in the place of another with the same type after both were checked; the other one is
-checked at its own calls.
+there.
 
 **The checker in Vow** ([`self.md`](self.md)) does not read the list. It has a rule of its own, which takes no function type for a type variable that
 could hide one. A generic function that needs the list it does not judge, and it says of what calls it that this rests on a function that was not judged.
+
+## What has no body that was checked
+
+Rule 2 trusts a declaration because its own body went through the rules. This is all that has no such body:
+
+- **Builtins** are trusted only if they are in a list, and each checker has its own: `Array.get`, `vec.at` and `arc.at`. Their result is of a type
+  that they do not know, and it is an element. An element was made before it was put in, and a function that borrows is refused there, so it
+  holds nothing. `fun.call` and `fun.run` have such a result, too, and are in no list: the function that is stored
+  in a `fun.Proc` can wait for more and hold the environment or the argument. All others give a number, a text or a data type, which is
+  no function. `what_is_known_of_each_builtin` in `crates/recheck/tests/hidden.rs` calls each of the library with a `T`, and fails when one is new
+  that gives a `T` or is given a function.
+- **Builtins that are given a function**: `fun.new` and `fun.once` keep it, and give a `fun.Proc` or a `fun.Once`. `task.threads` gives `Unit`. A function
+  that borrows is refused as their argument. A declaration around them can hand it on, and the build looks at that.
+- **Externs** are never trusted. Programs with one that gives a function or a `T` are not built (`E3014`), so nothing is lost.
+- **Axioms** are never trusted, as a function or as a type. A call of one has the number of arguments that its type shows. No program runs one (`E3008`).
+- **Constructors** keep all that they are given. Their value is of a data type and no function itself, which is enough for 2. A function that borrows
+  is refused as their argument.
+- **`compile fn`** lets `g` run where a program says `f`, and callers were asked for what `f` assumes. So each assumption of `g` has to be one of `f`
+  (`E2720`, `E2721`), for the same parameter and at least as strong. With a second lemma about `g` the same holds once more.
+- **What the compiler writes** has a body, and it is checked like one that somebody wrote: what a `derive` makes and the members of an instance.
+- **`provide`** gives lambdas names with `let`, and the procs in it are given these as arguments. So 1 and 2 are asked as everywhere.
+- **`spawn`** starts a call, of which 1, 2 and 4 are asked. Its result is `Unit`.
+- **Lemmas** that the kernel makes (`f.unfold`) are proofs, and do not run.
+- **A member of a group** that is not checked yet is trusted while the others are checked. If its own body is wrong the whole group is refused.
 
 ## What stays with the build
 
@@ -121,15 +150,18 @@ known are `E3003`.
 ## Right programs that are refused
 
 - A lambda with a type of its own that calls something with what it owns: `fn(ghost R: Type, s: Str, to: (s: Str) -> R) => to(s)`. Nobody can be
-  asked for `R`. Give it a name, so that it is a declaration.
+  asked for `R`. Give it a name, so that it is a declaration. The message says so.
 - A generic function with an assumption, as an argument for a parameter that is a function for all types.
 - A call of this kind in a loop with a type as its variable, also if that is always a number.
 - `vec.fold(i64, (n: i64) -> i64, v, ..)`: the step of `vec.fold` borrows an element, of which its body does not know that it is a number.
-- A type with more than 10,000 parts.
+- `fun.call` and `fun.run` with the type of a function for the result, also if that function holds nothing.
+- An axiom as such a type, also if it is equal to `i64`, and `D(a)` where another argument would bring a function.
+- A `compile fn` from a function that assumes nothing to one that does, also if all its callers use numbers.
+- A type with more than 10,000 parts. The message says so.
 
 ## How it was tried
 
 `crates/recheck/tests/hidden.rs` makes random generic programs, all well typed, in which functions that borrow are handed on behind types that the
 code between does not know. Each is run by a small interpreter that knows which texts were freed. In 90,000 of them none that
-reads or frees such a text was accepted by either checker; 26,000 were of this kind. `hidden.txt` has 220 programs by hand. Those that are
+reads or frees such a text was accepted by either checker; 26,000 were of this kind. `hidden.txt` has 266 programs by hand. Those that are
 refused are accepted when the function borrows nothing, where there is such a form.

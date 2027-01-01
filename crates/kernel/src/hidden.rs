@@ -24,6 +24,7 @@ use crate::Env;
 const SHOWN: usize = 200;
 
 /// How many parts of a type are looked at. One with more may have a function in it. (Written out a type can have 2^n of them.)
+/// The number is in a message of `what_else`, too.
 const PARTS: usize = 10_000;
 
 /// The parameters of a declaration that have to be without a function, for a type to be; nothing if it is not, or nobody can say.
@@ -65,11 +66,13 @@ struct Look<'a, 'g> {
     /// The data types that are looked into with these arguments.
     open: Vec<(Name, Vec<V>)>,
     parts: usize,
+    /// A variable was met that may be any type and is no parameter of the declaration.
+    unknown: bool,
 }
 
 impl<'a, 'g> Look<'a, 'g> {
     fn new(ck: &'a Checker<'g>, ctx: &'a Ctx, what: NoFunction) -> Look<'a, 'g> {
-        Look { ck, ctx, what, whole: false, under: Vec::new(), needs: Vec::new(), open: Vec::new(), parts: 0 }
+        Look { ck, ctx, what, whole: false, under: Vec::new(), needs: Vec::new(), open: Vec::new(), parts: 0, unknown: false }
     }
 
     fn depth(&self) -> usize {
@@ -168,7 +171,10 @@ impl<'a, 'g> Look<'a, 'g> {
         if self.whole || !self.has_types(&ty) {
             return true;
         }
-        let Some(param) = u32::try_from(l).ok().filter(|_| l < self.ck.params) else { return false };
+        let Some(param) = u32::try_from(l).ok().filter(|_| l < self.ck.params) else {
+            self.unknown = true;
+            return false;
+        };
         if !self.needs.contains(&param) {
             self.needs.push(param);
         }
@@ -247,6 +253,10 @@ impl<'a, 'g> Look<'a, 'g> {
         if self.ck.ev.g.holds(name, self.what, || self.ck.alone(self.what, &data.params, |look, env| look.each_field(data, env))) {
             return true;
         }
+        // Of a type that waits for more arguments, as `D(a)` where `D(a, b)` is a type, nobody knows what they will be.
+        if args.len() < data.params.len() {
+            return false;
+        }
         self.open.push((name.clone(), args.to_vec()));
         let found = self.each_field(data, args);
         self.open.pop();
@@ -307,6 +317,20 @@ impl Checker<'_> {
         found
     }
 
+    /// What to do where the type `v` is not `what`, if it is not because of a function that is seen in it.
+    pub(crate) fn what_else(&self, ctx: &Ctx, v: &V, what: NoFunction) -> Option<&'static str> {
+        let mut look = Look::new(self, ctx, what);
+        match look.free(v) {
+            false if look.parts > PARTS => {
+                Some("the type has more than 10,000 parts when it is written out, and the rest was not looked at; give its large parts a `type` of their own")
+            }
+            false if look.unknown => {
+                Some("a type that no parameter of a declaration stands for may be a function; make a declaration of this code, with the type as a parameter: `fn name(ghost T: Type, ..)`")
+            }
+            _ => None,
+        }
+    }
+
     /// The parameters of the global `name` of which its body assumes something, or may do so if it is not checked yet.
     pub(crate) fn assumed(&self, name: &str) -> Vec<(u32, Option<Assumed>)> {
         let Some(g) = self.ev.g.get(name) else { return Vec::new() };
@@ -349,7 +373,8 @@ impl Checker<'_> {
                     self.ev.quote_max(ctx.depth(), v, SHOWN).map_or_else(|| "a type too long to show".into(), |t| render(&t, &ctx.names))
                 };
                 let value = given.map(|(v, _)| show(v));
-                let d = refused(name, self.ev.g.get(name).and_then(|g| g.decl.as_deref()), *a, value, span);
+                let why = given.and_then(|(v, _)| self.what_else(ctx, v, a.what));
+                let d = refused(name, self.ev.g.get(name).and_then(|g| g.decl.as_deref()), *a, value, span, why);
                 self.ownership(d);
             } else if itself.iter().chain(&inside).any(|n| !n.is_empty()) {
                 self.claims.push(Claim { of: Wants::Known(a.what), itself, inside, at: span });
@@ -367,7 +392,8 @@ impl Checker<'_> {
 }
 
 /// The type `value` is given at `span` for a parameter of `name` for which the body assumes `a`; or none is, and the function is a value.
-fn refused(name: &str, decl: Option<&Decl>, a: Assumed, value: Option<String>, span: Span) -> Diag {
+/// `why`: what to do, if `what_else` knows.
+fn refused(name: &str, decl: Option<&Decl>, a: Assumed, value: Option<String>, span: Span, why: Option<&str>) -> Diag {
     let f = decl.and_then(|d| d.fns().find(|f| *f.name == *name));
     let param = f.and_then(|f| f.params.get(a.param as usize)).map_or("_", |p| &p.name);
     let without = match a.what {
@@ -378,7 +404,7 @@ fn refused(name: &str, decl: Option<&Decl>, a: Assumed, value: Option<String>, s
     let (msg, hint) = match &value {
         Some(_) => (
             format!("`{name}` is right only {without}, and this may be one"),
-            "give a type without a function: let the function that is given call what it gets, and return what comes out; or write this code for the function type itself",
+            why.unwrap_or("give a type without a function: let the function that is given call what it gets, and return what comes out; or write this code for the function type itself"),
         ),
         None => (format!("`{name}` is right only {without}, so it is no function for all types"), "write a function that calls it with a type"),
     };
@@ -428,7 +454,7 @@ impl Env {
             let needs = if want.what == NoFunction::Itself { &c.itself } else { &c.inside };
             if let (None, Some(f)) = (needs, at.get(&**name).map(|i| &members[*i])) {
                 let a = Assumed { param, ..want };
-                diags.push(refused(name, Some(&Decl::Fn(f.clone())), a, Some("a type that may be a function".into()), c.at));
+                diags.push(refused(name, Some(&Decl::Fn(f.clone())), a, Some("a type that may be a function".into()), c.at, None));
             }
         }
         match &self.ownership {

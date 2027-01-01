@@ -8,7 +8,7 @@
 
 use std::rc::Rc;
 
-use vow_core::builtins::PROC;
+use vow_core::builtins::{I64, PROC};
 use vow_core::{Arm, Assumed, DataDecl, Mult, Name, NoFunction, Param, Span, Term, TermRef};
 
 use crate::codes::E_OWN_FUNCTION;
@@ -65,7 +65,8 @@ fn has_types(m: &Machine, ctx: &mut Ctx, ty: &TermRef) -> R<bool> {
             Term::Global { name, .. } if &**name == PROC => false,
             Term::Global { name, .. } => match m.g.get(name).map(|g| &g.kind) {
                 Some(Kind::Data { decl, .. }) => level(decl.sort) > 0,
-                Some(Kind::DataPending | Kind::BuiltinType | Kind::Opaque) => false,
+                Some(Kind::DataPending | Kind::BuiltinType) => false,
+                Some(Kind::Opaque) if &**name == I64 => false,
                 _ => above(m, ctx, &ty)?,
             },
             _ => above(m, ctx, &ty)?,
@@ -169,9 +170,11 @@ impl<'m, 'g> Search<'m, 'g> {
             }
             Term::Global { name, .. } if &**name == PROC => self.all(&args)?,
             Term::Global { name, .. } => match self.m.g.get(name).map(|g| &g.kind) {
-                Some(Kind::Data { .. } | Kind::DataPending | Kind::BuiltinType | Kind::Opaque) if self.what == NoFunction::Itself => true,
+                // `i64`. Else it is an axiom: a type of which nothing is known, and that may be equal to the type of a function.
+                Some(Kind::Opaque) => &**name == I64,
+                Some(Kind::Data { .. } | Kind::DataPending | Kind::BuiltinType) if self.what == NoFunction::Itself => true,
                 Some(Kind::Data { decl, .. }) => self.each(&head, &args)? && self.data(decl, &args)?,
-                Some(Kind::DataPending | Kind::BuiltinType | Kind::Opaque | Kind::Ctor { .. }) => self.each(&head, &args)?,
+                Some(Kind::DataPending | Kind::BuiltinType | Kind::Ctor { .. }) => self.each(&head, &args)?,
                 Some(Kind::Fn { .. }) => self.each(&head, &args)? && self.type_function(name)?,
                 _ => false,
             },
@@ -262,6 +265,10 @@ impl<'m, 'g> Search<'m, 'g> {
         if for_all {
             return Ok(true);
         }
+        // What takes more arguments gives some data type, and which one depends on them.
+        if args.len() != decl.params.len() {
+            return Ok(false);
+        }
         self.opened.push(Opened { name: decl.name.clone(), args: Some((args.to_vec(), self.who.len())) });
         let found = self.fields(decl, args);
         self.opened.pop();
@@ -342,10 +349,17 @@ impl<'g, 'a> Owner<'g, 'a> {
     }
 
     /// Whether the value of the call `t` may have a function in it that was given to it.
-    pub(crate) fn may_give_back(&mut self, t: &TermRef, visible: bool) -> R<bool> {
+    pub(crate) fn may_give_back(&mut self, t: &TermRef) -> R<bool> {
         let (mut ctx, m) = self.context()?;
         let ty = type_of(m, &mut ctx, t)?;
-        Ok(!self.clean(&ty, NoFunction::Inside, visible)?)
+        Ok(!self.clean(&ty, NoFunction::Inside, false)?)
+    }
+
+    /// Whether the call `t` is seen to give a function.
+    pub(crate) fn gives_function(&mut self, t: &TermRef) -> R<bool> {
+        let (mut ctx, m) = self.context()?;
+        let ty = type_of(m, &mut ctx, t)?;
+        self.is_function_type(&ty, true)
     }
 
     /// Whether the type `ty` of the result of a call may be that of a function; `whole` if a declaration got all its arguments. Then only

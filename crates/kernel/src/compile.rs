@@ -2,12 +2,12 @@
 //!
 //! The lemma is checked as any other. What is looked at here is that its statement has this form, so that it is about each call of `f`
 //! there can be, and that `g` can stand where `f` stands: both are functions with a body, of the same type, whose arguments are
-//! passed in the same way. That no other lemma replaces `f`, and that `g` does not need `f`, is a question about
-//! the whole program, which `vow_lower` answers.
+//! passed in the same way, and `f` asks of its callers what `g` needs (`FnDecl::assumes`). That no other lemma replaces `f`, and that `g`
+//! does not need `f`, is a question about the whole program, which `vow_lower` answers.
 
 use std::rc::Rc;
 
-use vow_core::{Decl, Diag, FnDecl, FnKind, Name, Term, TermRef};
+use vow_core::{Assumed, Decl, Diag, FnDecl, FnKind, Name, NoFunction, Term, TermRef};
 
 use crate::codes::E_COMPILE;
 use crate::pretty::{render, unrefined};
@@ -54,6 +54,18 @@ impl Env {
         if passed(a) != passed(b) || a.lends != b.lends || a.params.len() != f.params.len() || !same {
             let message = format!("`{from}` and `{to}` have not the same type, or do not take their arguments in the same way");
             return refuse(message, "both need the same parameters, with `ghost` and `ref` at the same places, and the same result");
+        }
+        // Callers of `from` are asked only for what `from` assumes.
+        let asked = |w: &Assumed| a.assumes.iter().any(|h| h.param == w.param && h.what >= w.what);
+        if let Some(w) = b.assumes.iter().find(|w| !asked(w)) {
+            let param = b.params.get(w.param as usize).map_or("_", |p| &p.name);
+            let what = if w.what == NoFunction::Itself { "is no function type" } else { "has no function in it" };
+            let message =
+                format!("`{to}` is right only where `{param}` {what} (7.2, rule 9), and callers of `{from}` are not asked for that");
+            return refuse(
+                message,
+                &format!("change `{to}` so that it does not need this, or write both for the type that they are used with"),
+            );
         }
         Ok(())
     }

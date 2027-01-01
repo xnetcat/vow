@@ -153,7 +153,7 @@
  },
  {
   "program": "fn joiner(n: i64) -> (a: Str, ref b: Str) -> Str { Str.concat }\nfn bad(s: Str) -> i64 { let g = joiner(1)(s); 0 }\nproc main() -> i64 { 0 }",
-  "message": "prog.vow:2:43: error[E2509]: the result of this call is a function, which might keep this argument\n  |\n2 | fn bad(s: Str) -> i64 { let g = joiner(1)(s); 0 }\n  |                                           ^\n  = hint: a function value can be called any number of times; give it all its arguments"
+  "message": "prog.vow:2:43: error[E2509]: the result of this call is a function, which might keep this argument\n  |\n2 | fn bad(s: Str) -> i64 { let g = joiner(1)(s); 0 }\n  |                                           ^\n  = hint: let the call give a value that is no function, and write the function that uses it after the call"
  },
  {
   "program": "import \"std/vec.vow\";\ntype P : Own { p(name: Str) }\nfn drop_p(x: P) -> Unit { match x { p(name) => Str.drop(name) } }\nproc bad(x: P) -> i64 {\n  Str.len(x.name)\n}\nproc main() -> i64 { 0 }",

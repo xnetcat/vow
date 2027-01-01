@@ -482,6 +482,24 @@ fn random_declarations_round_trip() {
     }
 }
 
+/// A declaration that stands at another place has no position left of the one before, in what its types were found to assume either.
+#[test]
+fn a_declaration_moves_with_all_its_positions() {
+    let mut rng = Rng(0x51_7cc1_b727_220a);
+    let (from, to) = (Span::new(2, 0, u32::MAX), Span::new(77, 11, 12));
+    let mut assumed = 0;
+    for _ in 0..2000 {
+        let d = rng.decl();
+        assumed += d.fns().map(|f| f.assumes.len()).sum::<usize>();
+        let all = format!("{:?}", vow_core::place::at(&d, to));
+        let (spans, moved) = (all.matches("Span { file: ").count(), all.matches("Span { file: 77, start: 11, end: 12 }").count());
+        assert_eq!(spans, moved, "{all}");
+        let other = format!("{:?}", vow_core::place::in_file(&d, from.file, to.file, 5));
+        assert!(!other.contains("Span { file: 2,"), "{other}");
+    }
+    assert!(assumed > 50, "{assumed}");
+}
+
 #[test]
 fn every_elaborated_fixture_declaration_round_trips() {
     let mut n = 0;

@@ -49,10 +49,10 @@ fn bad(p: Pack, k: (h: $F) -> W(p), use: (x: W(p)) -> i64) -> i64 { $<k($L); W(p
 
 #### Functions that are kept, called by generic code
 fn nothing(e: Unit) -> Unit { e }
-//// refused fun.Proc gives T, generic calls it with L
+//// refused: alone fun.Proc gives T, generic calls it with L
 proc g(ghost T: Type, ref p: fun.Proc($F, T), use: (r: T) -> i64) -> i64 { let s = Str.from_i64(1); let r: T = fun.call($F, T, p, $L); Str.drop(s); use(r) }
 proc run() -> i64 { let p = fun.new(Unit, $F, $F, Unit.unit, proc(ref e: Unit, f: $F) => f, nothing); let n = g($F, p, $U); fun.drop($F, $F, p); n }
-//// refused fun.Once gives T
+//// refused: alone fun.Once gives T
 proc g(ghost T: Type, p: fun.Once($F, T), use: (r: T) -> i64) -> i64 { let s = Str.from_i64(1); let r: T = fun.run($F, T, p, $L); Str.drop(s); use(r) }
 proc run() -> i64 { g($F, fun.once(Unit, $F, $F, Unit.unit, proc(e: Unit, f: $F) => f, nothing), $U) }
 //// refused: alone direct
@@ -66,7 +66,7 @@ proc run() -> i64 { let p = fun.new(Unit, Str, i64, Unit.unit, proc(ref e: Unit,
 //// ok hidden proc in field of generic data
 type Box : Own { box(p: fun.Proc($F, i64)) }
 proc g(ghost T: Type, ref p: fun.Proc($F, T), use: (r: T) -> i64) -> i64 { let c: proc(f: $F) -> T = proc(f: $F) => fun.call($F, T, p, f); let s = Str.from_i64(1); let r: T = c($L); Str.drop(s); use(r) }
-//// refused fn from value type: T via ref Proc inside list-like data
+//// refused: alone fn from value type: T via ref Proc inside list-like data
 type Row(T: Type) : Own { row(p: fun.Proc($F, T)) }
 proc g(ghost T: Type, ref q: Row(T), use: (r: T) -> i64) -> i64 { match q { row(p) => { let s = Str.from_i64(1); let r: T = fun.call($F, T, p, $L); Str.drop(s); use(r) } } }
 fn freep(r: Row($F), d: (p: fun.Proc($F, $F)) -> Unit) -> Unit { match r { row(p) => d(p) } }
@@ -77,18 +77,18 @@ proc g(ghost T: Type, ref tx: chan.Sender($F), ref rx: chan.Receiver(T), use: (r
 #### The same through other generic code
 fn nothing(e: Unit) -> Unit { e }
 proc h(ghost T: Type, ref p: fun.Proc($F, T), f: $F) -> T { fun.call($F, T, p, f) }
-//// refused wrapper then generic
+//// refused: alone wrapper then generic
 proc g(ghost T: Type, ref p: fun.Proc($F, T), use: (r: T) -> i64) -> i64 { let s = Str.from_i64(1); let r: T = h(T, p, $L); Str.drop(s); use(r) }
 proc run() -> i64 { let p = fun.new(Unit, $F, $F, Unit.unit, proc(ref e: Unit, f: $F) => f, nothing); let n = g($F, p, $U); fun.drop($F, $F, p); n }
 //// refused: alone direct wrapper with T = F
 proc run() -> i64 { let p = fun.new(Unit, $F, $F, Unit.unit, proc(ref e: Unit, f: $F) => f, nothing); let s = Str.from_i64(1); let r: $F = h($F, p, $L); Str.drop(s); fun.drop($F, $F, p); r(1) }
-//// refused wrapper Once
+//// refused: alone wrapper Once
 proc h1(ghost T: Type, p: fun.Once($F, T), f: $F) -> T { fun.run($F, T, p, f) }
 proc g(ghost T: Type, p: fun.Once($F, T), use: (r: T) -> i64) -> i64 { let s = Str.from_i64(1); let r: T = h1(T, p, $L); Str.drop(s); use(r) }
 proc run() -> i64 { g($F, fun.once(Unit, $F, $F, Unit.unit, proc(e: Unit, f: $F) => f, nothing), $U) }
 //// refused: alone T is Str -> Str, linear arg
 fn cat(a: Str) -> (b: Str) -> Str { fn(b: Str) => b }
-//// refused from a type T in hidden Row
+//// refused: alone from a type T in hidden Row
 type Row(T: Type) : Own { row(p: fun.Proc($F, T)) }
 proc g(ghost T: Type, ref q: Row(T), use: (r: T) -> i64) -> i64 { match q { row(p) => { let s = Str.from_i64(1); let r: T = h(T, p, $L); Str.drop(s); use(r) } } }
 proc run() -> i64 { let p = Row.row($F, fun.new(Unit, $F, $F, Unit.unit, proc(ref e: Unit, f: $F) => f, nothing)); let n = g($F, p, $U); match p { row(q) => fun.drop($F, $F, q) }; n }
@@ -386,7 +386,7 @@ fn run(ref v: vec.Vec(Hold)) -> i64 { h(Hold, v, fn(f: $F, x: Hold) => x, Hold.h
 proc h(ghost T: Type, ref p: fun.Proc($F, Box(T)), f: $F) -> Box(T) { fun.call($F, Box(T), p, f) }
 proc g(ghost T: Type, ref p: fun.Proc($F, Box(T)), use: (r: T) -> i64) -> i64 $<h(T, p, $L); Box(T); match r { box(x) => use(x) }>$
 proc run(ref p: fun.Proc($F, Box($F))) -> i64 { g($F, p, $U) }
-//// refused Proc whose argument is Hold
+//// refused: alone Proc whose argument is Hold
 proc h(ghost T: Type, ref p: fun.Proc(Hold, T), f: $F) -> T { fun.call(Hold, T, p, Hold.hold(f)) }
 proc g(ghost T: Type, ref p: fun.Proc(Hold, T), use: (r: T) -> i64) -> i64 $<h(T, p, $L); T; use(r)>$
 proc run(ref p: fun.Proc(Hold, $F)) -> i64 { g($F, p, $U) }
@@ -405,7 +405,7 @@ fn Od(n: i64) -> Type decreases n { if n <= 0 { $F } else { Ev(n - 1) } }
 fn run(n: i64, k: (f: $F) -> Ev(n), u: (x: Ev(n)) -> i64) -> i64 { keep(Ev(n), k, u) }
 
 #### Whole programs that the review found
-//// refused a stored function that is not known
+//// refused: alone a stored function that is not known
 fn nothing(e: Unit) -> Unit { e }
 proc h(ghost T: Type, ref p: fun.Proc($F, T), f: $F) -> T { fun.call($F, T, p, f) }
 proc g(ghost T: Type, ref p: fun.Proc($F, T), use: (r: T) -> i64) -> i64 {
@@ -1047,3 +1047,206 @@ fn good() -> i64 { Go.go(fn(f: $F) => Box.box(i64, f(1)), fn(h: Box(i64)) => mat
 fn keep(ghost T: Type, k: (f: $F) -> T, use: (r: T) -> i64) -> i64 { let s = Str.from_i64(1); let r = k($L); Str.drop(s); use(r) }
 fn no(ghost T: Type, k: (f: $F) -> T, use: (r: T) -> i64) -> i64 { 0 }
 fn good(b: Bool) -> i64 { (match b { true => keep(i64), false => no(i64) })(fn(f) => f(1), fn(r) => r) }
+
+#### Type functions that wait for more
+fn keep(ghost G: (b: Bool) -> Type, k: (f: $F) -> G(true), use: (r: G(true)) -> i64) -> i64 $<k($L); G(true); use(r)>$
+//// refused a data type with a part of its arguments
+type D(a: Bool, b: Bool) { d(x: if b { $F } else { i64 }) }
+fn bad() -> i64 { keep(D(false), fn(f) => D.d(false, true, f), fn(x) => match x { d(f) => f(1) }) }
+//// refused the same, and the argument that is there says it
+type D(a: Bool, b: Bool) { d(x: if a { $F } else { i64 }) }
+fn bad() -> i64 { keep(D(true), fn(f) => D.d(true, true, f), fn(x) => match x { d(f) => f(1) }) }
+//// refused the same as a lambda
+type D(a: Bool, b: Bool) { d(x: if b { $F } else { i64 }) }
+fn bad() -> i64 { keep(fn(b: Bool) => D(false, b), fn(f) => D.d(false, true, f), fn(x) => match x { d(f) => f(1) }) }
+//// refused an alias of it
+type D(a: Bool, b: Bool) { d(x: if b { $F } else { i64 }) }
+fn E(a: Bool) -> (b: Bool) -> Type { D(a) }
+fn bad() -> i64 { keep(E(false), fn(f) => D.d(false, true, f), fn(x) => match x { d(f) => f(1) }) }
+//// refused an alias with a part of its arguments
+type D(a: Bool, b: Bool) { d(x: if b { $F } else { i64 }) }
+fn E(a: Bool, b: Bool) -> Type { D(a, b) }
+fn bad() -> i64 { keep(E(false), fn(f) => D.d(false, true, f), fn(x) => match x { d(f) => f(1) }) }
+//// refused a type function with a part of its arguments
+fn E(a: Bool, b: Bool) -> Type { if b { $F } else { i64 } }
+fn bad() -> i64 { keep(E(false), fn(f) => f, fn(f) => f(1)) }
+//// refused a recursive one, which is not unfolded
+type N { z, s(n: N) }
+fn E(n: N, b: Bool) -> Type { match n { z => if b { $F } else { i64 }, s(m) => E(m, b) } }
+fn to(n: N, f: $F) -> E(n, true) { match n as m returns E(m, true) { z => f, s(m) => to(m, f) } }
+fn of(n: N, x: E(n, true)) -> i64 { (match n as m returns (x: E(m, true)) -> i64 { z => fn(f: $F) => f(1), s(m) => fn(x: E(m, true)) => of(m, x) })(x) }
+fn bad(n: N) -> i64 { keep(E(n), fn(f) => to(n, f), fn(x) => of(n, x)) }
+//// refused inside of another type
+type D(a: Bool, b: Bool) { d(x: if b { $F } else { i64 }) }
+type At(G: (b: Bool) -> Type) { at(x: G(true)) }
+fn in(ghost T: Type, k: (f: $F) -> T, use: (r: T) -> i64) -> i64 $<k($L); T; use(r)>$
+fn bad() -> i64 { in(At(D(false)), fn(f) => At.at(D(false), D.d(false, true, f)), fn(x) => match x { at(d) => match d { d(f) => f(1) } }) }
+//// ok a data type without a function with all others
+type D(a: Bool, b: Bool) { d(x: if b { Bool } else { i64 }) }
+fn good() -> i64 { keep(D(false), fn(f) => D.d(false, true, i64.lt(f(1), 2)), fn(x) => match x { d(b) => if b { 1 } else { 0 } }) }
+//// ok an alias with a part of its arguments
+fn E(a: Bool, b: Bool) -> Type { if b { Bool } else { i64 } }
+fn good() -> i64 { keep(E(false), fn(f) => i64.lt(f(1), 2), fn(b) => if b { 1 } else { 0 }) }
+
+#### Type functions of types that wait for more
+fn no(A: Type) -> Type { i64 }
+fn id(A: Type) -> Type { A }
+fn keep(ghost G: (F: (A: Type) -> Type) -> Type, k: (f: $F) -> G(id), use: (x: G(id)) -> i64) -> i64 $<k($L); G(id); use(r)>$
+//// refused the missing one makes a function
+type D(E: (A: Type) -> Type, F: (A: Type) -> Type) { d(x: F($F)) }
+fn bad() -> i64 { keep(D(no), fn(f) => D.d(no, id, f), fn(x) => match x { d(f) => f(1) }) }
+//// ok it is given no function
+type D(E: (A: Type) -> Type, F: (A: Type) -> Type) { d(x: F(i64)) }
+fn good() -> i64 { keep(D(no), fn(f) => D.d(no, id, f(1)), fn(x) => match x { d(n) => n }) }
+
+#### What was never checked, as it has no body
+fn nothing(e: Unit) -> Unit { e }
+//// refused: alone a stored function gives back a part of itself
+proc g(ghost T: Type, p: fun.Proc(i64, T), use: (x: T) -> i64) -> i64 { let r = fun.call(i64, T, p, 1); fun.drop(i64, T, p); use(r) }
+proc run() -> i64 {
+  g($F, fun.new(Str, i64, $F, Str.from_i64(7), fn(ref e: Str, a: i64, n: i64) => Str.len(e) + a + n, fn(e: Str) => Str.drop(e)), $U)
+}
+//// refused: alone and with one caller more
+proc g(ghost T: Type, ref p: fun.Proc(i64, T)) -> T { fun.call(i64, T, p, 1) }
+proc h(ghost T: Type, p: fun.Proc(i64, T), use: (x: T) -> i64) -> i64 { let r = g(T, p); fun.drop(i64, T, p); use(r) }
+proc run() -> i64 {
+  h($F, fun.new(Str, i64, $F, Str.from_i64(7), fn(ref e: Str, a: i64, n: i64) => Str.len(e) + a + n, fn(e: Str) => Str.drop(e)), $U)
+}
+//// refused: alone a function that runs once holds what it was given
+proc g(ghost T: Type, p: fun.Once(Str, T), use: (x: T) -> i64) -> i64 { let r = fun.run(Str, T, p, "b"); use(r) + use(r) }
+proc run() -> i64 {
+  g($F, fun.once(Unit, Str, $F, Unit.unit, fn(e: Unit, a: Str, n: i64) => { let l = Str.len(a); Str.drop(a); l + n }, nothing), $U)
+}
+//// refused: alone where one sees it
+proc run() -> i64 {
+  let p = fun.new(Str, i64, $F, Str.from_i64(7), fn(ref e: Str, a: i64, n: i64) => Str.len(e) + a + n, fn(e: Str) => Str.drop(e));
+  let r = fun.call(i64, $F, p, 1); fun.drop(i64, $F, p); r(1)
+}
+//// ok what they give is a number
+proc g(ghost T: Type, p: fun.Proc(i64, T), use: (x: T) -> i64) -> i64 { let r = fun.call(i64, T, p, 1); fun.drop(i64, T, p); use(r) }
+proc run() -> i64 { g(i64, fun.new(Str, i64, i64, Str.from_i64(7), fn(ref e: Str, a: i64) => Str.len(e) + a, fn(e: Str) => Str.drop(e)), fn(n) => n) }
+//// ok an element of a vector, which is a function
+fn first(ghost T: Type, v: vec.Vec(T), d: T) -> T { if 0 < vec.len(v) { let r = vec.at(v, 0); vec.drop(v); r } else { vec.drop(v); d } }
+fn good() -> i64 { first($F, vec.push(vec.new($F), fn(n: i64) => n), fn(n: i64) => n)(1) }
+//// refused: alone but not one that borrows
+fn bad(ref s: Str) -> i64 { let v = vec.push($F, vec.new($F), $L); let n = vec.len(v); vec.drop(v); n }
+//// refused an axiom that is equal to the type of a function
+axiom F: Type;
+axiom F_is: Eq(Type, $F, F);
+fn keep(ghost T: Type, k: (f: $F) -> T, use: (x: T) -> i64) -> i64 $<k($L); T; use(r)>$
+fn to(f: $F) -> F { Eq.elim(Type, $F, F, fn(X: Type, e: Eq(Type, $F, X)) => X, F_is, f) }
+fn of(x: F) -> i64 { Eq.elim(Type, $F, F, fn(X: Type, e: Eq(Type, $F, X)) => (x: X) -> i64, F_is, fn(f: $F) => f(1))(x) }
+fn bad() -> i64 { keep(F, to, of) }
+//// refused an axiom that gives a type
+axiom F: (n: i64) -> Type;
+fn keep(ghost T: Type, k: (f: $F) -> T, use: (x: T) -> i64) -> i64 $<k($L); T; use(r)>$
+fn bad(to: (f: $F) -> F(1), use: (x: F(1)) -> i64) -> i64 { keep(F(1), to, use) }
+//// refused an axiom that has a type in it
+type Ty : Type(1) { ty(A: Type) }
+axiom t: Ty;
+fn El(t: Ty) -> Type { match t { ty(A) => A } }
+fn keep(ghost T: Type, k: (f: $F) -> T, use: (x: T) -> i64) -> i64 $<k($L); T; use(r)>$
+fn bad(to: (f: $F) -> El(t), use: (x: El(t)) -> i64) -> i64 { keep(El(t), to, use) }
+//// refused one of a type that is an axiom itself
+axiom U: Type(1);
+type D(u: U) { d(x: i64) }
+fn keep(ghost T: Type, k: (f: $F) -> T, use: (x: T) -> i64) -> i64 $<k($L); T; use(r)>$
+fn bad(ghost u: U, to: (f: $F) -> D(u), use: (x: D(u)) -> i64) -> i64 { keep(D(u), to, use) }
+fn run() -> i64 { let n = 0; n }
+axiom u: U;
+fn worse(to: (f: $F) -> D(u), use: (x: D(u)) -> i64) -> i64 { bad(u, to, use) }
+//// refused: alone an axiom that is called with a text
+axiom m: (ghost T: Type, ref s: Str) -> T;
+fn bad() -> i64 { let s = Str.from_i64(1); let g = m($F, s); Str.drop(s); g(1) }
+//// refused: alone the same behind a type
+axiom m: (ghost T: Type, ref s: Str) -> T;
+fn g(ghost T: Type, use: (x: T) -> i64) -> i64 { let s = Str.from_i64(1); let r = m(T, s); Str.drop(s); use(r) }
+fn bad() -> i64 { g($F, $U) }
+//// ok an axiom that gives a number
+axiom m: (ghost T: Type, ref s: Str) -> T;
+fn good() -> i64 { let s = Str.from_i64(1); let n = m(i64, s); Str.drop(s); n }
+
+#### Functions in a `let` that give a value
+type Box(T: Type) { box(x: T) }
+//// ok with a function that borrows nothing
+fn good() -> i64 {
+  let s = Str.from_i64(1);
+  let g = fn(n: i64) => { let k = Str.len(s); Box.box($F, fn(m: i64) => m + k + n) };
+  let b = g(1); Str.drop(s); match b { box(f) => f(1) }
+}
+//// ok with a type that the code does not know
+fn g(ghost T: Type, k: (n: i64) -> T, use: (x: T) -> i64) -> i64 {
+  let s = Str.from_i64(1); let h = fn(n: i64) => k(Str.len(s) + n); let r = h(1); Str.drop(s); use(r)
+}
+fn good() -> i64 { g($F, fn(k) => fn(n: i64) => k + n, $U) }
+//// refused with one that borrows
+fn bad() -> i64 {
+  let s = Str.from_i64(1);
+  let g = fn(n: i64) => Box.box($F, $L);
+  let b = g(1); Str.drop(s); match b { box(f) => f(1) }
+}
+//// refused which it got from generic code
+fn hand(ghost T: Type, k: (f: $F) -> T, f: $F) -> T { k(f) }
+fn bad() -> i64 {
+  let s = Str.from_i64(1);
+  let g = fn(n: i64) => hand(Box($F), fn(f) => Box.box($F, f), $L);
+  let b = g(1); Str.drop(s); match b { box(f) => f(1) }
+}
+//// refused with a proc that gives a lambda, which are one
+proc bad() -> i64 { let s = Str.from_i64(1); let g: proc(n: i64) -> $F = proc(n: i64) => $L; let h = g(1); Str.drop(s); h(1) }
+//// refused the same behind another name
+proc bad() -> i64 {
+  let s = Str.from_i64(1); let h = { let g: proc(n: i64) -> $F = proc(n: i64) => $L; let k = g; k(1) }; Str.drop(s); h(1)
+}
+//// refused the same as an operation of a service
+service Ask { ask(n: i64) -> $F }
+proc bad() -> i64 { let s = Str.from_i64(1); let h = provide Ask { ask(k) => $L } { Ask.ask(1) }; Str.drop(s); h(1) }
+//// refused the same where the type is computed
+type Ty : Type(1) { ty(A: Type) }
+fn El(t: Ty) -> Type { match t { ty(A) => A } }
+proc bad() -> i64 { let s = Str.from_i64(1); let g: proc(n: i64) -> El(Ty.ty($F)) = proc(n: i64) => $L; let h: $F = g(1); Str.drop(s); h(1) }
+//// refused one that an equation makes a `T`
+proc bad(ghost T: Type, ghost e: Eq(Type, $F, T), use: (x: T) -> i64) -> i64 {
+  let s = Str.from_i64(1);
+  let g: proc(n: i64) -> T = proc(n: i64) => Eq.elim(Type, $F, T, fn(X: Type, e: Eq(Type, $F, X)) => X, e, $L);
+  let r = g(1); Str.drop(s); use(r)
+}
+//// refused: alone the same in a declaration
+proc hold(ghost T: Type, ghost e: Eq(Type, $F, T), ref s: Str) -> T { Eq.elim(Type, $F, T, fn(X: Type, e: Eq(Type, $F, X)) => X, e, fn(n: i64) => Str.len(s) + n) }
+proc bad() -> i64 { let s = Str.from_i64(1); let r = hold($F, refl(Type, $F), s); Str.drop(s); r(1) }
+//// ok a proc that gives a number
+proc good() -> i64 { let s = Str.from_i64(1); let g: proc(n: i64) -> i64 = proc(n: i64) => Str.len(s) + n; let h = g(1); Str.drop(s); h }
+//// ok a service whose operation gives a type that is not known
+service Ask(T: Own) { ask(n: i64) -> T }
+proc hand(ghost T: Type) -> T needs Ask(T) { Ask.ask(1) }
+proc good(ghost T: Type, k: (n: i64) -> T, use: (x: T) -> i64) -> i64 {
+  let s = Str.from_i64(1); let r = provide Ask(T) { ask(n) => k(Str.len(s) + n) } { Ask.ask(2) }; Str.drop(s); use(r)
+}
+//// refused: alone that is called with less than it has
+fn bad() -> i64 { let s = Str.from_i64(1); let g = fn(n: i64, m: i64) => Str.len(s) + m + n; let h = g(1); Str.drop(s); h(1) }
+
+#### Functions that say something about a text and do not use it
+type Box(T: Type) { box(x: T) }
+fn hand(ghost T: Type, k: (n: i64) -> T) -> T { k(1) }
+fn lost(ghost n: i64, m: i64) -> i64 { m }
+//// ok in a ghost let
+fn good(ref s: Str) -> i64 { let b = hand(Box($F), fn(n) => { ghost let k = Str.len(s); Box.box($F, fn(m) => m + n) }); match b { box(f) => f(1) } }
+//// ok as a ghost argument
+fn good(ref s: Str) -> i64 { let b = hand(Box($F), fn(n) => { let k = lost(Str.len(s), n); Box.box($F, fn(m) => m + k) }); match b { box(f) => f(1) } }
+//// ok as a ghost argument of a parameter
+fn good(ref s: Str, g: (ghost k: i64, n: i64) -> i64) -> i64 {
+  let b = hand(Box($F), fn(n) => { let k = g(Str.len(s), n); Box.box($F, fn(m) => m + k) }); match b { box(f) => f(1) }
+}
+//// ok in a proof
+fn good(ref s: Str) -> i64 {
+  let b = hand(Box($F), fn(n) => { ghost let e = refl(i64, Str.len(s)); Box.box($F, fn(m) => m + n) }); match b { box(f) => f(1) }
+}
+//// ok in a function with a name
+fn good(ref s: Str) -> i64 {
+  let g = fn(n: i64) => { ghost let k = Str.len(s); Box.box($F, fn(m) => m + n) };
+  let b = hand(Box($F), g); match b { box(f) => f(1) }
+}
+//// refused: alone in a let that runs
+fn bad(ref s: Str) -> i64 { let b = hand(Box($F), fn(n) => { let k = Str.len(s); Box.box($F, fn(m) => m + k) }); match b { box(f) => f(1) } }
+//// refused: alone as an argument that runs
+fn bad(ref s: Str) -> i64 { let b = hand(Box($F), fn(n) => { let k = lost(n, Str.len(s)); Box.box($F, fn(m) => m + k) }); match b { box(f) => f(1) } }
