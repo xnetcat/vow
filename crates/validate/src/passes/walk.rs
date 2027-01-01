@@ -1834,7 +1834,10 @@ impl<'a> Walk<'a> {
         if let Some(c) = self.claims.get(&q) {
             return if self.stands(c, n, o) { Some(c.clone()) } else { None };
         }
-        self.old.blocks[o as usize].params.contains(&q).then_some(Claim::Same(q))
+        // Also one that was made in the block, if this one goes on behind it.
+        Some(Claim::Same(q)).filter(|c| {
+            self.old.blocks[o as usize].params.contains(&q) || self.hints.at(n).is_some_and(|p| p.1 > 0) && self.stands(c, n, o)
+        })
     }
 
     /// Whether all that a claim names is known in front of these blocks, and is there what it was last.
@@ -2255,7 +2258,8 @@ impl<'a> Walk<'a> {
                 self.set(*p, of(&said));
             }
             for i in if *b == o { &block.insts[..end as usize] } else { &block.insts[..] } {
-                let known = i.results.iter().all(|r| same.iter().any(|(w, _)| w == r));
+                // One that a parameter stands for is made again, too, if it is not what it was on the first ways: how it is made says more than a name.
+                let known = i.results.iter().all(|r| same.iter().any(|(w, said)| w == r && !(looped && matches!(said, Known::Named(_)))));
                 if !known
                     && matches!(i.does, Does::Compute | Does::Copy | Does::Const(_) | Does::Secret(_) | Does::Held(_))
                     && i.stops.is_none()
@@ -2265,7 +2269,14 @@ impl<'a> Walk<'a> {
                     if pure {
                         let did = self.sem(true, i)?;
                         self.commit(true, i, &did);
-                        i.results.iter().for_each(|r| kept.values.push((*r, Known::Nothing)));
+                        for r in i.results.iter() {
+                            kept.values.push((*r, Known::Nothing));
+                            for q in params {
+                                if matches!(self.claim(n, *q, o), Some(Claim::Same(v)) if v == *r) {
+                                    self.val[*q as usize] = self.cur[*r as usize];
+                                }
+                            }
+                        }
                         continue;
                     }
                 }
@@ -2380,8 +2391,7 @@ impl<'a> Walk<'a> {
             let (ways, name): (Vec<T>, T) = places;
             let facts = &self.facts;
             let t = &mut self.t;
-            let are: Vec<T> =
-                arrivals.iter().zip(ways).map(|(a, at)| t.load(a.here.new, at, n, &|t, a, b| facts.apart(t, a, b))).collect();
+            let are: Vec<T> = arrivals.iter().zip(ways).map(|(a, at)| t.load(a.here.new, at, n, &|t, a, b| facts.apart(t, a, b))).collect();
             let all = are.iter().all(|x| *x == are[0]).then_some(are[0]);
             if let Some(val) = all.or_else(|| names.iter().find(|(ways, _)| *ways == are).map(|(_, name)| *name)) {
                 found.push((name, n, val));

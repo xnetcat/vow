@@ -891,9 +891,7 @@ fn what_both_have_has_the_same_size() {
 /// A check may be in front of a branch if each way that needs it has it next.
 #[test]
 fn a_check_goes_in_front_of_a_branch() {
-    let old = |one: &str, other: &str| {
-        format!("0: c = add b 0; if c = 0 1 : 2\n 1: {one}; jump 3\n 2: {other}; jump 3\n 3: ret a")
-    };
+    let old = |one: &str, other: &str| format!("0: c = add b 0; if c = 0 1 : 2\n 1: {one}; jump 3\n 2: {other}; jump 3\n 3: ret a");
     let new = "0: c = add b 0; fits a b; if c = 0 1 : 2\n 1: jump 3\n 2: jump 3\n 3: ret a";
     let was = [0, 1, 2, 3];
     // `a + 0` always fits.
@@ -908,7 +906,12 @@ fn a_check_goes_in_front_of_a_branch() {
     // The way that does not ask does not say that it fits.
     other(&old("d = add a 1", "fits a b").replace("c = 0", "c = 1"), &new.replace("c = 0", "c = 1"), &was, "");
     // The one that asks goes around for ever first.
-    other("0: if b = 0 1 : 2\n 1: ret a\n 2: if a < b 2 : 3\n 3: fits a b; ret a", "0: fits a b; if b = 0 1 : 2\n 1: ret a\n 2: if a < b 2 : 3\n 3: ret a", &was, "");
+    other(
+        "0: if b = 0 1 : 2\n 1: ret a\n 2: if a < b 2 : 3\n 3: fits a b; ret a",
+        "0: fits a b; if b = 0 1 : 2\n 1: ret a\n 2: if a < b 2 : 3\n 3: ret a",
+        &was,
+        "",
+    );
 }
 
 /// What cannot be equal behind a comparison.
@@ -1110,5 +1113,20 @@ fn a_word_that_both_ways_have_written_is_known_behind_them() {
     for (from, to) in [("store a 8", "store a 16"), ("store x 8 7;", "store x 8 7; store b 8 9;"), ("3 p: ", "3 p: store b 0 9; ")] {
         let old = old.replace(from, to);
         other(&old, &old.replace("y = load p 8; store b 16 y", "store b 16 7"), &was, "");
+    }
+}
+
+/// A parameter with the name of a value that the old graph has made in its block is that value, on ways that pass it in other words.
+#[test]
+fn what_is_passed_on_within_a_block_is_what_was_made_there() {
+    let old = "0: x = add a 1; store b 0 x; ret x";
+    let new = "0: if a = 5 1 : 2\n 1: jump 3 6\n 2: c = add a 1; jump 3 c\n 3 x: store b 0 x; ret x";
+    let with = |new: &str| {
+        let was = vec![Was::Block(0), Was::Nothing, Was::Nothing, Was::Behind(value("x"))];
+        check(&graph(old), &graph(new), &Said { was, ..Said::default() })
+    };
+    with(new).expect("it is the same");
+    for (from, to) in [("jump 3 6", "jump 3 5"), ("a = 5", "a = 6"), ("add a 1; jump", "add a 2; jump"), ("jump 3 c", "jump 3 a")] {
+        with(&new.replace(from, to)).expect_err("it stores something else");
     }
 }

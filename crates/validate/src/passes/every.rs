@@ -383,7 +383,11 @@ impl World {
                 let y = self.by(Whole::Mul, &y, if coin { k } else { k.wrapping_neg() });
                 let sum = self.whole(Whole::Add, &x, &y);
                 let sum = self.by(Whole::Add, &sum, few as u64);
-                if few < 10 { sum } else { self.whole(Whole::Add, &sum, &small) }
+                if few < 10 {
+                    sum
+                } else {
+                    self.whole(Whole::Add, &sum, &small)
+                }
             }
             28 => {
                 // The lowest bits of a quotient.
