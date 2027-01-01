@@ -137,3 +137,8 @@ the same steps, and what it fills in is the same when it is printed in full (com
   each is solved from nothing. It would have to keep what it found for the question before. That changes which steps are counted.
 - **The search for values that make a goal false** takes 9 % of the kernel's time for `read.vow`, where it took 69 %. It is made before each search for a proof.
 - **The first 20 declarations** of `read.vow` take 63 % of the kernel's time, 10 s of 15.7; `tt.Env.infer` takes 4.7 s, where it took 22.
+- **A `rec` group shares one budget** for the pass that finds what is kept (`limits_of` in `crates/kernel/src/kept.rs`), where each of its members has its own for everything else.
+- **Chains of declarations over two and three unknown types** are not among the random programs of `crates/recheck/tests/hidden.rs` yet. The generator of the review of #144
+  (`review/144/round3/random_hidden.rs` in the branch `review/144-files`) makes them. 20,000 of its programs found nothing here.
+- **`fuzz_long`** in `crates/recheck/tests/fuzz.rs`, which CI does not run, fails for one mutant of 100,000: the kernel accepts a changed `lt_irrefl` of `misc.vow`, and the second
+  checker refuses it with `E2602`. It did so before these changes, with the same counts in each class.
