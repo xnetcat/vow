@@ -597,3 +597,25 @@ fn what_was_assumed_first_is_looked_at_again() {
         assert_eq!(all && facts.renew(&mut t), is_there, "{hole:?}");
     }
 }
+
+/// The same is one term and something else another one, however many there are and however often the table was made larger.
+#[test]
+fn each_term_has_one_number() {
+    for room in [0, 1000] {
+        let mut t = Terms::new();
+        t.reserve(room);
+        let (x, y) = (t.leaf(), t.leaf());
+        let mut make = || -> Vec<T> {
+            let of = |k: u64| k.wrapping_mul(0x1_0000_0001) << (k % 7);
+            (1..5000).flat_map(|k| [t.plus(x, of(k)), t.plus(y, of(k)), t.op(Op::And, [x, y, T(k as u32)])]).collect()
+        };
+        let all = make();
+        assert_eq!(all, make());
+        let mut once = all.clone();
+        once.sort_unstable();
+        once.dedup();
+        // Some of the numbers that are added are there twice, in both halves alike.
+        let numbers: std::collections::BTreeSet<u64> = (1..5000u64).map(|k| k.wrapping_mul(0x1_0000_0001) << (k % 7)).collect();
+        assert_eq!(once.len(), 2 * numbers.len() + 4999);
+    }
+}

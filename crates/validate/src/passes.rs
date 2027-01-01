@@ -28,6 +28,7 @@ mod every;
 mod facts;
 #[cfg(test)]
 mod graphs;
+mod known;
 #[cfg(test)]
 mod large;
 #[cfg(test)]

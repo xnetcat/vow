@@ -1236,3 +1236,25 @@ fn a_branch_by_a_word_read_behind_a_store_in_other_words() {
     other(old, &new.replace("x = 0 1 : 2", "x = 0 2 : 1"), &was, "");
     other(old, &new.replace("x = load b 0", "x = load b 8"), &was, "");
 }
+
+/// A parameter of a loop that stands for a difference is that difference in each turn, and no number of its own.
+#[test]
+fn what_a_parameter_of_a_loop_stands_for_is_made_again() {
+    let old = "0: jump 1 0\n 1 i: d = sub b i; store a 0 d; store a 8 d; j = add i 1; if j < b 1 j : 2\n 2: ret i";
+    let new = "0: jump 1 0 b\n 1 i d: store a 0 d; x = sub b i; store a 8 x; j = add i 1; e = sub b j; if j < b 1 j e : 2\n 2: ret i";
+    let with = |new: &str| {
+        let was = vec![Was::Block(0), Was::Behind(value("d")), Was::Block(2)];
+        let claims = vec![(value("i"), Claim::Same(value("i"))), (value("d"), Claim::Same(value("d")))];
+        check(&graph(old), &graph(new), &Said { was, claims, ..Said::default() })
+    };
+    with(new).expect("it is the same");
+    for (from, to) in [
+        ("sub b j", "sub b i"),
+        ("sub b j", "add d 1"),
+        ("jump 1 0 b", "jump 1 0 a"),
+        ("x = sub b i", "x = sub b j"),
+        ("x = sub b i", "x = sub b a"),
+    ] {
+        with(&new.replace(from, to)).expect_err("it is another one");
+    }
+}

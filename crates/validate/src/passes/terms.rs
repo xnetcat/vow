@@ -11,6 +11,7 @@
 //! - A float is its bits. All that is no number counts as the same.
 //! - A word of memory is what was stored last at its address, or that word of the memory at an earlier point.
 
+use super::known::Known;
 use crate::meaning::{Lane, LaneOp, Real, RealOne, Whole};
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -219,7 +220,7 @@ pub(crate) struct Terms {
     nodes: Vec<Node>,
     /// For each term the bits that may be 1.
     ones: Vec<u64>,
-    known: Map<Node, T>,
+    known: Known,
     leaves: u32,
     /// Leaves that are floats with no more than 32 bits.
     singles: Map<T, ()>,
@@ -241,7 +242,7 @@ impl Terms {
         let mut t = Terms {
             nodes: Vec::new(),
             ones: Vec::new(),
-            known: Map::default(),
+            known: Known::default(),
             leaves: 0,
             singles: Map::default(),
             work: Cell::new(0),
@@ -255,7 +256,7 @@ impl Terms {
     pub(crate) fn reserve(&mut self, terms: usize) {
         self.nodes.reserve(terms);
         self.ones.reserve(terms);
-        self.known.reserve(terms);
+        self.known.grow(terms, &self.nodes);
     }
 
     pub(crate) fn work(&self) -> u64 {
@@ -304,14 +305,18 @@ impl Terms {
     }
 
     fn put(&mut self, node: Node) -> T {
-        let next = T(self.nodes.len() as u32);
-        let t = *self.known.entry(node).or_insert(next);
-        if t == next {
-            let ones = self.bits(node);
-            self.nodes.push(node);
-            self.ones.push(ones);
+        match self.known.find(&node, &self.nodes) {
+            Ok(t) => t,
+            Err(place) => {
+                let next = T(self.nodes.len() as u32);
+                let ones = self.bits(node);
+                self.nodes.push(node);
+                self.ones.push(ones);
+                self.known.put(place, next);
+                self.known.make_room(&self.nodes);
+                next
+            }
         }
-        t
     }
 
     /// The bits that may be 1.
