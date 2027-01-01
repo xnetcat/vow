@@ -9,8 +9,8 @@ import "defs.vow";
 // ----- What is known of the variables around a term -----
 
 // What a variable is to the one that is looked at: another one, itself while it is owned, a part of what it owns or borrows (7.3), or a
-// function that borrows it (7.2, rule 9).
-type tt.Role { other, itself, part, holds } derive (eq)
+// function that borrows it (7.2, rule 9). `again`: it is `continue` of a loop that the variable is outside of.
+type tt.Role { other, itself, part, holds, again } derive (eq)
 
 // The innermost first. `a` is the type of the variable, in the scope of those behind it, as far as a rule here asks for it: a function
 // type, or the sort of a type without a value. `alien` stands for a type that has a value here, and `done` for all others.
@@ -66,6 +66,7 @@ fn tt.callee(l: tt.Defs, g: tt.Around, f: tt.Term) -> tt.Term {
     app(h, _) => tt.callee(l, g, h),
     glob(n) => tt.Def.says(tt.find(l, n)),
     var(i) => tt.kind_at(g, i),
+    round(_, a, _) => a,
     _ => tt.Term.done,
   }
 }
@@ -368,6 +369,7 @@ fn tt.arrow_in(l: tt.Defs, g: tt.Around, x: tt.Term) -> Bool {
     unsaid => false,
     done => false,
     alien(_) => true,
+    round(_, _, _) => true,
   }
 }
 // Whether `b`, the body of a function that gives types, is a data type whose arguments are variables, numbers and types without arguments.
@@ -394,6 +396,7 @@ fn tt.Def.plain(l: tt.Defs, d: tt.Def) -> Bool {
     unfold(_, _) => true,
     data(_, _, _) => true,
     ctor(_, _, _, _) => true,
+    acts(ty, _, _, _, _) => !tt.takes_type(l, tt.Around.empty, ty),
   }
 }
 fn tt.calls_var(f: tt.Term) -> Bool {
@@ -511,6 +514,14 @@ type tt.At {
   arms(part: Bool, h: Bool, lent: Bool), // the arms of a `match`. `part`: their fields are parts of the variable. `h`: they get an equation
   nowhere, // it does not run (6.2)
   unknown, // an argument, and nothing says how it is passed
+  // A loop with its last arguments. `lent` as in `called`. Each bit of `ps` says of one whether it lends a part of the variable that is looked at: bit
+  // 0 of the first one. No other number of them has to fit: a part that is not known to be one is refused.
+  rounds(lent: Bool, ps: i64),
+  // The body of a loop with `n` variables, which is a function of `continue`, of `break` and of them. What comes next is `continue`, `break`, or one of
+  // the `n` variables that are left.
+  turn(n: i64, ps: i64),
+  stop(n: i64, ps: i64),
+  vars(n: i64, ps: i64),
 }
 fn tt.At.is_lent(at: tt.At) -> Bool {
   match at {
@@ -518,6 +529,7 @@ fn tt.At.is_lent(at: tt.At) -> Bool {
     params(_, lent) => lent,
     called(lent) => lent,
     arms(_, _, lent) => lent,
+    rounds(lent, _) => lent,
     _ => false,
   }
 }
@@ -530,7 +542,14 @@ fn tt.At.is_nowhere(at: tt.At) -> Bool {
 fn tt.At.is_call(at: tt.At) -> Bool {
   match at {
     called(_) => true,
+    rounds(_, _) => true,
     _ => false,
+  }
+}
+fn tt.At.flags(at: tt.At) -> i64 {
+  match at {
+    rounds(_, ps) => ps,
+    _ => 0,
   }
 }
 fn tt.At.is_view(at: tt.At) -> Bool {
@@ -549,7 +568,18 @@ fn tt.At.of(n: i64, lent: Bool) -> tt.At {
 fn tt.At.body(at: tt.At) -> tt.At {
   match at {
     params(n, lent) => tt.At.of(n -% 1, lent),
+    turn(n, ps) => tt.At.stop(n, ps),
+    stop(n, ps) => if n <= 0 { tt.At.inside } else { tt.At.vars(n, ps) },
+    vars(n, ps) => if n <= 1 { tt.At.inside } else { tt.At.vars(n - 1, i64.shr_u(ps, 1)) },
     _ => tt.At.inside,
+  }
+}
+// What the next parameter is there to the variable that is looked at. A `ref` variable of a loop is a part of it if its first value is.
+fn tt.At.role(at: tt.At) -> tt.Role {
+  match at {
+    turn(_, _) => tt.Role.again,
+    vars(_, ps) => if i64.and(ps, 1) == 1 { tt.Role.part } else { tt.Role.other },
+    _ => tt.Role.other,
   }
 }
 
@@ -578,6 +608,7 @@ fn tt.stood(r: tt.Role, at: tt.At) -> tt.Use {
       unknown => tt.Use.open,
       _ => tt.Use.wrong,
     },
+    again => tt.Use.none,
   }
 }
 
@@ -623,6 +654,7 @@ fn tt.is_place(l: tt.Defs, g: tt.Around, x: tt.Term) -> Bool {
 fn tt.Def.arity(d: tt.Def) -> i64 {
   match tt.Def.body(d) {
     some(n) => n,
+    acts(n, _, _) => n,
     _ => 0,
   }
 }
@@ -742,15 +774,35 @@ fn tt.is_fun(g: tt.Around, x: tt.Term) -> Bool {
 // Whether the result of the call that `f` begins has no function in it. `ty` is the type of what is called.
 fn tt.gives_bare(g: tt.Around, f: tt.Term, ty: tt.Term) -> Bool {
   tt.bare_from(
-    g, tt.after(ty, tt.pis(ty)), f,
-    tt.from(tt.after(ty, tt.pis(ty)), tt.count(f), tt.pis(ty) - tt.count(f), tt.front(f))
+    g, tt.gain(tt.after(ty, tt.pis(ty))), f,
+    tt.from(tt.gain(tt.after(ty, tt.pis(ty))), tt.count(f), tt.pis(ty) - tt.count(f), tt.front(f))
   )
+}
+// Whether `f` is a loop with some of its arguments.
+fn tt.is_round(f: tt.Term) -> Bool {
+  match f {
+    app(h, _) => tt.is_round(h),
+    round(_, _, _) => true,
+    _ => false,
+  }
+}
+// Whether `f` is a `continue` whose next argument lends a part of the variable, and the first value of this variable of the loop did not (6.6, `E2553`).
+fn tt.strays(g: tt.Around, f: tt.Term, n: i64) -> Bool {
+  match f {
+    app(h, _) => tt.strays(g, h, n),
+    var(i) => tt.role(g, i) == tt.Role.again && tt.role(g, i - 2 - n) == tt.Role.other,
+    _ => false,
+  }
 }
 // What the use `u` of the argument `x` of `f(x)` at `at` is to the call. What a `ref` argument is a part of stays borrowed as long as the call
 // runs, and so does what a function borrows (rules 4 and 9). The result of such a call may have no function in it.
 fn tt.passed(l: tt.Defs, g: tt.Around, f: tt.Term, x: tt.Term, at: tt.At, u: tt.Use) -> tt.Use {
   match at {
-    view => if tt.is_part_of(l, g, x) { tt.then(u, tt.Use.held) } else { u },
+    view => if tt.is_part_of(l, g, x) {
+      if tt.strays(g, f, tt.count(f)) { tt.Use.wrong } else { tt.then(u, tt.Use.held) }
+    } else {
+      u
+    },
     function => if u == tt.Use.lent && tt.is_fun(g, x) {
       if tt.gives_bare(g, f, tt.callee(l, g, f)) { tt.Use.held } else { tt.Use.open }
     } else {
@@ -769,6 +821,9 @@ fn tt.closure(at: tt.At, u: tt.Use) -> tt.Use {
   match at {
     params(_, _) => u,
     inside => u,
+    turn(_, _) => u,
+    stop(_, _) => u,
+    vars(_, _) => u,
     _ => match u {
       taken => tt.Use.wrong,
       never => tt.Use.none,
@@ -793,6 +848,7 @@ fn tt.complete(l: tt.Defs, g: tt.Around, t: tt.Term, p: tt.Term) -> tt.Sure {
 fn tt.whole(at: tt.At, u: tt.Use, over: tt.Sure) -> tt.Use {
   match at {
     called(_) => u,
+    rounds(_, _) => u,
     _ => if u == tt.Use.held {
       match over {
         yes => tt.Use.lent,
@@ -805,13 +861,46 @@ fn tt.whole(at: tt.At, u: tt.Use, over: tt.Sure) -> tt.Use {
   }
 }
 
+// Where `f` stands in the call `f(x)` at `at`. `part`: `x` lends a part of the variable.
+fn tt.calling(f: tt.Term, at: tt.At, part: Bool) -> tt.At {
+  if tt.is_round(f) {
+    tt.At.rounds(tt.At.is_lent(at), (if part { 1 } else { 0 }) +% tt.At.flags(at) *% 2)
+  } else {
+    tt.At.called(tt.At.is_lent(at))
+  }
+}
+// Whether the argument `x`, which stands at `to`, lends a part of the variable.
+fn tt.lends_part(l: tt.Defs, g: tt.Around, x: tt.Term, to: tt.At) -> Bool {
+  tt.At.is_view(to) && tt.is_part_of(l, g, x)
+}
+// What a loop does with a variable from outside of it that its body uses like `u`. The body can run many times, so it consumes nothing, and what it
+// borrows is borrowed until the loop is over (7.2, rule 8).
+fn tt.many_times(u: tt.Use) -> tt.Use {
+  match u {
+    taken => tt.Use.wrong,
+    lent => tt.Use.held,
+    _ => u,
+  }
+}
+// Whether nothing is known of a loop with `n` variables that stands at `at`: these rules do not say what its `break` lends, and `tt.At.rounds` has
+// one bit for each variable.
+fn tt.At.unclear(at: tt.At, n: i64) -> Bool { tt.At.is_lent(at) || 62 < n }
+// The same of a loop. `lent`: nothing is known of it.
+fn tt.rounds_use(lent: Bool, u: tt.Use) -> tt.Use {
+  if lent { tt.Use.open } else { tt.many_times(u) }
+}
+fn tt.rounds_own(lent: Bool, v: tt.Sure) -> tt.Sure { if lent { tt.Sure.unknown } else { v } }
+
 // What `t` does with the variable. `ty`: of arms, the type of what is matched.
 fn tt.use(l: tt.Defs, g: tt.Around, t: tt.Term, at: tt.At, ty: tt.Term) -> tt.Use {
   match t {
     var(i) => tt.stood(tt.role(g, i), at),
     lam(_, a, b) => tt.closure(
       at,
-      tt.use(l, tt.Around.more(tt.Role.other, tt.of_param(a), g), b, tt.At.body(at), tt.Term.done)
+      tt.use(l, tt.Around.more(tt.At.role(at), tt.of_param(a), g), b, tt.At.body(at), tt.Term.done)
+    ),
+    round(n, _, b) => tt.rounds_use(
+      tt.At.unclear(at, n), tt.use(l, g, b, tt.At.turn(n, tt.At.flags(at)), tt.Term.done)
     ),
     // The arguments run from left to right, and then the call.
     app(f, x) => {
@@ -819,7 +908,7 @@ fn tt.use(l: tt.Defs, g: tt.Around, t: tt.Term, at: tt.At, ty: tt.Term) -> tt.Us
       tt.whole(
         at,
         tt.then(
-          tt.use(l, g, f, tt.At.called(tt.At.is_lent(at)), tt.Term.done),
+          tt.use(l, g, f, tt.calling(f, at, tt.lends_part(l, g, x, to)), tt.Term.done),
           tt.passed(
             l, g, f, x, to,
             if tt.At.is_nowhere(to) { tt.Use.none } else { tt.use(l, g, x, to, tt.Term.done) }
@@ -1044,7 +1133,11 @@ fn tt.stays(l: tt.Defs, g: tt.Around, t: tt.Term) -> Bool {
 // copied (7.3; 7.5, 6). And where one is lent, there is a view (7.5, 2).
 fn tt.comes(l: tt.Defs, g: tt.Around, t: tt.Term, lent: Bool) -> tt.Sure {
   if tt.keeps_any(tt.callee(l, g, t), tt.count(t)) {
-    if lent { tt.Sure.yes } else { tt.copied_in(l, g, tt.awaits(l, g, t), t, 0, tt.front(t)) }
+    if lent {
+      tt.Sure.yes
+    } else {
+      tt.copied_in(l, g, tt.gain(tt.awaits(l, g, t)), t, 0, tt.front(t))
+    }
   } else {
     tt.sure(!lent || tt.assembles(l, t))
   }
@@ -1058,6 +1151,7 @@ fn tt.call_well(l: tt.Defs, g: tt.Around, t: tt.Term, lent: Bool) -> tt.Sure {
 fn tt.Def.named(d: tt.Def, all: i64) -> i64 {
   match tt.Def.body(d) {
     some(n) => n,
+    acts(n, _, _) => if n < 0 { all } else { n },
     _ => all,
   }
 }
@@ -1149,21 +1243,29 @@ fn tt.owns(l: tt.Defs, g: tt.Around, t: tt.Term, at: tt.At, look: Bool, ty: tt.T
     app(f, x) => {
       let to = tt.place_of(l, g, f, x, tt.At.is_lent(at));
       tt.both(
-        tt.owns(l, g, f, tt.At.called(tt.At.is_lent(at)), false, tt.Term.done), tt.both(
-          tt.arg_well(l, g, f, x, to), tt.both(
+        tt.owns(l, g, f, tt.At.called(tt.At.is_lent(at)), false, tt.Term.done),
+        tt.both(
+          tt.arg_well(l, g, f, x, to),
+          tt.both(
             if tt.At.is_nowhere(to) {
               tt.Sure.yes
             } else {
               tt.owns(l, g, x, to, false, tt.Term.done)
             },
-            match at {
-              called(_) => tt.Sure.yes,
-              _ => tt.call_well(l, g, t, tt.At.is_lent(at)),
-            },
+            if tt.At.is_call(at) { tt.Sure.yes } else { tt.call_well(l, g, t, tt.At.is_lent(at)) }
           ),
         ),
       )
     },
+    // A loop has all its arguments, and its variables are like the parameters of a function. These rules say nothing of one that gives a view, or has
+    // too many.
+    round(n, _, b) => tt.rounds_own(
+      tt.At.unclear(at, n),
+      tt.both(
+        tt.sure(tt.At.is_call(at)),
+        tt.owns(l, g, b, tt.At.params(n +% 2, false), false, tt.Term.done)
+      ),
+    ),
     def(k, a, v, b) => {
       let lent = tt.At.is_lent(at);
       tt.both(
@@ -1240,7 +1342,7 @@ fn tt.says_own(l: tt.Defs, g: tt.Around, a: tt.Term) -> tt.Sure {
 // Whether the result of a function of the type `ty` with `n` parameters may be a part of one: `-> ref T` is for what has an owner (7.5).
 fn tt.lent_well(l: tt.Defs, ty: tt.Term, n: i64) -> tt.Sure {
   if tt.keeps_any(ty, n) {
-    tt.says_own(l, tt.params(ty, n, tt.Around.empty), tt.after(ty, n))
+    tt.says_own(l, tt.params(ty, n, tt.Around.empty), tt.gain(tt.after(ty, n)))
   } else {
     tt.Sure.yes
   }

@@ -86,7 +86,7 @@ Also trusted:
 - In a library for C (`vow build --emit`): whoever calls it. A function tests its conditions where a program can test them; the header lists the others.
 - What `vow` remembers of earlier runs, in the directory `.vow-cache`: see below. `--no-cache` uses none of it.
 
-A third checker, [`apps/vcheck`](internals/self.md), is written in Vow, with written rules and a proof that it follows them. It knows a part of the core language, linear values and `ref` among it and procs not, and `vow check` does not
+A third checker, [`apps/vcheck`](internals/self.md), is written in Vow, with written rules and a proof that it follows them. It knows a part of the core language, with linear values, `ref`, procs and loops, and without texts and threads, and `vow check` does not
 use it: nothing above is trusted less because of it. It is compared with the second checker in the tests.
 
 `vow check FILE` lists the `axiom`s that your own files declare and the laws of the library that the program uses. A program with an `axiom` of its own is built with bounds tests. A library for C that uses memory of C

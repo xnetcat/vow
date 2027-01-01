@@ -77,6 +77,14 @@ fn tt.Tree.eq_same(ref a: tt.Tree, ref b: tt.Tree) -> Eq(
       },
       _ => auto,
     },
+    round(z1, a1, x1) => match b {
+      round(z2, a2, x2) => {
+        ghost let _ = tt.Tree.eq_same(a1, a2);
+        ghost let _ = tt.Tree.eq_same(x1, x2);
+        auto
+      },
+      _ => auto,
+    },
     elim(a1, x1, y1, p1, h1, d1) => match b {
       elim(a2, x2, y2, p2, h2, d2) => {
         ghost let _ = tt.Tree.eq_same(a1, a2);
