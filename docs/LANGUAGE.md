@@ -2180,10 +2180,14 @@ positions are ignored. Evaluation order is left to right.
    Generic code can make such a call where its own type for the result is only `T`. So no function type may be given
    for a type variable of a function argument that takes something linear or borrowed and returns the variable, or a
    type that it may decide (`E2509`). This holds for the arguments of calls and constructors, the fields of a matched
-   value, the motive of an `Eq.elim` and the variables of a loop. A `vec.fold` that
-   collects a function is accepted over a `Vec(i64)`, whose elements may be copied, and refused over a `Vec(Str)`, whose elements the
-   step borrows. No such call can be built (`E3003`, `E3004`), so only proofs can meet this rule. Let the call give a value that is no
-   function, and write the function that uses it after the call.
+   value, the motive of an `Eq.elim` and the variables of a loop. So a `vec.fold` cannot collect a function: it
+   borrows the vector. No such call can be built (`E3003`, `E3004`), so only proofs can meet this rule. Let the call give a value that is
+   no function, and write the function that uses it after the call.
+
+   **A known gap.** This rule does not see every such call. When the function is inside a field of a data type, when a type is
+   computed, or when one function hands it on to another, `vow check` can accept a function that reads something after it was freed. `vow
+   build` and `vow run` refuse all programs of this kind that we know of (`E3003`, `E3004`, `E3007`, `E3009`), so check generic code that
+   is given functions with one of them, too.
 
    ```vow-error
    // expect: E2509
