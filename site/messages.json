@@ -116,6 +116,10 @@
   "message": "prog.vow:4:58: error[E2509]: linear variable `title` is used inside a function value\n  |\n4 |   vec.fold(v, \"\", fn(text, x) => std.push_i64(Str.concat(title, text), x))\n  |                                                          ^^^^^\n  = variable: title\n  = declared here: 3:32\n  = hint: a function value can be called any number of times; pass the value as an argument of the call instead\nprog.vow:4:19: error[E2503]: `text` is never consumed\n  |\n4 |   vec.fold(v, \"\", fn(text, x) => std.push_i64(Str.concat(title, text), x))\n  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  = variable: text\n  = its scope, the function body, ends here: 4:73\n  = hint: free it with `Str.drop`, return it or pass it on"
  },
  {
+  "program": "fn keep(ghost T: Type, k: (f: (n: i64) -> i64) -> T, use: (x: T) -> i64) -> i64 {\n  let m = Str.from_i64(1);\n  let r = k(fn(n) => Str.len(m) + n);\n  Str.drop(m);\n  use(r)\n}\n\nfn two() -> i64 { keep((n: i64) -> i64, fn(f) => f, fn(f) => f(1)) }",
+  "message": "prog.vow:8:24: error[E2509]: `keep` is right only where a `T` has no function in it, and this may be one\n  |\n8 | fn two() -> i64 { keep((n: i64) -> i64, fn(f) => f, fn(f) => f(1)) }\n  |                        ^^^^^^^^^^^^^^^\n  = given: T = i64 -> i64\n  = because: the call at 3:13 may give back a function that borrows, as a `T`\n  = hint: give a type without a function: let the function that is given call what it gets, and return what comes out; or write this code for the function type itself"
+ },
+ {
   "program": "type Person : Own { person(name: Str, age: i64) }\n\nfn free(p: Person) -> Unit { let person(name, age) = p; Str.drop(name) }\nfn size(p: Person) -> i64 {\n  let x = p.name;\n  free(p);\n  Str.len(x)\n}",
   "message": "prog.vow:7:11: error[E2510]: `x` is used after `p`, which it is a part of, was consumed\n  |\n7 |   Str.len(x)\n  |           ^\n  = variable: x\n  = `p` was consumed here: 6:8\n  = hint: use `x` before `p` is consumed, or match on `p` itself to own its parts"
  },
@@ -140,12 +144,16 @@
   "message": "prog.vow:4:46: error[E2503]: `h` is never consumed\n  |\n4 |   match fs.open(path) { error(code) => code, ok(h) => 0 }\n  |                                              ^^^^^^^^^^\n  = variable: h\n  = its scope, the arm `ok`, ends here: 4:55\n  = hint: close it with `io.close`, return it or pass it on"
  },
  {
-  "program": "fn twice(ghost U: Type, a: Str, f: (a: Str) -> U, k: (u: U) -> i64) -> i64 { k(f(a)) }\nfn bad(s: Str) -> i64 {\n  twice((ref b: Str) -> Str, s, Str.concat, fn(g) => 0)\n}\nproc main() -> i64 { 0 }",
-  "message": "prog.vow:3:33: error[E2509]: a type given here is a function type, and a function that returns it might keep the argument that it owns or borrows\n  |\n3 |   twice((ref b: Str) -> Str, s, Str.concat, fn(g) => 0)\n  |                                 ^^^^^^^^^^\n  = hint: let this call give a value that is no function, such as a number or a data value, and write the function that uses it after the call"
+  "program": "fn keep(ghost T: Type, k: (f: (n: i64) -> i64) -> T, use: (x: T) -> i64) -> i64 {\n  let s = Str.from_i64(1);\n  let r = k(fn(n) => Str.len(s) + n);\n  Str.drop(s);\n  use(r)\n}\nfn bad() -> i64 { keep((n: i64) -> i64, fn(f) => f, fn(f) => f(1)) }\nproc main() -> i64 { 0 }",
+  "message": "prog.vow:7:24: error[E2509]: `keep` is right only where a `T` has no function in it, and this may be one\n  |\n7 | fn bad() -> i64 { keep((n: i64) -> i64, fn(f) => f, fn(f) => f(1)) }\n  |                        ^^^^^^^^^^^^^^^\n  = given: T = i64 -> i64\n  = because: the call at 3:13 may give back a function that borrows, as a `T`\n  = hint: give a type without a function: let the function that is given call what it gets, and return what comes out; or write this code for the function type itself"
+ },
+ {
+  "program": "fn twice(ghost U: Type, a: Str, f: (a: Str) -> U, k: (u: U) -> i64) -> i64 { k(f(a)) }\nfn bad(s: Str) -> i64 { twice((ref b: Str) -> Str, s, Str.concat, fn(g) => 0) }\nproc main() -> i64 { 0 }",
+  "message": "prog.vow:2:31: error[E2509]: `twice` is right only where `U` is no function type, and this may be one\n  |\n2 | fn bad(s: Str) -> i64 { twice((ref b: Str) -> Str, s, Str.concat, fn(g) => 0) }\n  |                               ^^^^^^^^^^^^^^^^^^^\n  = given: U = (ref b: Str) -> Str\n  = because: the call at 1:82 may give back what it owns or borrows, as a `U`\n  = hint: give a type without a function: let the function that is given call what it gets, and return what comes out; or write this code for the function type itself"
  },
  {
   "program": "fn joiner(n: i64) -> (a: Str, ref b: Str) -> Str { Str.concat }\nfn bad(s: Str) -> i64 { let g = joiner(1)(s); 0 }\nproc main() -> i64 { 0 }",
-  "message": "prog.vow:2:43: error[E2509]: the result of this call is a function, which might keep this argument\n  |\n2 | fn bad(s: Str) -> i64 { let g = joiner(1)(s); 0 }\n  |                                           ^\n  = hint: a function value can be called any number of times; give it all its arguments"
+  "message": "prog.vow:2:43: error[E2509]: the result of this call is a function, which might keep this argument\n  |\n2 | fn bad(s: Str) -> i64 { let g = joiner(1)(s); 0 }\n  |                                           ^\n  = hint: let the call give a value that is no function, and write the function that uses it after the call"
  },
  {
   "program": "import \"std/vec.vow\";\ntype P : Own { p(name: Str) }\nfn drop_p(x: P) -> Unit { match x { p(name) => Str.drop(name) } }\nproc bad(x: P) -> i64 {\n  Str.len(x.name)\n}\nproc main() -> i64 { 0 }",

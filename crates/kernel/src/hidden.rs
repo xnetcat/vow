@@ -1,255 +1,469 @@
-//! Rule 9 of LANGUAGE.md 7.2 where a type is not known yet: what is generic over `T: Type` may use a `T` any
-//! number of times, and a function that owns or borrows an argument and returns a `T` keeps that argument when
-//! `T` is a function type. The code that uses it cannot see this, so it is refused where `T` gets its type.
+//! Rule 9 of LANGUAGE.md 7.2 where the type of a result is not known: a call that is given a function which borrows, or something that is
+//! owned or borrowed, may give back a function that keeps it, and when its type is a `T` the body does not see that.
 //!
-//! There two types are compared: the one that the generic code sees, with a variable for what is given, and the one
-//! with what is given. The second must not have a function result where the first hides that it is one.
+//! So each body says for which types it is right. Where such a call gives a `T`, a parameter of the declaration, the kernel writes down that
+//! a `T` is no function, or has none in it (`FnDecl::assumes`), and wherever the declaration is called the type that is given for `T` is
+//! looked at. If that depends on a parameter of the caller, the caller assumes the same of it. A type that is no parameter of a
+//! declaration, as one that a lambda is given or that was read from a field, may be a function: nobody looks at what it becomes.
+//!
+//! Why that is enough is in docs/internals/hidden.md.
 
-use vow_core::builtins::{I64, PROC};
-use vow_core::{Decl, Diag, Mult, Name, Span, Term, TermRef};
+use std::collections::HashMap;
+
+use vow_core::builtins::PROC;
+use vow_core::{Assumed, Decl, Diag, FnDecl, Mult, Name, NoFunction, Span};
 use vow_linear::codes::E_CAPTURED;
 
-use crate::check::{Checker, Ctx};
+use crate::check::{level, Checker, Ctx};
 use crate::globals::Kind;
-use crate::term_util::spine;
+use crate::pretty::render;
 use crate::value::{vvar, Head, Stuck, StuckArm, Val, V};
+use crate::Env;
 
-const MESSAGE: &str =
-    "a type given here is a function type, and a function that returns it might keep the argument that it owns or borrows";
+/// How many nodes of a type a message shows.
+const SHOWN: usize = 200;
 
-impl Checker<'_> {
-    /// Whether the value `v`, with `d` variables in scope, is a function type or may become one: a type function with
-    /// such a result, a `match` that is not decided and has such an arm, or the result of a proc type. A type
-    /// variable is none, since it is looked at where it gets its type.
-    pub(crate) fn may_be_function(&self, v: &V, d: usize) -> bool {
-        match &**v {
-            Val::Pi(..) => true,
-            Val::Lam(_, _, _, c) => self.may_be_function(&self.ev.inst(c, vvar(d)), d + 1),
-            Val::Neu(Head::Match(m), _) => {
-                self.is_sort(&self.ev.inst(&m.motive, m.scrut.clone()), d)
-                    && m.arms.iter().any(|a| {
-                        let (body, k) = self.opened(m, a, d);
-                        let field = matches!(&*body, Val::Neu(Head::Var(l), _) if (d..d + k).contains(l));
-                        field || self.may_be_function(&body, d + k)
-                    })
-            }
-            Val::Neu(Head::Elim(p), _) => self.may_be_function(&p[5], d),
-            Val::Neu(Head::Global(name), args) => match self.type_function(name) {
-                Some(body) => {
-                    self.ends_in_function(body, &mut Vec::new(), &mut vec![name.clone()]) || args.iter().any(|a| self.may_be_function(a, d))
-                }
-                None => &**name == PROC && args.iter().any(|a| self.may_be_function(a, d)),
-            },
-            _ => false,
-        }
+/// How many parts of a type are looked at. One with more may have a function in it. (Written out a type can have 2^n of them.)
+/// The number is in a message of `what_else`, too.
+const PARTS: usize = 10_000;
+
+/// The parameters of a declaration that have to be without a function, for a type to be; nothing if it is not, or nobody can say.
+type Needs = Option<Vec<u32>>;
+
+/// What the body that is checked assumes because of one place in it.
+#[derive(Clone)]
+pub(crate) struct Claim {
+    /// What it is asked for: what this place wants, or the parameter of a member of the group, of which that is not known yet.
+    of: Wants,
+    /// What is needed for a type that is no function, and for one that has none in it.
+    itself: Needs,
+    inside: Needs,
+    at: Span,
+}
+
+#[derive(Clone)]
+enum Wants {
+    Known(NoFunction),
+    Member(Name, u32),
+}
+
+/// A variable under those of the context.
+struct Under {
+    ty: V,
+    /// It was read from a field, so that it may be any type.
+    any: bool,
+}
+
+struct Look<'a, 'g> {
+    ck: &'a Checker<'g>,
+    ctx: &'a Ctx,
+    what: NoFunction,
+    /// It is the result of a declaration with all its arguments. None of them is in a function that this gives back: its body was
+    /// checked. (But it may be one of them.) So a type that is not known is none that matters.
+    whole: bool,
+    under: Vec<Under>,
+    needs: Vec<u32>,
+    /// The data types that are looked into with these arguments.
+    open: Vec<(Name, Vec<V>)>,
+    parts: usize,
+    /// A variable was met that may be any type and is no parameter of the declaration.
+    unknown: bool,
+}
+
+impl<'a, 'g> Look<'a, 'g> {
+    fn new(ck: &'a Checker<'g>, ctx: &'a Ctx, what: NoFunction) -> Look<'a, 'g> {
+        Look { ck, ctx, what, whole: false, under: Vec::new(), needs: Vec::new(), open: Vec::new(), parts: 0, unknown: false }
     }
 
-    /// The body of an arm of a stuck match with variables for its binders, and how many these are.
-    fn opened(&self, m: &Stuck, a: &StuckArm, d: usize) -> (V, usize) {
-        let k = a.binders.len() + usize::from(m.eq_name.is_some());
-        let vars: Vec<V> = (d..d + k).map(vvar).collect();
-        (self.ev.inst_n(&a.body, &vars), k)
+    fn depth(&self) -> usize {
+        self.ctx.depth() + self.under.len()
     }
 
-    /// Whether `ty` is a sort, or the type of functions that give types.
-    fn is_sort(&self, ty: &V, d: usize) -> bool {
-        match &**ty {
-            Val::Type(_) | Val::Own => true,
-            Val::Pi(_, _, _, c) => self.is_sort(&self.ev.inst(c, vvar(d)), d + 1),
-            _ => false,
-        }
+    fn push(&mut self, ty: &V, any: bool) -> V {
+        let v = vvar(self.depth());
+        self.under.push(Under { ty: ty.clone(), any });
+        v
     }
 
-    /// The body of the `fn` with this name, if what it returns is a type.
-    fn type_function(&self, name: &str) -> Option<&TermRef> {
-        let g = self.ev.g.get(name)?;
-        let (Kind::Fn { .. }, Some(d)) = (&g.kind, g.decl.as_deref()) else { return None };
-        let f = d.fns().find(|f| *f.name == *name)?;
-        let mut ret = &f.ret;
-        while let Term::Pi { cod, .. } = &**ret {
-            ret = cod;
-        }
-        let value = match &**ret {
-            Term::Eq { .. } | Term::Var { .. } => true,
-            Term::App { .. } | Term::Global { .. } => {
-                let (head, _) = spine(ret);
-                let Term::Global { name, .. } = head else { return Some(&f.body) };
-                &**name == I64 || matches!(self.ev.g.get(name).and_then(|g| g.decl.as_deref()), Some(Decl::Data(_) | Decl::TypeConst(_)))
-            }
-            _ => false,
-        };
-        (!value).then_some(&f.body)
-    }
-
-    /// Whether the body `t` of a type function that is not unfolded, being recursive or `decreases`, has a function
-    /// type at one of its ends. `fields` says for each variable that is bound in it whether it is a field.
-    fn ends_in_function(&self, t: &Term, fields: &mut Vec<bool>, seen: &mut Vec<Name>) -> bool {
-        let depth = fields.len();
-        let found = match t {
-            Term::Pi { .. } => true,
-            Term::Lam { body, .. } => {
-                fields.push(false);
-                self.ends_in_function(body, fields, seen)
-            }
-            Term::Let { val, body, .. } => {
-                let value = self.ends_in_function(val, fields, seen);
-                fields.push(false);
-                value || self.ends_in_function(body, fields, seen)
-            }
-            Term::Match { arms, eq_name, .. } => arms.iter().any(|a| {
-                fields.resize(depth + a.binders.len() + usize::from(eq_name.is_some()), true);
-                let found = self.ends_in_function(&a.body, fields, seen);
-                fields.truncate(depth);
-                found
-            }),
-            Term::EqElim { base, .. } => self.ends_in_function(base, fields, seen),
-            Term::Var { idx, .. } => depth.checked_sub(*idx as usize + 1).is_some_and(|l| fields[l]),
-            Term::App { .. } | Term::Global { .. } => {
-                let (head, args) = spine(t);
-                let own = match head {
-                    Term::Global { name, .. } if seen.contains(name) => false,
-                    Term::Global { name, .. } => {
-                        seen.push(name.clone());
-                        self.type_function(name).is_some_and(|b| self.ends_in_function(b, &mut Vec::new(), seen))
-                    }
-                    _ => self.ends_in_function(head, fields, seen),
-                };
-                own || args.iter().any(|(a, _)| self.ends_in_function(a, fields, seen))
-            }
-            _ => false,
-        };
-        fields.truncate(depth);
+    /// Looks at what `f` does with one more variable of the type `ty`.
+    fn with<T>(&mut self, ty: &V, f: impl FnOnce(&mut Self, V) -> T) -> T {
+        let v = self.push(ty, false);
+        let found = f(self, v);
+        self.under.pop();
         found
     }
 
-    /// Whether `given` has somewhere a function that owns or borrows an argument and has a function as its result,
-    /// where `seen` does not show that the result is one. `held` says that this is the result of such a function.
-    fn hides(&self, ctx: &Ctx, d: usize, held: bool, seen: &V, given: &V) -> bool {
-        if held && !self.may_be_function(seen, d) && self.may_be_function(given, d) {
-            return true;
+    fn type_of(&self, l: usize) -> Option<V> {
+        match l.checked_sub(self.ctx.depth()) {
+            Some(i) => self.under.get(i).map(|u| u.ty.clone()),
+            None => self.ctx.tys.get(l).cloned(),
         }
-        match (&**seen, &**given) {
-            (Val::Pi(_, _, a, c), Val::Pi(m, _, b, e)) => {
-                // The variables of these types are not in `ctx`, so that nothing is known of theirs.
-                let unknown = matches!(&**b, Val::Neu(Head::Var(l), _) if *l >= ctx.depth());
-                let owns = matches!(m, Mult::Linear | Mult::Ref) && (unknown || self.is_linear(ctx, b));
-                self.hides(ctx, d, false, a, b)
-                    || self.hides(ctx, d + 1, held || owns, &self.ev.inst(c, vvar(d)), &self.ev.inst(e, vvar(d)))
-            }
-            (Val::Lam(_, _, _, c), Val::Lam(_, _, _, e)) => {
-                self.hides(ctx, d + 1, false, &self.ev.inst(c, vvar(d)), &self.ev.inst(e, vvar(d)))
-            }
-            (Val::Eq(a, b, c), Val::Eq(x, y, z)) => [(a, x), (b, y), (c, z)].iter().any(|(s, g)| self.hides(ctx, d, false, s, g)),
-            // The code may find out which arm it is.
-            (Val::Neu(Head::Match(m), _), Val::Neu(Head::Match(n), _)) if m.arms.len() == n.arms.len() => {
-                m.arms.iter().zip(&n.arms).any(|(a, b)| {
-                    let ((s, k), (g, _)) = (self.opened(m, a, d), self.opened(n, b, d));
-                    self.hides(ctx, d + k, held, &s, &g)
-                })
-            }
-            (Val::Neu(Head::Match(m), _), _) => m.arms.iter().any(|a| {
-                let (s, k) = self.opened(m, a, d);
-                self.hides(ctx, d + k, held, &s, given)
-            }),
-            (Val::Neu(Head::Global(f), a), _) if self.type_function(f).is_some() => {
-                // What such a call becomes is not computed: any function in what it is now counts as hidden.
-                let same = matches!(&**given, Val::Neu(Head::Global(g), b) if g == f && !b.iter().any(|b| self.may_be_function(b, d)));
-                !same && (a.iter().any(|a| self.may_be_function(a, d)) || self.keeps(d, held, given))
-            }
-            (Val::Neu(Head::Global(f), a), Val::Neu(Head::Global(g), b)) if f == g && a.len() == b.len() => {
-                let held = held && &**f == PROC;
-                a.iter().zip(b).any(|(s, g)| self.hides(ctx, d, held, s, g))
+    }
+
+    /// The type of the head `h` of something that is stuck.
+    fn type_of_head(&self, h: &Head) -> Option<V> {
+        match h {
+            Head::Var(l) => self.type_of(*l),
+            Head::Global(n) => self.ck.ev.g.get(n).map(|g| g.ty.clone()),
+            Head::Match(m) => Some(self.ck.ev.inst(&m.motive, m.scrut.clone())),
+            Head::Elim(p) => Some(self.ck.ev.apply(&self.ck.ev.apply(&p[3], p[2].clone()), p[4].clone())),
+            _ => None,
+        }
+    }
+
+    /// Whether what has the type `ty` may be a type, give one, or have one in it: `ty` is in `Type(1)` or above.
+    fn has_types(&mut self, ty: &V) -> bool {
+        match &**ty {
+            Val::Type(_) | Val::Own => true,
+            Val::Pi(_, _, a, c) => self.with(a, |me, x| me.has_types(&me.ck.ev.inst(c, x))),
+            Val::Neu(Head::Global(n), _) if &**n == PROC => false,
+            Val::Neu(h, args) => {
+                if let (Head::Global(n), ck) = (h, self.ck) {
+                    match ck.ev.g.get(n).map(|g| (&g.kind, g.decl.as_deref())) {
+                        Some((Kind::Data { .. }, Some(Decl::Data(d)))) => return level(d.sort) > 0,
+                        Some((Kind::Opaque, _)) => return false,
+                        _ => {}
+                    }
+                }
+                let mut sort = self.type_of_head(h);
+                for a in args {
+                    sort = match sort.as_deref() {
+                        Some(Val::Pi(_, _, _, c)) => Some(self.ck.ev.inst(c, a.clone())),
+                        _ => return true,
+                    };
+                }
+                !matches!(sort.as_deref(), Some(Val::Type(0) | Val::Own))
             }
             _ => false,
         }
     }
 
-    /// Whether `v` has anywhere a function that owns or borrows an argument and returns a function.
-    fn keeps(&self, d: usize, held: bool, v: &V) -> bool {
+    /// Whether the type `v`, or what the function `v` gives, or what the value `v` has in it, is without a function if the `needs` are.
+    fn free(&mut self, v: &V) -> bool {
+        self.parts += 1;
         match &**v {
-            Val::Pi(m, _, b, e) => {
-                held || self.keeps(d, false, b) || {
-                    let owns = matches!(m, Mult::Linear | Mult::Ref);
-                    self.keeps(d + 1, owns, &self.ev.inst(e, vvar(d)))
+            _ if self.parts > PARTS => false,
+            Val::Pi(..) => false,
+            Val::Lam(_, _, a, c) => self.with(a, |me, x| me.free(&me.ck.ev.inst(c, x))),
+            Val::Neu(h, args) => match h {
+                Head::Var(l) => self.variable(*l) && self.arguments(h, args),
+                // What an arm binds is a part of what is matched on. The code may find out which arm it is.
+                Head::Match(m) => {
+                    (!self.has_types(&m.scrut_ty) || self.free(&m.scrut))
+                        && m.arms.iter().all(|a| self.arm(m, a))
+                        && self.arguments(h, args)
+                }
+                Head::Elim(p) => self.free(&p[5]) && self.arguments(h, args),
+                Head::Global(name) if &**name == PROC => args.iter().all(|a| self.free(a)),
+                Head::Global(name) => self.global(name, h, args),
+                Head::Hole => true,
+                _ => false,
+            },
+            _ => true,
+        }
+    }
+
+    fn variable(&mut self, l: usize) -> bool {
+        let Some(ty) = self.type_of(l) else { return false };
+        if let Some(i) = l.checked_sub(self.ctx.depth()) {
+            return !self.under[i].any || !self.has_types(&ty);
+        }
+        if self.whole || !self.has_types(&ty) {
+            return true;
+        }
+        let Some(param) = u32::try_from(l).ok().filter(|_| l < self.ck.params) else {
+            self.unknown = true;
+            return false;
+        };
+        if !self.needs.contains(&param) {
+            self.needs.push(param);
+        }
+        true
+    }
+
+    /// The arguments of `h` that can be types. `F(A)` may be `A`.
+    fn arguments(&mut self, h: &Head, args: &[V]) -> bool {
+        if args.is_empty() {
+            return true;
+        }
+        let mut ty = self.type_of_head(h);
+        args.iter().all(|a| {
+            let next = match ty.as_deref() {
+                Some(Val::Pi(_, _, dom, c)) => {
+                    if self.has_types(dom) && !self.free(a) {
+                        return false;
+                    }
+                    Some(self.ck.ev.inst(c, a.clone()))
+                }
+                _ if !self.free(a) => return false,
+                _ => None,
+            };
+            ty = next;
+            true
+        })
+    }
+
+    fn arm(&mut self, m: &Stuck, a: &StuckArm) -> bool {
+        let (ck, before) = (self.ck, self.under.len());
+        let mut vars = Vec::with_capacity(a.binders.len() + 1);
+        if let Val::Neu(Head::Global(data), args) = &*m.scrut_ty {
+            if let Some(Decl::Data(data)) = ck.ev.g.get(data).and_then(|g| g.decl.as_deref()) {
+                let mut env = args.clone();
+                for f in data.ctors.iter().find(|c| c.name == a.ctor).map_or(&[][..], |c| &c.fields) {
+                    let v = self.push(&ck.ev.eval(&env, &f.ty), false);
+                    env.push(v.clone());
+                    vars.push(v);
                 }
             }
-            Val::Neu(Head::Global(f), a) if self.type_function(f).is_some() => a.iter().any(|a| self.may_be_function(a, d)),
-            _ => held && self.may_be_function(v, d),
         }
+        while vars.len() < a.binders.len() + usize::from(m.eq_name.is_some()) {
+            vars.push(self.push(&m.scrut_ty, false));
+        }
+        let found = self.free(&ck.ev.inst_n(&a.body, &vars));
+        self.under.truncate(before);
+        found
     }
 
-    /// The types `tys`, each in scope of `seen` and of those before it: whether one hides a function when the
-    /// variables have the values `given`. The rest of both environments are variables that are new.
-    fn telescope_hides(&self, ctx: &Ctx, tys: &[TermRef], mut seen: Vec<V>, mut given: Vec<V>, values: Option<&[V]>) -> bool {
-        let new = ctx.depth() + tys.len() + seen.len();
-        for (i, (d, ty)) in (new..).zip(tys).enumerate() {
-            if self.hides(ctx, d, false, &self.ev.eval(&seen, ty), &self.ev.eval(&given, ty)) {
-                return true;
+    fn global(&mut self, name: &Name, h: &Head, args: &[V]) -> bool {
+        let Some(g) = self.ck.ev.g.get(name) else { return false };
+        match (&g.kind, g.decl.as_deref()) {
+            (Kind::Data { .. } | Kind::Opaque, _) if self.what == NoFunction::Itself => true,
+            (Kind::Data { .. }, _) => self.arguments(h, args) && self.fields(name, args),
+            (Kind::Opaque | Kind::Ctor { .. }, _) => self.arguments(h, args),
+            // A type function that is not unfolded, being recursive.
+            (Kind::Fn { .. }, Some(d)) if g.checked => {
+                let Some(f) = d.fns().find(|f| *f.name == **name) else { return false };
+                let (ck, what) = (self.ck, self.what);
+                let body = || ck.alone(what, &f.params, |look, env| look.free(&ck.ev.eval(env, &f.body)));
+                self.arguments(h, args) && ck.ev.g.holds(name, what, body)
             }
-            seen.push(vvar(d));
-            given.push(values.and_then(|v| v.get(i)).cloned().unwrap_or_else(|| vvar(d)));
+            _ => false,
         }
-        false
     }
 
-    fn refuse_hidden(&mut self, span: Span) {
-        let d = Diag::new(E_CAPTURED, span, MESSAGE)
-            .note("hint: let this call give a value that is no function, such as a number or a data value, and write the function that uses it after the call");
+    /// Whether the fields that are not ghost of the data type `name` are without a function, its `args` being so.
+    fn fields(&mut self, name: &Name, args: &[V]) -> bool {
+        let d = self.depth();
+        // With other arguments it may have in it what it has not with these, as `A(0)` and `A(1)`.
+        if self.open.iter().any(|(n, before)| n == name && args.iter().zip(before).all(|(a, b)| self.ck.ev.conv(d, a, b))) {
+            return true;
+        }
+        let Some(Decl::Data(data)) = self.ck.ev.g.get(name).and_then(|g| g.decl.as_deref()) else { return false };
+        // What is so for all arguments is found once.
+        if self.ck.ev.g.holds(name, self.what, || self.ck.alone(self.what, &data.params, |look, env| look.each_field(data, env))) {
+            return true;
+        }
+        // Of a type that waits for more arguments, as `D(a)` where `D(a, b)` is a type, nobody knows what they will be.
+        if args.len() < data.params.len() {
+            return false;
+        }
+        self.open.push((name.clone(), args.to_vec()));
+        let found = self.each_field(data, args);
+        self.open.pop();
+        found
+    }
+
+    fn each_field(&mut self, data: &vow_core::DataDecl, args: &[V]) -> bool {
+        let before = self.under.len();
+        data.ctors.iter().all(|c| {
+            let mut env = args.to_vec();
+            let found = c.fields.iter().all(|f| {
+                let ty = self.ck.ev.eval(&env, &f.ty);
+                let found = f.mult == Mult::Ghost || self.free(&ty);
+                env.push(self.push(&ty, true));
+                found
+            });
+            self.under.truncate(before);
+            found
+        })
+    }
+}
+
+impl Checker<'_> {
+    /// What `look` finds of a declaration with the parameters `params`, if all of these are without a function.
+    fn alone(&self, what: NoFunction, params: &[vow_core::Param], look: impl FnOnce(&mut Look, &[V]) -> bool) -> bool {
+        let none = Ctx::default();
+        let mut l = Look::new(self, &none, what);
+        let mut env = Vec::with_capacity(params.len());
+        for p in params {
+            let ty = self.ev.eval(&env, &p.ty);
+            env.push(l.push(&ty, false));
+        }
+        look(&mut l, &env)
+    }
+
+    fn needs(&self, ctx: &Ctx, v: &V, what: NoFunction) -> Needs {
+        let mut look = Look::new(self, ctx, what);
+        look.free(v).then_some(look.needs)
+    }
+
+    /// Whether the type `v` of the result of a declaration with all its arguments is, or may be, seen to be that of a function.
+    pub(crate) fn is_function(&self, ctx: &Ctx, v: &V) -> bool {
+        let mut look = Look { whole: true, ..Look::new(self, ctx, NoFunction::Itself) };
+        !look.free(v)
+    }
+
+    /// Notes that the type `v` has to be `what` because of the call at `at`. Whether it can be.
+    pub(crate) fn assume(&mut self, ctx: &Ctx, v: &V, what: NoFunction, at: Span) -> bool {
+        let needs = self.needs(ctx, v, what);
+        if needs.as_ref().is_some_and(Vec::is_empty) {
+            return true;
+        }
+        let found = needs.is_some();
+        if found {
+            let (itself, inside) = if what == NoFunction::Itself { (needs, None) } else { (None, needs) };
+            self.claims.push(Claim { of: Wants::Known(what), itself, inside, at });
+        }
+        found
+    }
+
+    /// What to do where the type `v` is not `what`, if it is not because of a function that is seen in it.
+    pub(crate) fn what_else(&self, ctx: &Ctx, v: &V, what: NoFunction) -> Option<&'static str> {
+        let mut look = Look::new(self, ctx, what);
+        match look.free(v) {
+            false if look.parts > PARTS => {
+                Some("the type has more than 10,000 parts when it is written out, and the rest was not looked at; give its large parts a `type` of their own")
+            }
+            false if look.unknown => {
+                Some("a type that no parameter of a declaration stands for may be a function; make a declaration of this code, with the type as a parameter: `fn name(ghost T: Type, ..)`")
+            }
+            _ => None,
+        }
+    }
+
+    /// The parameters of the global `name` of which its body assumes something, or may do so if it is not checked yet.
+    pub(crate) fn assumed(&self, name: &str) -> Vec<(u32, Option<Assumed>)> {
+        let Some(g) = self.ev.g.get(name) else { return Vec::new() };
+        let Some(f) = g.decl.as_ref().and_then(|d| d.fns().find(|f| *f.name == *name)) else { return Vec::new() };
+        if g.checked {
+            return f.assumes.iter().map(|a| (a.param, Some(*a))).collect();
+        }
+        let none = Ctx::default();
+        let (mut look, mut ty, mut found) = (Look::new(self, &none, NoFunction::Inside), g.ty.clone(), Vec::new());
+        for i in 0..u32::try_from(f.params.len()).unwrap_or(0) {
+            let Val::Pi(_, _, a, c) = &*ty.clone() else { break };
+            if look.has_types(a) {
+                found.push((i, None));
+            }
+            let x = look.push(a, false);
+            ty = self.ev.inst(c, x);
+        }
+        found
+    }
+
+    /// The call at `at` of the global `name`, whose body assumes `assumed`, with the values `vals`.
+    pub(crate) fn discharge(&mut self, ctx: &Ctx, name: &Name, assumed: &[(u32, Option<Assumed>)], vals: &[(V, Span)], at: Span) {
+        for (param, a) in assumed {
+            let given = vals.get(*param as usize);
+            let needs = |what| given.and_then(|(v, _)| self.needs(ctx, v, what));
+            let span = given.map(|g| g.1).filter(|s| *s != Span::NONE).unwrap_or(at);
+            let Some(a) = a else {
+                let (itself, inside) = (needs(NoFunction::Itself), needs(NoFunction::Inside));
+                // `T` for the `T` of the same function.
+                let same = self.checking.as_ref() == Some(name) && itself.as_deref() == Some(&[*param]) && inside == itself;
+                if !same && !(itself.as_ref().is_some_and(Vec::is_empty) && inside == itself) {
+                    self.claims.push(Claim { of: Wants::Member(name.clone(), *param), itself, inside, at: span });
+                }
+                continue;
+            };
+            let needs = needs(a.what);
+            let (itself, inside) = if a.what == NoFunction::Itself { (needs, None) } else { (None, needs) };
+            if itself.is_none() && inside.is_none() {
+                let show = |v| {
+                    self.ev.quote_max(ctx.depth(), v, SHOWN).map_or_else(|| "a type too long to show".into(), |t| render(&t, &ctx.names))
+                };
+                let value = given.map(|(v, _)| show(v));
+                let why = given.and_then(|(v, _)| self.what_else(ctx, v, a.what));
+                let d = refused(name, self.ev.g.get(name).and_then(|g| g.decl.as_deref()), *a, value, span, why);
+                self.ownership(d);
+            } else if itself.iter().chain(&inside).any(|n| !n.is_empty()) {
+                self.claims.push(Claim { of: Wants::Known(a.what), itself, inside, at: span });
+            }
+        }
+    }
+
+    /// An error that only the rules of ownership know.
+    pub(crate) fn ownership(&mut self, d: Diag) {
         match &self.aside {
             Some(aside) => aside.borrow_mut().push(d),
             None => self.diags.push(d),
         }
     }
+}
 
-    /// The call at `at` of a function of the type `whole` with the arguments `vals`, a value that no type depends on
-    /// being left out as something bad.
-    pub(crate) fn call_hides(&mut self, ctx: &Ctx, whole: &V, vals: &[(V, Span)], at: Span) {
-        let first = ctx.depth();
-        if !vals.iter().any(|(v, _)| self.may_be_function(v, first)) {
-            return;
-        }
-        let (mut seen, mut given, mut d) = (whole.clone(), whole.clone(), first);
-        while let (Val::Pi(_, _, a, c), Val::Pi(_, _, b, e)) = (&*seen.clone(), &*given.clone()) {
-            let arg = vals.get(d - first);
-            if self.hides(ctx, d, false, a, b) {
-                return self.refuse_hidden(arg.map_or(at, |a| a.1));
+/// The type `value` is given at `span` for a parameter of `name` for which the body assumes `a`; or none is, and the function is a value.
+/// `why`: what to do, if `what_else` knows.
+fn refused(name: &str, decl: Option<&Decl>, a: Assumed, value: Option<String>, span: Span, why: Option<&str>) -> Diag {
+    let f = decl.and_then(|d| d.fns().find(|f| *f.name == *name));
+    let param = f.and_then(|f| f.params.get(a.param as usize)).map_or("_", |p| &p.name);
+    let without = match a.what {
+        NoFunction::Itself => format!("where `{param}` is no function type"),
+        NoFunction::Inside => format!("where a `{param}` has no function in it"),
+    };
+    let here = if a.at.file == span.file { format!("the call at {}..{}", a.at.start, a.at.end) } else { format!("a call in `{name}`") };
+    let (msg, hint) = match &value {
+        Some(_) => (
+            format!("`{name}` is right only {without}, and this may be one"),
+            why.unwrap_or("give a type without a function: let the function that is given call what it gets, and return what comes out; or write this code for the function type itself"),
+        ),
+        None => (format!("`{name}` is right only {without}, so it is no function for all types"), "write a function that calls it with a type"),
+    };
+    let d = Diag::new(E_CAPTURED, span, msg);
+    let d = value.into_iter().fold(d, |d, v| d.note(format!("given: {param} = {v}")));
+    let kept = if a.what == NoFunction::Itself { "what it owns or borrows" } else { "a function that borrows" };
+    d.note(format!("because: {here} may give back {kept}, as a `{param}`")).note(format!("hint: {hint}"))
+}
+
+impl Env {
+    /// Writes into `members`, which are checked and call each other, what their bodies assume: the least that is enough for all `claims`.
+    pub(crate) fn settle_assumed(&self, members: &mut [FnDecl]) -> Result<(), Vec<Diag>> {
+        let claims: Vec<Vec<Claim>> = members.iter().map(|f| self.claims.borrow_mut().remove(&f.name).unwrap_or_default()).collect();
+        let at: HashMap<Name, usize> = members.iter().enumerate().map(|(i, f)| (f.name.clone(), i)).collect();
+        members.iter_mut().for_each(|f| f.assumes.clear());
+        // What a claim wants now.
+        let wanted = |members: &[FnDecl], c: &Claim| match &c.of {
+            Wants::Known(what) => Some(Assumed { param: 0, what: *what, at: c.at }),
+            Wants::Member(name, param) => at.get(name).and_then(|i| members[*i].assumes.iter().find(|a| a.param == *param).copied()),
+        };
+        loop {
+            let mut more = false;
+            for (i, claims) in claims.iter().enumerate() {
+                for c in claims {
+                    let Some(want) = wanted(members, c) else { continue };
+                    let needs = if want.what == NoFunction::Itself { &c.itself } else { &c.inside };
+                    for param in needs.iter().flatten() {
+                        let new = Assumed { param: *param, what: want.what, at: c.at };
+                        let all = &mut members[i].assumes;
+                        match all.binary_search_by_key(param, |a| a.param) {
+                            Ok(k) if all[k].what >= want.what => continue,
+                            Ok(k) => all[k] = new,
+                            Err(k) => all.insert(k, new),
+                        }
+                        more = true;
+                    }
+                }
             }
-            seen = self.ev.inst(c, vvar(d));
-            given = self.ev.inst(e, arg.map_or_else(|| vvar(d), |a| a.0.clone()));
-            d += 1;
-        }
-        if self.hides(ctx, d, false, &seen, &given) {
-            self.refuse_hidden(at);
-        }
-    }
-
-    /// The fields `tys` of a value whose data type has the arguments `args`.
-    pub(crate) fn fields_hide(&mut self, ctx: &Ctx, args: &[V], tys: &[TermRef], at: Span) {
-        let d = ctx.depth();
-        if args.iter().any(|a| self.may_be_function(a, d)) {
-            let seen = (0..args.len()).map(|i| vvar(d + tys.len() + i)).collect();
-            if self.telescope_hides(ctx, tys, seen, args.to_vec(), None) {
-                self.refuse_hidden(at);
+            if !more {
+                break;
             }
         }
-    }
-
-    /// The variables of a loop with the types `tys`, in scope of `outer`, get the values `vals`.
-    pub(crate) fn round_hides(&mut self, ctx: &Ctx, outer: &[V], tys: &[TermRef], vals: &[V], at: Span) {
-        let d = ctx.depth();
-        if vals.iter().any(|v| self.may_be_function(v, d)) && self.telescope_hides(ctx, tys, outer.to_vec(), outer.to_vec(), Some(vals)) {
-            self.refuse_hidden(at);
-        }
-    }
-
-    /// `Eq.elim` takes what has the type `motive(from)` for something of the type `motive(to)`.
-    pub(crate) fn elim_hides(&mut self, ctx: &Ctx, motive: &V, [from, to]: [&V; 2], [before, after]: [&V; 2], at: Span) {
-        let d = ctx.depth();
-        if self.may_be_function(from, d) || self.may_be_function(to, d) {
-            let seen = self.ev.apply(&self.ev.apply(motive, vvar(d)), vvar(d + 1));
-            if self.hides(ctx, d + 2, false, &seen, before) || self.hides(ctx, d + 2, false, &seen, after) {
-                self.refuse_hidden(at);
+        let mut diags = Vec::new();
+        for c in claims.iter().flatten() {
+            let (Wants::Member(name, param), Some(want)) = (&c.of, wanted(members, c)) else { continue };
+            let param = *param;
+            let needs = if want.what == NoFunction::Itself { &c.itself } else { &c.inside };
+            if let (None, Some(f)) = (needs, at.get(&**name).map(|i| &members[*i])) {
+                let a = Assumed { param, ..want };
+                diags.push(refused(name, Some(&Decl::Fn(f.clone())), a, Some("a type that may be a function".into()), c.at, None));
             }
+        }
+        match &self.ownership {
+            _ if diags.is_empty() => Ok(()),
+            Some(aside) => {
+                aside.borrow_mut().extend(diags);
+                Ok(())
+            }
+            None => Err(diags),
         }
     }
 }

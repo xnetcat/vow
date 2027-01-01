@@ -56,5 +56,13 @@ pub(crate) fn check(globals: &Globals, m: &Machine, f: &FnDecl) -> R<()> {
     if way.is_none() || way != passed(&b.ty, n) || a.lends != b.lends || !m.conv(&mut Ctx::default(), &a.ty, &b.ty)? {
         return err(E_COMPILE, f.span, format!("`{from}` and `{to}` have different types"));
     }
+    // A call of `from` was judged by what `from` says of its types, and `to` runs there.
+    for need in &b.assumes {
+        if !a.assumes.iter().any(|said| said.param == need.param && said.what.max(need.what) == said.what) {
+            let msg =
+                format!("`{to}` is not right for all types that `{from}` may be called with: parameter {} could be a function", need.param);
+            return err(E_COMPILE, f.span, msg);
+        }
+    }
     Ok(())
 }

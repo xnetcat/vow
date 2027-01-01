@@ -266,6 +266,7 @@ impl Lowerer<'_> {
         let mut open = Vec::new();
         // The parameters, as for a function of the program that has them: this knows their types.
         let like = FnDecl {
+            assumes: Vec::new(),
             kind: FnKind::Proc,
             name: e.name.clone(),
             params: e.params.clone(),

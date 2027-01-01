@@ -554,7 +554,7 @@ fn a_hidden_function_type_proves_nothing() {
     let takes_g: Forge = |d| if &**d.name() == "other" { with_param(d, 1, app(gl("G"), &[var(0)])) } else { d.clone() };
     let first = twice.split("fn h(").next().expect("a part");
     let other = first.replace("fn twice", "fn G(ghost T: Type) -> Type { (ref s: Str) -> T } fn other");
-    let w = "fn W(T: Type) -> Type { (a: Str) -> T } fn other(ghost T: Type, f: (a: Str) -> T) -> i64 { 0 } ";
+    let w = "fn W(T: Type) -> Type { (a: Str) -> T } fn other(ghost T: Type, f: (a: Str) -> T, k: (x: T) -> i64) -> i64 { k(f(Str.from_i64(1))) } ";
     let takes_w: Forge = |d| if &**d.name() == "other" { with_param(d, 1, app(gl("W"), &[var(0)])) } else { d.clone() };
     let kind = "fn K() -> Type(1) { Type } ";
     let cases: Vec<(&str, String, String, Forge)> = vec![
@@ -578,8 +578,8 @@ fn a_hidden_function_type_proves_nothing() {
         ),
         (
             "the same of a function that owns",
-            format!("{w}fn last() -> i64 {{ other((ref b: Str) -> Str, Str.concat) }}"),
-            format!("{w}fn last() -> i64 {{ other(i64, gone) }}"),
+            format!("{w}fn last() -> i64 {{ other((ref b: Str) -> Str, Str.concat, fn(g: (ref b: Str) -> Str) => 1) }}"),
+            format!("{w}fn last() -> i64 {{ other(i64, gone, fn(n: i64) => n) }}"),
             takes_w,
         ),
         ("the same in a proof", elim("(n: i64) -> i64", "h", more), elim("i64", "len", "fn(g: i64) => g"), same),
@@ -636,9 +636,12 @@ fn a_hidden_function_type_proves_nothing() {
             let (good, what) = &want[&name];
             proved += usize::from(*good == Some(true) && kind == "proved");
             refused += usize::from(!ok);
-            // In the proof the generic function is the wrong one, and the call of it is not.
-            let takes = *good != Some(false) || what.starts_with("the same in a proof") && name.ends_with(".last");
-            if ok != takes || !takes && kind == "proved" || takes && kind == "refused" {
+            // In the proof the generic function is right for a type without a function, and the call of it is wrong. The third checker does not
+            // judge the function, and says so where it proves the call.
+            let in_proof = what.starts_with("the same in a proof");
+            let takes = *good != Some(false) || in_proof && name.ends_with(".ind");
+            let rests = in_proof && why.contains(".ind, which was not judged");
+            if ok != takes || !takes && kind == "proved" && !rests || takes && kind == "refused" {
                 wrong.push(format!("{name}, {what}\n    second: {ok}, third: {kind} {why}"));
             }
         }

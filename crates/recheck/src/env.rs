@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use vow_core::later::{brings, Later};
 use vow_core::written::Reasons;
-use vow_core::{DataDecl, Ends, Lends, Mult, Name, Param, Sort, Span, Term, TermRef};
+use vow_core::{Assumed, DataDecl, Ends, Lends, Mult, Name, NoFunction, Param, Sort, Span, Term, TermRef};
 
 use crate::eval::Constant;
 
@@ -114,6 +114,8 @@ pub(crate) struct Global {
     pub kind: Kind,
     /// For a function `-> ref T`: the positions of the parameters that its result is a part of.
     pub lends: Lends,
+    /// For which types given to it a declaration is right, as it says: its body was checked against this (hidden.rs).
+    pub assumes: Vec<Assumed>,
 }
 
 type Table = HashMap<Name, Global, Fast>;
@@ -125,9 +127,22 @@ type Table = HashMap<Name, Global, Fast>;
 pub(crate) struct Constants {
     known: RefCell<HashMap<Name, Constant, Fast>>,
     parts: Cell<u32>,
+    /// Whether a type or a type function is without a function if its arguments are (hidden.rs).
+    clean: RefCell<HashMap<(Name, NoFunction), bool, Fast>>,
 }
 
 impl Constants {
+    /// Whether `name` is without a function if its arguments are, as `find` says the first time.
+    pub fn clean<E>(&self, name: &Name, what: NoFunction, find: impl FnOnce() -> Result<bool, E>) -> Result<bool, E> {
+        let key = (name.clone(), what);
+        if let Some(known) = self.clean.borrow().get(&key) {
+            return Ok(*known);
+        }
+        let found = find()?;
+        self.clean.borrow_mut().insert(key, found);
+        Ok(found)
+    }
+
     pub fn get(&self, name: &Name) -> Option<Constant> {
         self.known.borrow().get(name).cloned()
     }

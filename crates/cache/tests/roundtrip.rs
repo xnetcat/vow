@@ -156,6 +156,7 @@ fn every_decl_and_term_shape_by_hand() {
     ];
     let f = |kind, name: &str, export, decreases: Option<TermRef>| {
         Decl::Fn(FnDecl {
+            assumes: Vec::new(),
             kind,
             name: name.into(),
             params: ps.clone(),
@@ -208,6 +209,7 @@ fn every_decl_and_term_shape_by_hand() {
         f(FnKind::Total, "compile", false, None),
         f(FnKind::Proc, "p", true, None),
         Decl::Fn(FnDecl {
+            assumes: Vec::new(),
             kind: FnKind::Proc,
             name: "q".into(),
             params: vec![],
@@ -417,7 +419,28 @@ impl Rng {
         let ends = [Ends::Unsaid, Ends::Always, Ends::Forever][self.below(3) as usize];
         let lent = u32::try_from(params.len()).ok().filter(|n| *n > 0 && self.below(2) == 0);
         let lends = lent.map(|n| (0..n).filter(|i| *i == 0 || self.below(2) == 0).collect());
-        FnDecl { kind, name, params, ret, body: self.term(6), export, compile, constant, member, decreases, ends, span: BASE, lends }
+        let assumes = (0..lent.unwrap_or(0)).filter(|i| i % 2 == 0).map(|param| vow_core::Assumed {
+            param,
+            what: if self.below(2) == 0 { vow_core::NoFunction::Itself } else { vow_core::NoFunction::Inside },
+            at: self.span(),
+        });
+        let assumes = assumes.collect();
+        FnDecl {
+            assumes,
+            kind,
+            name,
+            params,
+            ret,
+            body: self.term(6),
+            export,
+            compile,
+            constant,
+            member,
+            decreases,
+            ends,
+            span: BASE,
+            lends,
+        }
     }
 
     fn decl(&mut self) -> Decl {
@@ -457,6 +480,24 @@ fn random_declarations_round_trip() {
         round_trip(&d);
         assert_eq!(testing::deps(&d), vow_kernel::deps(&d));
     }
+}
+
+/// A declaration that stands at another place has no position left of the one before, in what its types were found to assume either.
+#[test]
+fn a_declaration_moves_with_all_its_positions() {
+    let mut rng = Rng(0x51_7cc1_b727_220a);
+    let (from, to) = (Span::new(2, 0, u32::MAX), Span::new(77, 11, 12));
+    let mut assumed = 0;
+    for _ in 0..2000 {
+        let d = rng.decl();
+        assumed += d.fns().map(|f| f.assumes.len()).sum::<usize>();
+        let all = format!("{:?}", vow_core::place::at(&d, to));
+        let (spans, moved) = (all.matches("Span { file: ").count(), all.matches("Span { file: 77, start: 11, end: 12 }").count());
+        assert_eq!(spans, moved, "{all}");
+        let other = format!("{:?}", vow_core::place::in_file(&d, from.file, to.file, 5));
+        assert!(!other.contains("Span { file: 2,"), "{other}");
+    }
+    assert!(assumed > 50, "{assumed}");
 }
 
 #[test]
@@ -521,6 +562,7 @@ fn deep(n: usize) -> TermRef {
 fn deep_fn(n: usize) -> Decl {
     let i64t = mk(Term::Global { name: "i64".into(), span: Span::NONE });
     Decl::Fn(FnDecl {
+        assumes: Vec::new(),
         kind: FnKind::Total,
         name: "deep".into(),
         params: vec![],

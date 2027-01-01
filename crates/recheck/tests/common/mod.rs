@@ -20,6 +20,20 @@ pub fn read(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap_or_default()
 }
 
+/// What the cases about functions that borrow have in common (own.rs, hidden.rs). `$F` is a function type and `$L` a function that borrows `s`. `$<CALL; TYPE; USE>$` is code that
+/// makes such an `s`, calls something with it, frees it and then uses what came out.
+pub fn with_functions(src: &str) -> String {
+    let mut s = src.to_string();
+    while let Some(at) = s.find("$<") {
+        let end = at + s[at..].find(">$").expect("ends");
+        let parts: Vec<&str> = s[at + 2..end].split("; ").collect();
+        let [call, ty, rest] = parts[..] else { panic!("{src}") };
+        let code = format!("{{ let s = Str.from_i64(1); let r: {ty} = {call}; Str.drop(s); {rest} }}");
+        s.replace_range(at..end + 2, &code);
+    }
+    s.replace("$L", "fn(n: i64) => Str.len(s) + n").replace("$U", "fn(r: $F) => r(1)").replace("$F", "(n: i64) -> i64")
+}
+
 /// One program: a name and its sources after the standard library.
 pub struct Program {
     pub name: String,

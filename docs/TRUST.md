@@ -4,18 +4,18 @@ A program that `vow check` accepts is right as far as these parts are right. Lin
 
 | Part | Size | What a mistake in it can do |
 |---|---:|---|
-| `crates/kernel`, the type checker | 14,811 lines | accept a false proof, if the second checker does too |
-| the search for proofs, in `crates/kernel` too (not trusted) | 2,878 lines | miss a proof; the kernel and the second checker check each proof that it finds |
+| `crates/kernel`, the type checker | 15,034 lines | accept a false proof, if the second checker does too |
+| the search for proofs, in `crates/kernel` too (not trusted) | 2,879 lines | miss a proof; the kernel and the second checker check each proof that it finds |
 | what writes out `x with { .. }`, `match ref x` and a last arm `other => ..`, in `crates/kernel` too | 444 lines | change what a program means, such as copy the wrong field, if the comparison with the text (below) misses it. No false proof gets through, because both checkers check what it writes |
-| `crates/recheck`, the second checker | 15,481 lines | written separately; it checks every declaration that the first one accepts |
+| `crates/recheck`, the second checker | 15,513 lines | written separately; it checks every declaration that the first one accepts |
 | `crates/arith`, the solver behind `auto` | 5,113 lines | accept a false fact, if the reader of certificates does too |
 | what writes certificates, in `crates/arith` too (not trusted) | 2,449 lines | give a proof that the second checker does not follow, which refuses the program |
 | the reader of certificates, in `crates/recheck` (`READER` in `ci/trusted.py`) | 1,104 lines | nothing alone: the solver has to claim the same false fact |
 | what writes plans for `apps/vcheck`, in `crates/recheck` too (`PLANS` in `ci/trusted.py`, not trusted) | 1,718 lines | nothing in `vow check`, which does not use it |
 | `crates/linear`, ownership | 1,555 lines | use after free, double free, a leak, if the second ownership checker does too |
-| the second ownership checker, in `crates/recheck` too | 1,331 lines | nothing alone; both have to accept a program |
-| `crates/validate`, the check of the passes and of the machine code | 15,296 lines | miss a mistake of the optimiser or in the allocation of registers; it only ever refuses programs |
-| the code between a program and C: calls, libraries, the tables of the loader (`TO_C` in `ci/trusted.py`) | 6,233 lines | read or write anywhere, in a program that calls C or in a library |
+| the second ownership checker, in `crates/recheck` too | 1,260 lines | nothing alone; both have to accept a program |
+| `crates/validate`, the check of the passes and of the machine code | 15,725 lines | miss a mistake of the optimiser or in the allocation of registers; it only ever refuses programs |
+| the code between a program and C: calls, libraries, the tables of the loader (`TO_C` in `ci/trusted.py`) | 6,236 lines | read or write anywhere, in a program that calls C or in a library |
 | `axiom`s in `std/` | 38 | 6 on what memory does, 7 on strings, 9 on `vec.Vec`, 3 on `i64.ctz`; 13 on vector instructions, in a file that only programs with proofs about them import |
 | trusted `builtin`s in `std/` | 486 functions, 27 types; 295 and 12 of them are vectors, about which only the 13 axioms of `std/laws/simd.vow` say something | a signature that promises more than the code does |
 | functions that run in another way on some processors (`crates/lower/src/quick.rs`): CRC, SHA-1, SHA-2, base64; and `u64.quotient`, which is `div` on x86-64 (`crates/backend/src/wide.rs`) | 7 | another result than the body that the proofs are about. Four of them are, on such a processor, machine code written by hand (`crates/backend/src/crypt`), and a mistake there can also read or write memory that is not its own |
@@ -39,6 +39,8 @@ Also trusted:
 - What hands declarations to several threads and collects the verdicts: [below](#several-threads).
 - That the count of an `arc.Arc` ([Threads](THREADS.md#stdarcvow)) is the number of its handles: `crates/lower/src/rt/arc.rs`. With a count that is too low a value would be freed while others read it. The type system sees to it that
   each handle is given back once.
+- The argument on paper that no function which borrows leaves a call behind the type of a generic function: [`internals/hidden.md`](internals/hidden.md). Both ownership checkers follow it, each with code of its own.
+  Of three builtins they believe that the result is an element as it was put in: `Array.get`, `vec.at` and `arc.at`.
 - What gives `vow` its own memory: `crates/cli/src/pool.rs`, and for large blocks the system.
 - The compiler after the checkers: lowering, optimiser and code generators. They are tested against an interpreter with random programs. Optimised code has no bounds
   checks, so a mistake there can corrupt memory.

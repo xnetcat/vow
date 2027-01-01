@@ -79,6 +79,7 @@ fn app(fun: TermRef, arg: TermRef) -> TermRef {
 }
 fn proc_of(name: &str, params: Vec<Param>, ret: TermRef, body: TermRef) -> FnDecl {
     FnDecl {
+        assumes: Vec::new(),
         kind: FnKind::Proc,
         name: name.into(),
         params,

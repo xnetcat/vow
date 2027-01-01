@@ -18,10 +18,18 @@ fn hidden(ghost n: i64) -> i64 { 7 }
 fn seven(n: i64) -> i64 { 7 }
 fn lent(ref s: Str) -> i64 { 7 }
 fn given(s: Str) -> i64 { Str.drop(s); 7 }
+fn calls(ghost T: Type, k: (f: (n: i64) -> i64) -> T, use: (x: T) -> i64) -> i64 { let s = Str.clone(\"7\"); let m = Str.len(s); Str.drop(s); use(k(fn(n: i64) => m + n)) }
+fn keeps(ghost T: Type, k: (f: (n: i64) -> i64) -> T, use: (x: T) -> i64) -> i64 {
+  let s = Str.clone(\"7\"); let r = k(fn(n: i64) => Str.len(s) + n); Str.drop(s); use(r)
+}
 const EIGHT: i64 = 8;
 fn eight() -> i64 { 8 }
 fn eight.other() -> i64 { 4 + 4 }
 ";
+
+/// What `keeps` needs of `T`, callers of `calls` are not asked for. The other way round nobody is asked for too little.
+const KEEPS_FOR_CALLS: &str = "fn t(ghost T: Type, k: (f: (n: i64) -> i64) -> T, use: (x: T) -> i64) -> Eq(i64, calls(T, k, use), keeps(T, k, use)) { refl(i64, calls(T, k, use)) }";
+const CALLS_FOR_KEEPS: &str = "fn t(ghost T: Type, k: (f: (n: i64) -> i64) -> T, use: (x: T) -> i64) -> Eq(i64, keeps(T, k, use), calls(T, k, use)) { refl(i64, calls(T, k, use)) }";
 
 /// Whether the second checker takes the last declaration of `src` when it says `compile`.
 fn takes(lemma: &str) -> Result<(), &'static str> {
@@ -48,6 +56,7 @@ fn only_one_function_for_another() {
     assert_eq!(takes("fn t(n: i64) -> Eq(i64, f(n), g(n)) { auto }"), Ok(()));
     assert_eq!(takes("fn t(a: i64, b: i64) -> Eq(i64, two(a, b), owt(a, b)) { auto }"), Ok(()));
     assert_eq!(takes("fn t() -> Eq(i64, eight(), eight.other()) { auto }"), Ok(()));
+    assert_eq!(takes(CALLS_FOR_KEEPS), Ok(()));
     for lemma in [
         "fn t(n: i64) -> i64 { n }",
         "fn t(n: i64) -> Eq(i64, n, n) { auto }",
@@ -63,6 +72,7 @@ fn only_one_function_for_another() {
         "fn t(n: i64) -> Eq(i64, seven(n), hidden(n)) { auto }",
         "fn t(ghost s: Str) -> Eq(i64, given(s), lent(s)) { auto }",
         "fn t() -> Eq(i64, EIGHT, eight()) { auto }",
+        KEEPS_FOR_CALLS,
     ] {
         assert_eq!(takes(lemma), Err("E2721"), "{lemma}");
     }
