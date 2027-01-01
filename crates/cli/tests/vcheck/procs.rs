@@ -1,13 +1,14 @@
 //! Procs and loops in the third checker, beside the second.
 
 use super::owned::{base, tagged, Base};
+use super::rounds::with_ends;
 use super::*;
-use vow_core::LoopVar;
+use vow_core::{LoopVar, Rounds};
 use vow_syntax::{parse_file, ParseOptions};
 
 /// What the programs below are about. The kernel takes `any` for a function that gives every type, and what it has made of a program is
 /// judged without it: `any(A, B, x)` is `x`, as is `because(A, B, x)` of a proof, and `quiet`, a `fn`, is the proc `say`. So one place has another type than it should have, and the rest is as the kernel writes it.
-const THINGS: &str = "
+pub(super) const THINGS: &str = "
     type Box : Own { box(s: Str) }
     type Pair : Own { pair(a: Str, n: i64, b: Str) }
     type Row { end, more(n: i64, rest: Row) }
@@ -37,7 +38,7 @@ const THINGS: &str = "
     ";
 
 /// What the program is about, the code of the second checker for the bad one, the bad one and the good one.
-type Case = (&'static str, &'static str, &'static str, &'static str);
+pub(super) type Case = (&'static str, &'static str, &'static str, &'static str);
 
 /// Statements, calls and results, where something owned or lent is not used as it must be.
 const OWNED: &[Case] = &[
@@ -447,7 +448,7 @@ const ENDS: &[Case] = &[
 ];
 
 /// `any(A, B, x)` and `because(A, B, x)` as `x`, and `quiet` as `say`.
-fn bare(d: &Decl) -> Decl {
+pub(super) fn bare(d: &Decl) -> Decl {
     if &**d.name() == "quiet" {
         return d.clone();
     }
@@ -465,7 +466,7 @@ fn bare(d: &Decl) -> Decl {
 }
 
 /// The declarations of `text` after `b`, with what they claim of their end also if it is wrong. What the kernel does not take stays as it was parsed.
-fn as_it_is(b: &Base, text: &str) -> Vec<Decl> {
+pub(super) fn as_it_is(b: &Base, text: &str) -> Vec<Decl> {
     let mut b = b.clone();
     let parsed = parse_file(&mut b.globals, 99, text, &ParseOptions { allow_builtin: true, visible: None });
     // What is refused is declared, too, so each try has an `Env` of its own.
@@ -606,6 +607,14 @@ const DAMAGED: &[Damage] = &[
     ("a call without its last argument", "E2615", CALLS, |t| two(t, "mixed", false)),
 ];
 
+/// `d`, a proc of `text`, without the reasons that the kernel has found for its end, if `text` says nothing of it. They hold for what is right.
+fn without_reasons(d: &Decl, text: &str) -> Decl {
+    match map_terms(d, &mut |t| with_ends(t, &mut |_| Rounds::Unsaid)) {
+        Decl::Fn(f) if !text.contains(" ends ") => Decl::Fn(FnDecl { ends: Ends::Unsaid, ..f }),
+        _ => d.clone(),
+    }
+}
+
 /// Of each pair the good one is right for both checkers. The bad one is refused by the third, and by the second
 /// with the code that is given, and with no other.
 #[test]
@@ -627,7 +636,9 @@ fn wrong_procs_and_loops_are_refused() {
         for (i, (what, code, bad, good)) in cases.iter().enumerate() {
             for (tag, code, text) in [("bad", *code, bad), ("good", "", good)] {
                 let decls = as_it_is(&b, &format!("{THINGS}{text}"));
-                add(format!("{tag}{i}."), code, format!("{what}: {text}"), &decls[things.len()..]);
+                let decls: Vec<Decl> =
+                    decls[things.len()..].iter().map(|d| if tag == "bad" { without_reasons(d, text) } else { d.clone() }).collect();
+                add(format!("{tag}{i}."), code, format!("{what}: {text}"), &decls);
             }
         }
         for (i, (what, code, good, change)) in DAMAGED.iter().enumerate() {
@@ -648,7 +659,7 @@ fn wrong_procs_and_loops_are_refused() {
             });
             assert_eq!(n, 1, "nothing is changed: {what}");
             add(format!("right{i}."), "", format!("{what}, before: {good}"), std::slice::from_ref(right));
-            add(format!("damaged{i}."), code, format!("{what}: {good}"), &[bad]);
+            add(format!("damaged{i}."), code, format!("{what}: {good}"), &[without_reasons(&bad, good)]);
         }
         let pairs = cases.len() + DAMAGED.len();
         assert_eq!(want.len(), 2 * pairs + 1, "a name twice");
@@ -671,12 +682,7 @@ fn wrong_procs_and_loops_are_refused() {
         for (kind, name, why) in said {
             let (code, what) = want.get(&name).cloned().unwrap_or(("", name.clone()));
             let Some(found) = codes.get(&name) else { continue };
-            // A loop for whose end the kernel has found a reason is judged but for that.
-            let fits = if code.is_empty() {
-                kind == "proved" || kind == "believed" || kind == "not judged" && why == "that it ends"
-            } else {
-                kind == "refused"
-            };
+            let fits = if code.is_empty() { kind == "proved" || kind == "believed" } else { kind == "refused" };
             if found != code || !fits {
                 wrong.push(format!("{what}\n    second: {found:?}, wanted {code:?}, third: {kind} {why}"));
             }
@@ -725,10 +731,6 @@ fn no_file_names_the_type_of_a_statement() {
 #[test]
 fn claims_that_are_not_judged_are_named() {
     let cases = [
-        ("proc f(n: i64) -> i64 ends { loop (i: i64 = n) -> i64 ends by i { if 0 < i { continue(i -% 1) } else { break(i) } } }", "that it ends"),
-        ("proc f(n: i64) -> i64 { let k = turns(n); loop (i: i64 = k) -> i64 ends by i { if 0 < i { continue(i -% 1) } else { break(i) } } }", "that it ends"),
-        ("proc f(r: Row) -> i64 ends { loop (r: Row = r) -> i64 { match r { end => break(0), more(_, s) => continue(s) } } }", "that it ends"),
-        ("proc f(n: i64) -> i64 ends by n { if 0 < n { f(n -% 1) } else { n } }", "a proc with a measure"),
         (
             "proc f(n: i64) -> i64 forever { loop (i: i64 = 0) -> i64 forever { if i == n { break(i) } else { continue(i +% 1) } } }",
             "that it goes on only in a loop that says `forever`",
@@ -758,7 +760,7 @@ fn claims_that_are_not_judged_are_named() {
             let of = |name: String| said.iter().find(|v| v.1 == name).map(|v| (v.0.as_str(), v.2.as_str())).expect("said");
             assert_eq!(of(format!("right{i}.f")), ("not judged", *reason), "{text}");
             let wrong = of(format!("wrong{i}.f"));
-            let of_type_alone = ["a proc with a measure", "a call of something whose type has to be computed"].contains(reason);
+            let of_type_alone = *reason == "a call of something whose type has to be computed";
             assert!(wrong.0 == "refused" || wrong.0 == "not judged" && of_type_alone, "{text}: {wrong:?}");
         }
     };
@@ -855,7 +857,7 @@ fn a_loop_with_many_variables_is_not_judged() {
         let whole: Vec<Decl> = b.decls.iter().chain(&all).cloned().collect();
         let said = judge("many", &whole);
         for (name, want) in
-            [("v62.f", ("proved", "uses axioms")), ("v63.f", ("not judged", "linear values")), ("v70.f", ("not judged", "linear values"))]
+            [("v62.f", ("proved", "")), ("v63.f", ("not judged", "linear values")), ("v70.f", ("not judged", "linear values"))]
         {
             let of = said.iter().find(|v| v.1 == name).expect("said");
             assert_eq!((&*of.0, &*of.2), want, "{name}");

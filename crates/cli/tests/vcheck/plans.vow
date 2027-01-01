@@ -110,6 +110,73 @@ fn computed_both(ghost x: i64, ghost y: i64, h: Under(x, y), ghost k: Under(y, 9
   auto
 }
 
+// What follows from a number that is not below 0: its quotients, shifts to the right and `&` with it.
+fn share_low(n: i64) -> 8 *% i64.div(n, 8) <= n where 0 <= n { auto }
+fn share_high(n: i64) -> n -% 8 *% i64.div(n, 8) < 8 where 0 <= n { auto }
+fn share_signed(n: i64) -> i64.shr_s(n, 1) <= n where 0 <= n { auto }
+fn share_some(n: i64) -> 0 < i64.div(n, 8) where !(n < 8) { auto }
+fn share_fits(n: i64) -> i64.mul_fits(256, i64.div(n, 256)) { auto }
+fn share_scaled(i: i64) -> 8 *% i64.shr_u(i, 1) <= 232 where 0 <= i && i < 60 { auto }
+fn middle_low(a: i64, b: i64) -> a <= a +% i64.shr_u(b -% a, 1) where 0 <= a, a <= b { auto }
+fn middle_high(a: i64, b: i64) -> a +% i64.shr_u(b -% a, 1) <= b where 0 <= a, a <= b { auto }
+fn middle_fits(a: i64, b: i64) -> i64.add_fits(a, i64.shr_u(b -% a, 1)) where 0 <= a, a <= b {
+  auto
+}
+fn middle_less(a: i64, b: i64) -> i64.shr_u(b -% a, 1) < b -% a where 0 <= a, a < b { auto }
+fn ring_high(at: i64, n: i64) -> i64.and(at +% 1, n -% 1) < n where 0 <= at, at < n { auto }
+fn ring_low(at: i64, n: i64) -> 0 <= i64.and(at +% 1, n -% 1) where 0 <= at, at < n { auto }
+fn share_twice(len: i64, n: i64, from: i64) -> 16 *% i64.shr_u(len, 4) <= n -% from
+  where 0 <= from, 0 <= len, len <= n -% from, 0 <= n,
+    16 *% i64.shr_u(len, 4) <= len && 0 <= 16 *% i64.shr_u(len, 4) {
+  auto
+}
+
+// Numbers near the ends of what a row has room for.
+fn table_place(
+  i: i64, k: i64, x: i64
+) -> i64.add_fits(4 *% ((if i < 77 { k +% 1 } else { k }) -% 1), i64.and(x, 3))
+  where 0 <= k, k < 9 {
+  auto
+}
+fn table_eighths(
+  i: i64, k: i64, x: i64
+) -> i64.add_fits(8 *% ((if i < 77 { k +% 1 } else { k }) -% 1), i64.and(x, 3))
+  where 0 <= k, k < 9 {
+  auto
+}
+fn smaller_fits(b: i64) -> i64.mul_fits(b, 3) where i64.mul_fits(b, 6) { auto }
+fn twelfth_fits(b: i64) -> i64.mul_fits(b, 5) where i64.mul_fits(b, 12) { auto }
+fn of_two(r: i64, j: i64) -> 0
+  <= (if r +% 3 < 4 { 72 *% (r +% 3) } else { 72 *% (r +% 3 -% 4) }) +% j
+  where 0 <= r, r <= 3, 0 <= j, j < 32 {
+  auto
+}
+fn rest_is(to: i64, left: i64, m: i64) -> Eq(i64, to, m)
+  where 0 <= left, Eq(i64, to +% left, m), !(0 < left) {
+  auto
+}
+fn by_sums(v: i64, a: i64, b: i64, x: i64, y: i64) -> v == a +% b
+  where Eq(i64, v, x +% y), x == a, y == b {
+  auto
+}
+fn from_behind(at: i64, n: i64) -> -1 -% (at +% (if n -% at < 65536 { n -% at } else { 65536 }))
+  < -1 -% at
+  where 0 <= at, at <= n, !(at == n) {
+  auto
+}
+fn by_equal(o: i64, n: i64, e: i64, i: i64, l: i64) -> o <= n -% 24
+  where 32 <= e && i <= e -% 32 && o <= l -% 24, Eq(i64, l, n) {
+  auto
+}
+
+// `n >> 1` of a number that may be below 0 has no rule, and the second takes more steps than the writer looks at.
+fn unplanned_half(q: i64, m: i64) -> i64.shr_s(q -% 1, 1) < m where 0 <= q, q < m { auto }
+fn unplanned_sides(i: i64, m: i64, hi: i64, j: i64) -> (m -% i) +% (hi -% (j +% 1))
+  < (m -% i) +% (hi -% j)
+  where 0 <= i, i <= m, m <= j, i < m, j < hi {
+  auto
+}
+
 // A row has room for eleven numbers, so there is no plan for this, and `apps/vcheck` does not judge it.
 fn unplanned_chain(
   a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64, i: i64, j: i64, k: i64, l: i64,

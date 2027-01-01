@@ -1,5 +1,5 @@
 // The loop that reads a plan from the bytes behind an `auto`. What it hands back is a proof that the plan is one (`tt.Plan.ok`).
-import "learn.vow";
+import "grant.vow";
 
 // ----- Copies -----
 
@@ -390,6 +390,27 @@ fn tt.Env.step_known(
     tt.known_may(e.l, T, m, how, u, tt.Lits.at(L, i), v, tt.Lits.at(L, j), is, js)
   )
 }
+fn tt.Env.step_share(
+  ref e: tt.Env, ref ts: tt.TreeList, ref ls: tt.LitList, ref fs: tt.FactList, n: i64, how: i64,
+  i: i64, at: i64
+) -> tt.Added(e.l, tt.terms_of(ts), tt.lits_of(ls), tt.facts_of(fs)) {
+  ghost let T = tt.terms_of(ts);
+  ghost let F = tt.facts_of(fs);
+  let t = tt.TreeList.at(ts, n);
+  let g = tt.FactList.at(fs, i);
+  ghost let m = tt.of(t);
+  ghost let s = tt.share(e.l, m, how);
+  let x = tt.Env.share(e, ts, t, how, g);
+  tt.Tree.free(t);
+  tt.Fit.added(
+    e.l, T, tt.lits_of(ls), F, tt.Share.fact(s, T, m), tt.Share.ok(s, T, m, g), x, at,
+    tt.Step.share(m, how, i), refl(tt.num.Fact, tt.Share.fact(s, T, m)),
+    eq.cong(
+      tt.num.Fact, Bool, fn(z: tt.num.Fact) => tt.Share.ok(s, T, m, z), g, tt.Facts.at(F, i),
+      tt.FactList.at_is(fs, i)
+    ),
+  )
+}
 fn tt.Env.step(
   ref e: tt.Env, ref s: Str, at: i64, ref ts: tt.TreeList, ref ls: tt.LitList, ref fs: tt.FactList
 ) -> tt.Added(e.l, tt.terms_of(ts), tt.lits_of(ls), tt.facts_of(fs)) {
@@ -437,6 +458,10 @@ fn tt.Env.step(
     tt.Env.step_known(
       e, ts, ls, fs, tt.u8(s, a), tt.u8(s, tt.move(a, 1)), tt.u32(s, tt.move(a, 2)),
       tt.u32(s, tt.move(a, 6)), tt.move(a, 10)
+    )
+  } else if tag == 20 {
+    tt.Env.step_share(
+      e, ts, ls, fs, tt.u8(s, a), tt.u8(s, tt.move(a, 1)), tt.u32(s, tt.move(a, 2)), tt.move(a, 6)
     )
   } else {
     tt.Env.step_divide(e, ts, ls, fs, tt.u32(s, a), tt.word(s, tt.move(a, 4)), tt.move(a, 12))
@@ -713,6 +738,27 @@ fn tt.went_cut(
 fn tt.LitList.when(ref ls: tt.LitList, arm: tt.LitTree, c: tt.Tree, on: Bool) -> tt.LitList {
   tt.LitList.more(arm, tt.LitList.more(tt.LitTree.test(c, on), tt.LitList.clone(ls)))
 }
+// `ls` without its first one.
+fn tt.LitList.rest(ls: tt.LitList) -> tt.LitList {
+  match ls {
+    none => tt.LitList.none,
+    more(f, rest) => {
+      tt.LitTree.free(f);
+      rest
+    },
+  }
+}
+fn tt.Lits.rest(ls: tt.Lits) -> tt.Lits {
+  match ls {
+    none => tt.Lits.none,
+    more(_, rest) => rest,
+  }
+}
+fn tt.LitList.rest_is(ref ls: tt.LitList) -> Eq(
+  tt.Lits, tt.lits_of(tt.LitList.rest(ls)), tt.Lits.rest(tt.lits_of(ls))
+) {
+  match ls { _ => auto }
+}
 
 rec {
   fn tt.Env.obey(
@@ -726,7 +772,7 @@ rec {
     if depth <= 0 || tag < 0 {
       tt.FactList.free(fs);
       tt.Went.no(e.l, T, L, F)
-    } else if tag <= 8 || tag == 16 || tag == 19 {
+    } else if tag <= 8 || tag == 16 || tag == 19 || tag == 20 {
       match tt.Env.step(e, s, at, ts, ls, fs) {
         no => {
           tt.FactList.free(fs);
@@ -923,35 +969,40 @@ rec {
         ghost let same = tt.LitList.clone_is(ls);
         ghost let copy = tt.Tree.clone_is(c);
         let m = tt.LitList.more(tt.LitTree.test(tt.Tree.clone(c), true), tt.LitList.clone(ls));
-        let o = tt.LitList.more(tt.LitTree.test(c, false), tt.LitList.clone(ls));
+        ghost let _ = tt.LitList.rest_is(m);
         ghost let M = tt.lits_of(m);
-        ghost let N = tt.lits_of(o);
         ghost let em: Eq(tt.Lits, M, tt.Lits.more(tt.Lit.test(tc, true), L)) = auto;
-        ghost let en: Eq(tt.Lits, N, tt.Lits.more(tt.Lit.test(tc, false), L)) = auto;
         let r = match tt.Env.obey(
           depth - 1, deep, e, s, tt.move(at, 1 +% n), ts, m, tt.FactList.clone(fs)
         ) {
-          no => tt.Went.no(e.l, T, L, F),
-          yes(at, p, a) => match tt.Env.obey(
-            depth - 1, deep, e, s, at, ts, o, tt.FactList.clone(fs)
-          ) {
-            no => tt.Went.no(e.l, T, L, F),
-            yes(at, q, b) => tt.Went.yes(
-              e.l, T, L, F, at, tt.Plan.cases(tc, p, q),
-              tt.went_cases(
-                e.l, T, L, F, tc, M, N, p, q, em, en,
-                tt.went_same(
-                  e.l, T, M, F, tt.facts_of(tt.FactList.clone(fs)), p, tt.FactList.clone_is(fs), a
-                ),
-                tt.went_same(
-                  e.l, T, N, F, tt.facts_of(tt.FactList.clone(fs)), q, tt.FactList.clone_is(fs), b
+          no => {
+            tt.LitList.free(m);
+            tt.Tree.free(c);
+            tt.Went.no(e.l, T, L, F)
+          },
+          yes(at, p, a) => {
+            let o = tt.LitList.more(tt.LitTree.test(c, false), tt.LitList.rest(m));
+            ghost let N = tt.lits_of(o);
+            ghost let en: Eq(tt.Lits, N, tt.Lits.more(tt.Lit.test(tc, false), L)) = auto;
+            let r = match tt.Env.obey(depth - 1, deep, e, s, at, ts, o, tt.FactList.clone(fs)) {
+              no => tt.Went.no(e.l, T, L, F),
+              yes(at, q, b) => tt.Went.yes(
+                e.l, T, L, F, at, tt.Plan.cases(tc, p, q),
+                tt.went_cases(
+                  e.l, T, L, F, tc, M, N, p, q, em, en,
+                  tt.went_same(
+                    e.l, T, M, F, tt.facts_of(tt.FactList.clone(fs)), p, tt.FactList.clone_is(fs), a
+                  ),
+                  tt.went_same(
+                    e.l, T, N, F, tt.facts_of(tt.FactList.clone(fs)), q, tt.FactList.clone_is(fs), b
+                  ),
                 ),
               ),
-            ),
+            };
+            tt.LitList.free(o);
+            r
           },
         };
-        tt.LitList.free(m);
-        tt.LitList.free(o);
         r
       } else {
         tt.Went.no(e.l, T, L, F)
@@ -983,37 +1034,47 @@ rec {
         ghost let same = tt.LitList.clone_is(ls);
         ghost let copy = tt.Tree.clone_is(c);
         let m = tt.LitList.when(ls, yes, tt.Tree.clone(c), true);
-        let n = tt.LitList.when(ls, no, c, false);
+        ghost let _ = tt.LitList.rest_is(m);
+        ghost let _ = tt.LitList.rest_is(tt.LitList.rest(m));
+        // The same list serves the second half.
         ghost let M = tt.lits_of(m);
-        ghost let N = tt.lits_of(n);
         ghost let em: Eq(
           tt.Lits, M, tt.Lits.more(ty, tt.Lits.more(tt.Lit.test(tc, true), L))
         ) = auto;
-        ghost let en: Eq(
-          tt.Lits, N, tt.Lits.more(tn, tt.Lits.more(tt.Lit.test(tc, false), L))
-        ) = auto;
         let r = match tt.Env.obey(depth - 1, deep, e, s, at, ts, m, tt.FactList.clone(fs)) {
-          no => tt.Halves.no(e.l, T, L, F, f),
-          yes(at, p, a) => match tt.Env.obey(
-            depth - 1, deep, e, s, at, ts, n, tt.FactList.clone(fs)
-          ) {
-            no => tt.Halves.no(e.l, T, L, F, f),
-            yes(at, q, b) => tt.Halves.yes(
-              e.l, T, L, F, f, at, p, q,
-              tt.went_split(
-                e.l, T, L, F, f, tc, ty, tn, M, N, p, q, auto, em, en,
-                tt.went_same(
-                  e.l, T, M, F, tt.facts_of(tt.FactList.clone(fs)), p, tt.FactList.clone_is(fs), a
-                ),
-                tt.went_same(
-                  e.l, T, N, F, tt.facts_of(tt.FactList.clone(fs)), q, tt.FactList.clone_is(fs), b
+          no => {
+            tt.LitList.free(m);
+            tt.LitTree.free(no);
+            tt.Tree.free(c);
+            tt.Halves.no(e.l, T, L, F, f)
+          },
+          yes(at, p, a) => {
+            let n = tt.LitList.more(
+              no, tt.LitList.more(tt.LitTree.test(c, false), tt.LitList.rest(tt.LitList.rest(m)))
+            );
+            ghost let N = tt.lits_of(n);
+            ghost let en: Eq(
+              tt.Lits, N, tt.Lits.more(tn, tt.Lits.more(tt.Lit.test(tc, false), L))
+            ) = auto;
+            let r = match tt.Env.obey(depth - 1, deep, e, s, at, ts, n, tt.FactList.clone(fs)) {
+              no => tt.Halves.no(e.l, T, L, F, f),
+              yes(at, q, b) => tt.Halves.yes(
+                e.l, T, L, F, f, at, p, q,
+                tt.went_split(
+                  e.l, T, L, F, f, tc, ty, tn, M, N, p, q, auto, em, en,
+                  tt.went_same(
+                    e.l, T, M, F, tt.facts_of(tt.FactList.clone(fs)), p, tt.FactList.clone_is(fs), a
+                  ),
+                  tt.went_same(
+                    e.l, T, N, F, tt.facts_of(tt.FactList.clone(fs)), q, tt.FactList.clone_is(fs), b
+                  ),
                 ),
               ),
-            ),
+            };
+            tt.LitList.free(n);
+            r
           },
         };
-        tt.LitList.free(m);
-        tt.LitList.free(n);
         r
       },
     }
@@ -1046,7 +1107,8 @@ fn tt.Tree.above(ref t: tt.Tree, k: i64, from: i64) -> Bool {
     eqn(a, x, y) => tt.Tree.above(a, k, from) && tt.Tree.above(x, k, from)
       && tt.Tree.above(y, k, from),
     refl(a, x) => tt.Tree.above(a, k, from) && tt.Tree.above(x, k, from),
-    round(z, a, x) => tt.Tree.above(a, k, from) && tt.Tree.above(x, k, from),
+    round(z, a, q, x) => tt.Tree.above(a, k, from) && tt.Tree.above(q, k, from)
+      && tt.Tree.above(x, k, from),
     elim(a, x, y, p, h, d) => tt.Tree.above(a, k, from) && tt.Tree.above(x, k, from)
       && tt.Tree.above(y, k, from) && tt.Tree.above(p, k, from) && tt.Tree.above(h, k, from)
       && tt.Tree.above(d, k, from),
@@ -1092,8 +1154,9 @@ fn tt.Tree.above_is(ref t: tt.Tree, k: i64, from: i64) -> Eq(
       ghost let _ = tt.Tree.above_is(x, k, from);
       auto
     },
-    round(z, a, x) => {
+    round(z, a, q, x) => {
       ghost let _ = tt.Tree.above_is(a, k, from);
+      ghost let _ = tt.Tree.above_is(q, k, from);
       ghost let _ = tt.Tree.above_is(x, k, from);
       auto
     },
@@ -1657,9 +1720,9 @@ fn tt.Tree.is_fact_is(ref a: tt.Tree) -> Eq(
 }
 // How many steps a plan may take where `depth` is left of the depth of the whole check: a step takes about as much of the stack as two of that.
 fn tt.plan_steps(depth: i64) -> i64 { if depth < 4000 { i64.shr_s(depth, 1) } else { 2000 } }
-// How many plans may stand in one another. Those of the programs in `examples/` have at most 12. Each takes more of the stack than a step, and has a
+// How many plans may stand in one another. Those of the programs in `examples/` have at most 66. Each takes more of the stack than a step, and has a
 // copy of all facts.
-fn tt.plan_deep() -> i64 { 64 }
+fn tt.plan_deep() -> i64 { 96 }
 fn tt.Env.argue(
   depth: i64, ref e: tt.Env, ref s: Str, at: i64, by: tt.Place, ref g: tt.Vars, ref a: tt.Tree
 ) -> tt.Argued(e.l, tt.scope_of(g), tt.of(a)) {

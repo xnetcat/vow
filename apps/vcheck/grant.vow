@@ -1,0 +1,193 @@
+// The facts of share.vow as the checker finds them, each with the proof that the rules say the same.
+import "learn.vow";
+
+fn tt.Fit.both(
+  ghost g: tt.num.Fact, ghost a: Bool, ghost b: Bool, x: tt.Fit(g, b), ghost h: Eq(Bool, a, true)
+) -> tt.Fit(g, a && b) {
+  match x {
+    no => tt.Fit.no(g, a && b),
+    yes(f, is, may) => tt.Fit.yes(g, a && b, f, is, tt.and_true(a, b, h, may)),
+  }
+}
+fn tt.Fit.shared(
+  ghost us: tt.Terms, ghost t: tt.Term, ghost g: tt.num.Fact, ghost u: tt.Share, ghost s: tt.Share,
+  ghost is: Eq(tt.Share, u, s), x: tt.Fit(tt.Share.fact(u, us, t), tt.Share.ok(u, us, t, g))
+) -> tt.Fit(tt.Share.fact(s, us, t), tt.Share.ok(s, us, t, g)) {
+  tt.Fit.turn(
+    tt.Share.fact(u, us, t), tt.Share.ok(u, us, t, g), x, tt.Share.fact(s, us, t),
+    tt.Share.ok(s, us, t, g),
+    eq.cong(tt.Share, tt.num.Fact, fn(z: tt.Share) => tt.Share.fact(z, us, t), u, s, is),
+    eq.cong(tt.Share, Bool, fn(z: tt.Share) => tt.Share.ok(z, us, t, g), u, s, is)
+  )
+}
+fn tt.grounds_may(
+  us: tt.Terms, z: tt.Term, g: tt.num.Fact, f: tt.num.Fact,
+  is: Eq(tt.num.Fact, f, tt.Told.fact(tt.Told.most(tt.Term.int(0), z), us)),
+  may: Eq(Bool, tt.Told.pair_ok(us, tt.Term.int(0), z), true),
+  h: Eq(Bool, tt.num.Fact.eq(g, f), true)
+) -> Eq(Bool, tt.Terms.grounds(us, z, g), true) {
+  tt.and_true(
+    tt.Told.pair_ok(us, tt.Term.int(0), z),
+    tt.num.Fact.eq(g, tt.Told.fact(tt.Told.most(tt.Term.int(0), z), us)), may,
+    eq.subst(
+      tt.num.Fact, fn(m: tt.num.Fact) => Eq(Bool, tt.num.Fact.eq(g, m), true), f,
+      tt.Told.fact(tt.Told.most(tt.Term.int(0), z), us), is, h
+    ),
+  )
+}
+// Whether `g` says that `z` is not below 0.
+fn tt.TreeList.grounds(ref ts: tt.TreeList, ref z: tt.Tree, g: tt.num.Fact) -> tt.If(
+  tt.Terms.grounds(tt.terms_of(ts), tt.of(z), g)
+) {
+  ghost let us = tt.terms_of(ts);
+  ghost let b = tt.Terms.grounds(us, tt.of(z), g);
+  let o = tt.Tree.int(0);
+  let r = match tt.TreeList.pair(ts, tt.num.Sort.at_most, o, z) {
+    no => tt.If.no(b),
+    yes(f, is, may) => if tt.num.Fact.eq(g, f) with h {
+      tt.If.yes(b, tt.grounds_may(us, tt.of(z), g, f, is, may, h))
+    } else {
+      tt.If.no(b)
+    },
+  };
+  tt.Tree.free(o);
+  r
+}
+fn tt.TreeList.share_rows(
+  ref ts: tt.TreeList, ref z: tt.Tree, k: i64, ref t: tt.Tree, r: i64
+) -> tt.Paired(tt.Terms.share_rows(tt.terms_of(ts), tt.of(z), k, tt.of(t), r)) {
+  ghost let us = tt.terms_of(ts);
+  ghost let q = tt.Terms.share_rows(us, tt.of(z), k, tt.of(t), r);
+  match tt.TreeList.leaf(ts, z) {
+    no => tt.Paired.no(q),
+    yes(a, ia, oa) => match tt.TreeList.leaf(ts, t) {
+      no => tt.Paired.no(q),
+      yes(b, ib, ob) => {
+        let c = tt.num.number(r);
+        ghost let e = tt.three_same(
+          fn(a: tt.num.Row, b: tt.num.Row, c: tt.num.Row, m: Bool) => tt.duo_up(k, a, b, c, m), a,
+          b, c, tt.Terms.leaf(us, tt.of(z)), tt.Terms.leaf(us, tt.of(t)), c,
+          tt.Terms.leaves(us, tt.of(z), tt.of(t)), ia, ib, auto,
+          tt.and_true(tt.Terms.leaf_ok(us, tt.of(z)), tt.Terms.leaf_ok(us, tt.of(t)), oa, ob)
+        );
+        tt.Paired.yes(q, tt.duo_up(k, a, b, c, true), e)
+      },
+    },
+  }
+}
+fn tt.TreeList.share_times(
+  ref ts: tt.TreeList, ref z: tt.Tree, k: i64, high: Bool, ref t: tt.Tree, g: tt.num.Fact,
+  ghost s: tt.Share, ghost is: Eq(tt.Share, tt.Share.times(tt.of(z), k, high), s)
+) -> tt.Fit(
+  tt.Share.fact(s, tt.terms_of(ts), tt.of(t)), tt.Share.ok(s, tt.terms_of(ts), tt.of(t), g)
+) {
+  ghost let us = tt.terms_of(ts);
+  ghost let m = tt.of(t);
+  match tt.TreeList.grounds(ts, z, g) {
+    no => tt.Fit.no(tt.Share.fact(s, us, m), tt.Share.ok(s, us, m, g)),
+    yes(h) => {
+      let r = tt.share_rest(k, high);
+      ghost let q = tt.Terms.share_rows(us, tt.of(z), k, m, r);
+      tt.Fit.shared(
+        us, m, g, tt.Share.times(tt.of(z), k, high), s, is,
+        tt.Fit.both(
+          tt.Pair.order(q, high), tt.Terms.grounds(us, tt.of(z), g), tt.Pair.order_ok(q, high),
+          tt.Paired.order(q, tt.TreeList.share_rows(ts, z, k, t, r), high), h
+        ),
+      )
+    },
+  }
+}
+// `x <= y`, since `z` is not below 0.
+fn tt.TreeList.share_most(
+  ref ts: tt.TreeList, ref z: tt.Tree, ref x: tt.Tree, ref y: tt.Tree, ghost t: tt.Term,
+  g: tt.num.Fact, ghost s: tt.Share,
+  ghost is: Eq(tt.Share, tt.Share.told(tt.of(z), tt.Told.most(tt.of(x), tt.of(y))), s)
+) -> tt.Fit(tt.Share.fact(s, tt.terms_of(ts), t), tt.Share.ok(s, tt.terms_of(ts), t, g)) {
+  ghost let us = tt.terms_of(ts);
+  ghost let f = tt.Told.most(tt.of(x), tt.of(y));
+  match tt.TreeList.grounds(ts, z, g) {
+    no => tt.Fit.no(tt.Share.fact(s, us, t), tt.Share.ok(s, us, t, g)),
+    yes(h) => tt.Fit.shared(
+      us, t, g, tt.Share.told(tt.of(z), f), s, is,
+      tt.Fit.both(
+        tt.Told.fact(f, us), tt.Terms.grounds(us, tt.of(z), g), tt.Told.ok(f, us),
+        tt.TreeList.pair(ts, tt.num.Sort.at_most, x, y), h
+      ),
+    ),
+  }
+}
+fn tt.Tree.width(op: i64, ref y: tt.Tree) -> i64 {
+  if tt.Tree.is_int(y) { tt.width_of(op, tt.Tree.int_of(y)) } else { 0 }
+}
+fn tt.Tree.width_is(op: i64, ref y: tt.Tree) -> Eq(
+  i64, tt.Tree.width(op, y), tt.width(op, tt.of(y))
+) {
+  ghost let _ = tt.Tree.is_int_is(y);
+  ghost let _ = tt.Tree.int_of_is(y);
+  auto
+}
+fn tt.share_pick(b: Bool, p: tt.Share, q: tt.Share, h: Eq(Bool, b, true)) -> Eq(
+  tt.Share, p, if b { p } else { q }
+) {
+  match b as b returns (h: Eq(Bool, b, true)) -> Eq(tt.Share, p, if b { p } else { q }) {
+    true => fn(h) => auto,
+    false => fn(h) => auto,
+  } (h)
+}
+fn tt.TreeList.share_of(
+  ref ts: tt.TreeList, op: i64, ref x: tt.Tree, ref y: tt.Tree, ref t: tt.Tree, how: i64,
+  g: tt.num.Fact
+) -> tt.Fit(
+  tt.Share.fact(tt.share_of(op, tt.of(x), tt.of(y), tt.of(t), how), tt.terms_of(ts), tt.of(t)),
+  tt.Share.ok(tt.share_of(op, tt.of(x), tt.of(y), tt.of(t), how), tt.terms_of(ts), tt.of(t), g)
+) {
+  ghost let us = tt.terms_of(ts);
+  ghost let m = tt.of(t);
+  ghost let s = tt.share_of(op, tt.of(x), tt.of(y), m, how);
+  ghost let _ = tt.Tree.width_is(op, y);
+  let k = tt.Tree.width(op, y);
+  if (how == 0 || how == 1) && 0 < k {
+    tt.TreeList.share_times(ts, x, k, how == 1, t, g, s, auto)
+  } else if op == 4 && 2 <= how && how <= 5 {
+    let o = tt.Tree.int(0);
+    let r = if how == 2 {
+      tt.TreeList.share_most(ts, x, o, t, m, g, s, auto)
+    } else if how == 3 {
+      tt.TreeList.share_most(ts, x, t, x, m, g, s, auto)
+    } else if how == 4 {
+      tt.TreeList.share_most(ts, y, o, t, m, g, s, auto)
+    } else {
+      tt.TreeList.share_most(ts, y, t, y, m, g, s, auto)
+    };
+    tt.Tree.free(o);
+    r
+  } else {
+    tt.Fit.no(tt.Share.fact(s, us, m), tt.Share.ok(s, us, m, g))
+  }
+}
+fn tt.Env.share(
+  ref e: tt.Env, ref ts: tt.TreeList, ref t: tt.Tree, how: i64, g: tt.num.Fact
+) -> tt.Fit(
+  tt.Share.fact(tt.share(e.l, tt.of(t), how), tt.terms_of(ts), tt.of(t)),
+  tt.Share.ok(tt.share(e.l, tt.of(t), how), tt.terms_of(ts), tt.of(t), g)
+) {
+  ghost let us = tt.terms_of(ts);
+  ghost let m = tt.of(t);
+  ghost let a = tt.parts(e.l, m);
+  ghost let s = tt.share_in(a, m, how);
+  match tt.Env.operands(e, t, a, refl(tt.Arith, a)) {
+    no => tt.Fit.no(tt.Share.fact(s, us, m), tt.Share.ok(s, us, m, g)),
+    yes(op, x, y, is) => {
+      ghost let b = tt.Arith.some(op, tt.of(x), tt.of(y));
+      let r = tt.Fit.shared(
+        us, m, g, tt.share_in(b, m, how), s,
+        eq.cong(tt.Arith, tt.Share, fn(z: tt.Arith) => tt.share_in(z, m, how), b, a, is),
+        tt.TreeList.share_of(ts, op, x, y, t, how, g)
+      );
+      tt.Tree.free(x);
+      tt.Tree.free(y);
+      r
+    },
+  }
+}

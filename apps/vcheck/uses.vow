@@ -9,8 +9,9 @@ import "defs.vow";
 // ----- What is known of the variables around a term -----
 
 // What a variable is to the one that is looked at: another one, itself while it is owned, a part of what it owns or borrows (7.3), or a
-// function that borrows it (7.2, rule 9). `again`: it is `continue` of a loop that the variable is outside of.
-type tt.Role { other, itself, part, holds, again } derive (eq)
+// function that borrows it (7.2, rule 9). `again`: it is `continue` of a loop
+// with `n` variables that the variable is outside of.
+type tt.Role { other, itself, part, holds, again(n: i64) } derive (eq)
 
 // The innermost first. `a` is the type of the variable, in the scope of those behind it, as far as a rule here asks for it: a function
 // type, or the sort of a type without a value. `alien` stands for a type that has a value here, and `done` for all others.
@@ -66,7 +67,7 @@ fn tt.callee(l: tt.Defs, g: tt.Around, f: tt.Term) -> tt.Term {
     app(h, _) => tt.callee(l, g, h),
     glob(n) => tt.Def.says(tt.find(l, n)),
     var(i) => tt.kind_at(g, i),
-    round(_, a, _) => a,
+    round(_, a, _, _) => a,
     _ => tt.Term.done,
   }
 }
@@ -220,13 +221,14 @@ fn tt.of_values(k: tt.Term) -> Bool {
     _ => false,
   }
 }
-// Whether a value of the type `a` may be a type, or give one. A number, a proof and a value of a data type are none.
+// Whether a value of the type `a` may be a type, or give one. A number, a text, a proof and a value of a data type are none.
 fn tt.takes_type(l: tt.Defs, g: tt.Around, a: tt.Term) -> Bool {
   match a {
     pi(_, x, b) => tt.takes_type(l, tt.Around.more(tt.Role.other, x, g), b),
     lam(_, x, b) => tt.takes_type(l, tt.Around.more(tt.Role.other, x, g), b),
     eqn(_, _, _) => false,
     int(_) => false,
+    text(_) => false,
     var(i) => !tt.of_values(tt.kind_at(g, i)),
     glob(n) => n != 0 && !tt.Def.is_data(tt.find(l, n))
       && !tt.of_values(tt.Def.says(tt.find(l, n))),
@@ -288,6 +290,7 @@ fn tt.no_arrow(l: tt.Defs, g: tt.Around, a: tt.Term) -> Bool {
     sort(_) => true,
     own => true,
     int(_) => true,
+    text(_) => true,
     _ => false,
   }
 }
@@ -362,6 +365,7 @@ fn tt.arrow_in(l: tt.Defs, g: tt.Around, x: tt.Term) -> Bool {
     def(_, _, v, b) => tt.arrow_in(l, g, v)
       || tt.arrow_in(l, tt.Around.more(tt.Role.other, tt.Term.done, g), b),
     int(_) => false,
+    text(_) => false,
     eqn(_, _, _) => false,
     refl(_, _) => false,
     sort(_) => false,
@@ -369,15 +373,16 @@ fn tt.arrow_in(l: tt.Defs, g: tt.Around, x: tt.Term) -> Bool {
     unsaid => false,
     done => false,
     alien(_) => true,
-    round(_, _, _) => true,
+    round(_, _, _, _) => true,
   }
 }
-// Whether `b`, the body of a function that gives types, is a data type whose arguments are variables, numbers and types without arguments.
+// Whether `b`, the body of a function that gives types, is a data type whose arguments are variables, numbers, texts and types without arguments.
 fn tt.names_data(l: tt.Defs, b: tt.Term) -> Bool {
   match b {
     app(f, x) => tt.names_data(l, f) && match x {
       var(_) => true,
       int(_) => true,
+      text(_) => true,
       glob(n) => n == 0 || tt.Def.is_data(tt.find(l, n)),
       _ => false,
     },
@@ -397,6 +402,7 @@ fn tt.Def.plain(l: tt.Defs, d: tt.Def) -> Bool {
     data(_, _, _) => true,
     ctor(_, _, _, _) => true,
     acts(ty, _, _, _, _) => !tt.takes_type(l, tt.Around.empty, ty),
+    lasts(ty, _, _, _) => !tt.takes_type(l, tt.Around.empty, ty),
   }
 }
 fn tt.calls_var(f: tt.Term) -> Bool {
@@ -419,6 +425,7 @@ fn tt.simple(l: tt.Defs, open: Bool, a: tt.Term) -> Bool {
     glob(n) => tt.Def.plain(l, tt.find(l, n)),
     var(_) => true,
     int(_) => true,
+    text(_) => true,
     refl(_, _) => true,
     sort(_) => true,
     own => true,
@@ -517,11 +524,11 @@ type tt.At {
   // A loop with its last arguments. `lent` as in `called`. Each bit of `ps` says of one whether it lends a part of the variable that is looked at: bit
   // 0 of the first one. No other number of them has to fit: a part that is not known to be one is refused.
   rounds(lent: Bool, ps: i64),
-  // The body of a loop with `n` variables, which is a function of `continue`, of `break` and of them. What comes next is `continue`, `break`, or one of
-  // the `n` variables that are left.
-  turn(n: i64, ps: i64),
-  stop(n: i64, ps: i64),
-  vars(n: i64, ps: i64),
+  // The body of a loop, which is a function of its variables, of `continue` and of `break`. What comes next is one of the `n` variables that are left
+  // of `all`, or `continue`, or `break`.
+  vars(n: i64, all: i64, ps: i64),
+  turn(all: i64),
+  stop,
 }
 fn tt.At.is_lent(at: tt.At) -> Bool {
   match at {
@@ -568,17 +575,20 @@ fn tt.At.of(n: i64, lent: Bool) -> tt.At {
 fn tt.At.body(at: tt.At) -> tt.At {
   match at {
     params(n, lent) => tt.At.of(n -% 1, lent),
-    turn(n, ps) => tt.At.stop(n, ps),
-    stop(n, ps) => if n <= 0 { tt.At.inside } else { tt.At.vars(n, ps) },
-    vars(n, ps) => if n <= 1 { tt.At.inside } else { tt.At.vars(n - 1, i64.shr_u(ps, 1)) },
+    vars(n, all, ps) => if n <= 1 {
+      tt.At.turn(all)
+    } else {
+      tt.At.vars(n - 1, all, i64.shr_u(ps, 1))
+    },
+    turn(_) => tt.At.stop,
     _ => tt.At.inside,
   }
 }
 // What the next parameter is there to the variable that is looked at. A `ref` variable of a loop is a part of it if its first value is.
 fn tt.At.role(at: tt.At) -> tt.Role {
   match at {
-    turn(_, _) => tt.Role.again,
-    vars(_, ps) => if i64.and(ps, 1) == 1 { tt.Role.part } else { tt.Role.other },
+    turn(all) => tt.Role.again(all),
+    vars(_, _, ps) => if i64.and(ps, 1) == 1 { tt.Role.part } else { tt.Role.other },
     _ => tt.Role.other,
   }
 }
@@ -608,7 +618,7 @@ fn tt.stood(r: tt.Role, at: tt.At) -> tt.Use {
       unknown => tt.Use.open,
       _ => tt.Use.wrong,
     },
-    again => tt.Use.none,
+    again(_) => tt.Use.none,
   }
 }
 
@@ -782,7 +792,7 @@ fn tt.gives_bare(g: tt.Around, f: tt.Term, ty: tt.Term) -> Bool {
 fn tt.is_round(f: tt.Term) -> Bool {
   match f {
     app(h, _) => tt.is_round(h),
-    round(_, _, _) => true,
+    round(_, _, _, _) => true,
     _ => false,
   }
 }
@@ -790,7 +800,10 @@ fn tt.is_round(f: tt.Term) -> Bool {
 fn tt.strays(g: tt.Around, f: tt.Term, n: i64) -> Bool {
   match f {
     app(h, _) => tt.strays(g, h, n),
-    var(i) => tt.role(g, i) == tt.Role.again && tt.role(g, i - 2 - n) == tt.Role.other,
+    var(i) => match tt.role(g, i) {
+      again(all) => tt.role(g, i + all - n) == tt.Role.other,
+      _ => false,
+    },
     _ => false,
   }
 }
@@ -821,9 +834,9 @@ fn tt.closure(at: tt.At, u: tt.Use) -> tt.Use {
   match at {
     params(_, _) => u,
     inside => u,
-    turn(_, _) => u,
-    stop(_, _) => u,
-    vars(_, _) => u,
+    vars(_, _, _) => u,
+    turn(_) => u,
+    stop => u,
     _ => match u {
       taken => tt.Use.wrong,
       never => tt.Use.none,
@@ -899,8 +912,8 @@ fn tt.use(l: tt.Defs, g: tt.Around, t: tt.Term, at: tt.At, ty: tt.Term) -> tt.Us
       at,
       tt.use(l, tt.Around.more(tt.At.role(at), tt.of_param(a), g), b, tt.At.body(at), tt.Term.done)
     ),
-    round(n, _, b) => tt.rounds_use(
-      tt.At.unclear(at, n), tt.use(l, g, b, tt.At.turn(n, tt.At.flags(at)), tt.Term.done)
+    round(n, _, _, b) => tt.rounds_use(
+      tt.At.unclear(at, n), tt.use(l, g, b, tt.At.vars(n, n, tt.At.flags(at)), tt.Term.done)
     ),
     // The arguments run from left to right, and then the call.
     app(f, x) => {
@@ -1259,7 +1272,7 @@ fn tt.owns(l: tt.Defs, g: tt.Around, t: tt.Term, at: tt.At, look: Bool, ty: tt.T
     },
     // A loop has all its arguments, and its variables are like the parameters of a function. These rules say nothing of one that gives a view, or has
     // too many.
-    round(n, _, b) => tt.rounds_own(
+    round(n, _, _, b) => tt.rounds_own(
       tt.At.unclear(at, n),
       tt.both(
         tt.sure(tt.At.is_call(at)),
@@ -1318,6 +1331,8 @@ fn tt.owns(l: tt.Defs, g: tt.Around, t: tt.Term, at: tt.At, look: Bool, ty: tt.T
       _ => tt.Sure.no,
     },
     alien(_) => tt.Sure.unknown,
+    // Also where something lent is asked for: the bytes stand in the program, so nobody has to own them (7.5). Elsewhere it is a new value.
+    text(_) => tt.Sure.yes,
     _ => tt.sure(!tt.At.is_lent(at)),
   }
 }

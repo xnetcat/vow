@@ -60,6 +60,13 @@ fn tt.Tree.eq_same(ref a: tt.Tree, ref b: tt.Tree) -> Eq(
       int(v2) => auto,
       _ => auto,
     },
+    text(s1) => match b {
+      text(s2) => {
+        ghost let _ = tt.letters_apart(s1, s2);
+        auto
+      },
+      _ => auto,
+    },
     eqn(a1, x1, y1) => match b {
       eqn(a2, x2, y2) => {
         ghost let _ = tt.Tree.eq_same(a1, a2);
@@ -77,9 +84,10 @@ fn tt.Tree.eq_same(ref a: tt.Tree, ref b: tt.Tree) -> Eq(
       },
       _ => auto,
     },
-    round(z1, a1, x1) => match b {
-      round(z2, a2, x2) => {
+    round(z1, a1, q1, x1) => match b {
+      round(z2, a2, q2, x2) => {
         ghost let _ = tt.Tree.eq_same(a1, a2);
+        ghost let _ = tt.Tree.eq_same(q1, q2);
         ghost let _ = tt.Tree.eq_same(x1, x2);
         auto
       },
@@ -168,9 +176,17 @@ fn tt.facts_of(ref fs: tt.FactList) -> tt.Facts {
   }
 }
 fn tt.FactList.at(ref fs: tt.FactList, i: i64) -> tt.num.Fact {
-  match fs {
-    none => tt.num.small(0, 0),
-    more(f, rest) => if i == 0 { f } else { tt.FactList.at(rest, i - 1) },
+  // A fact is long, and only the one that is asked for is read.
+  if i == 0 {
+    match fs {
+      none => tt.num.small(0, 0),
+      more(f, _) => f,
+    }
+  } else {
+    match fs {
+      none => tt.num.small(0, 0),
+      more(_, rest) => tt.FactList.at(rest, i - 1),
+    }
   }
 }
 fn tt.FactList.at_is(ref fs: tt.FactList, i: i64) -> Eq(

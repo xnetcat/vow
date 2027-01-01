@@ -1,0 +1,774 @@
+// What follows for a term of which a fact says that it is not below 0: its quotient by a number, times that number, is at most the term and more than
+// the term less the number, also where the quotient is written as a shift; and `x & y` is neither below 0 nor above it.
+import "bits.vow";
+import "bound.vow";
+
+// `x op k` is `x` divided by this number when `x` is not below 0. 0 for no such number.
+fn tt.width_of(op: i64, k: i64) -> i64 {
+  if op == 20 {
+    if 0 < k && k <= 1152921504606846976 { k } else { 0 }
+  } else if op == 8 || op == 9 {
+    if 1 <= k && k <= 60 { i64.shl(1, k) } else { 0 }
+  } else {
+    0
+  }
+}
+fn tt.width(op: i64, y: tt.Term) -> i64 {
+  if tt.is_int(y) { tt.width_of(op, tt.int_of(y)) } else { 0 }
+}
+fn tt.width_number(op: i64, y: tt.Term, h: 0 < tt.width(op, y)) -> tt.is_int(y) {
+  if tt.is_int(y) { auto } else { auto }
+}
+fn tt.width_same(op: i64, y: tt.Term, k: i64, h: tt.is_int(y), is: Eq(i64, k, tt.int_of(y))) -> Eq(
+  i64, tt.width(op, y), tt.width_of(op, k)
+) {
+  if tt.is_int(y) { auto } else { auto }
+}
+// The term that is not below 0, and what follows for `t`.
+type tt.Share {
+  none,
+  told(z: tt.Term, f: tt.Told),
+  times(z: tt.Term, k: i64, high: Bool), // `k t <= z`, or `z <= k t + (k - 1)` if `high`
+}
+// What `how` asks for of the arithmetic `a`, which is `t`: 0 and 1 about a quotient, 2 and 3 of `x & y` by `x`, 4 and 5 by `y`.
+fn tt.share_of(op: i64, x: tt.Term, y: tt.Term, t: tt.Term, how: i64) -> tt.Share {
+  if (how == 0 || how == 1) && 0 < tt.width(op, y) {
+    tt.Share.times(x, tt.width(op, y), how == 1)
+  } else if how == 2 && op == 4 {
+    tt.Share.told(x, tt.Told.most(tt.Term.int(0), t))
+  } else if how == 3 && op == 4 {
+    tt.Share.told(x, tt.Told.most(t, x))
+  } else if how == 4 && op == 4 {
+    tt.Share.told(y, tt.Told.most(tt.Term.int(0), t))
+  } else if how == 5 && op == 4 {
+    tt.Share.told(y, tt.Told.most(t, y))
+  } else {
+    tt.Share.none
+  }
+}
+fn tt.share_in(a: tt.Arith, t: tt.Term, how: i64) -> tt.Share {
+  match a {
+    none => tt.Share.none,
+    some(op, x, y) => tt.share_of(op, x, y, t, how),
+  }
+}
+fn tt.share(l: tt.Defs, t: tt.Term, how: i64) -> tt.Share { tt.share_in(tt.parts(l, t), t, how) }
+// `z + k 2^63` and `k t + 2^63 + r`, with 2^63 in each number of a term.
+fn tt.Terms.share_rows(ts: tt.Terms, z: tt.Term, k: i64, t: tt.Term, r: i64) -> tt.Pair {
+  tt.num.duo(
+    1, tt.Terms.leaf(ts, z), k, tt.num.zero(), k, tt.Terms.leaf(ts, t), 1, tt.num.number(r),
+    tt.Terms.leaves(ts, z, t)
+  )
+}
+fn tt.share_rest(k: i64, high: Bool) -> i64 { if high { k -% 1 } else { 0 } }
+// `g` says that `z` is not below 0.
+fn tt.Terms.grounds(ts: tt.Terms, z: tt.Term, g: tt.num.Fact) -> Bool {
+  tt.Told.pair_ok(ts, tt.Term.int(0), z)
+    && tt.num.Fact.eq(g, tt.Told.fact(tt.Told.most(tt.Term.int(0), z), ts))
+}
+fn tt.Share.fact(s: tt.Share, ts: tt.Terms, t: tt.Term) -> tt.num.Fact {
+  match s {
+    none => tt.num.small(0, 0),
+    told(z, f) => tt.Told.fact(f, ts),
+    times(z, k, high) => tt.Pair.order(
+      tt.Terms.share_rows(ts, z, k, t, tt.share_rest(k, high)), high
+    ),
+  }
+}
+fn tt.Share.ok(s: tt.Share, ts: tt.Terms, t: tt.Term, g: tt.num.Fact) -> Bool {
+  match s {
+    none => false,
+    told(z, f) => tt.Terms.grounds(ts, z, g) && tt.Told.ok(f, ts),
+    times(z, k, high) => tt.Terms.grounds(ts, z, g)
+      && tt.Pair.order_ok(tt.Terms.share_rows(ts, z, k, t, tt.share_rest(k, high)), high),
+  }
+}
+
+// ----- Why -----
+
+fn tt.unsigned_half(x: i64, k: i64) -> Eq(i64, i64.shr_u(x, k), i64.div(x, i64.shl(1, k)))
+  where 0 <= x, 1 <= k, k <= 60, 0 < i64.shl(1, k) {
+  if k == 1 {
+    auto
+  } else if k == 2 {
+    auto
+  } else if k == 3 {
+    auto
+  } else if k == 4 {
+    auto
+  } else if k == 5 {
+    auto
+  } else if k == 6 {
+    auto
+  } else if k == 7 {
+    auto
+  } else if k == 8 {
+    auto
+  } else if k == 9 {
+    auto
+  } else if k == 10 {
+    auto
+  } else if k == 11 {
+    auto
+  } else if k == 12 {
+    auto
+  } else if k == 13 {
+    auto
+  } else if k == 14 {
+    auto
+  } else if k == 15 {
+    auto
+  } else if k == 16 {
+    auto
+  } else if k == 17 {
+    auto
+  } else if k == 18 {
+    auto
+  } else if k == 19 {
+    auto
+  } else if k == 20 {
+    auto
+  } else if k == 21 {
+    auto
+  } else if k == 22 {
+    auto
+  } else if k == 23 {
+    auto
+  } else if k == 24 {
+    auto
+  } else if k == 25 {
+    auto
+  } else if k == 26 {
+    auto
+  } else if k == 27 {
+    auto
+  } else if k == 28 {
+    auto
+  } else if k == 29 {
+    auto
+  } else if k == 30 {
+    auto
+  } else if k == 31 {
+    auto
+  } else if k == 32 {
+    auto
+  } else if k == 33 {
+    auto
+  } else if k == 34 {
+    auto
+  } else if k == 35 {
+    auto
+  } else if k == 36 {
+    auto
+  } else if k == 37 {
+    auto
+  } else if k == 38 {
+    auto
+  } else if k == 39 {
+    auto
+  } else if k == 40 {
+    auto
+  } else if k == 41 {
+    auto
+  } else if k == 42 {
+    auto
+  } else if k == 43 {
+    auto
+  } else if k == 44 {
+    auto
+  } else if k == 45 {
+    auto
+  } else if k == 46 {
+    auto
+  } else if k == 47 {
+    auto
+  } else if k == 48 {
+    auto
+  } else if k == 49 {
+    auto
+  } else if k == 50 {
+    auto
+  } else if k == 51 {
+    auto
+  } else if k == 52 {
+    auto
+  } else if k == 53 {
+    auto
+  } else if k == 54 {
+    auto
+  } else if k == 55 {
+    auto
+  } else if k == 56 {
+    auto
+  } else if k == 57 {
+    auto
+  } else if k == 58 {
+    auto
+  } else if k == 59 {
+    auto
+  } else {
+    ghost let _: k == 60 = auto;
+    auto
+  }
+}
+fn tt.signed_half(x: i64, k: i64) -> Eq(i64, i64.shr_s(x, k), i64.div(x, i64.shl(1, k)))
+  where 0 <= x, 1 <= k, k <= 60, 0 < i64.shl(1, k) {
+  if k == 1 {
+    auto
+  } else if k == 2 {
+    auto
+  } else if k == 3 {
+    auto
+  } else if k == 4 {
+    auto
+  } else if k == 5 {
+    auto
+  } else if k == 6 {
+    auto
+  } else if k == 7 {
+    auto
+  } else if k == 8 {
+    auto
+  } else if k == 9 {
+    auto
+  } else if k == 10 {
+    auto
+  } else if k == 11 {
+    auto
+  } else if k == 12 {
+    auto
+  } else if k == 13 {
+    auto
+  } else if k == 14 {
+    auto
+  } else if k == 15 {
+    auto
+  } else if k == 16 {
+    auto
+  } else if k == 17 {
+    auto
+  } else if k == 18 {
+    auto
+  } else if k == 19 {
+    auto
+  } else if k == 20 {
+    auto
+  } else if k == 21 {
+    auto
+  } else if k == 22 {
+    auto
+  } else if k == 23 {
+    auto
+  } else if k == 24 {
+    auto
+  } else if k == 25 {
+    auto
+  } else if k == 26 {
+    auto
+  } else if k == 27 {
+    auto
+  } else if k == 28 {
+    auto
+  } else if k == 29 {
+    auto
+  } else if k == 30 {
+    auto
+  } else if k == 31 {
+    auto
+  } else if k == 32 {
+    auto
+  } else if k == 33 {
+    auto
+  } else if k == 34 {
+    auto
+  } else if k == 35 {
+    auto
+  } else if k == 36 {
+    auto
+  } else if k == 37 {
+    auto
+  } else if k == 38 {
+    auto
+  } else if k == 39 {
+    auto
+  } else if k == 40 {
+    auto
+  } else if k == 41 {
+    auto
+  } else if k == 42 {
+    auto
+  } else if k == 43 {
+    auto
+  } else if k == 44 {
+    auto
+  } else if k == 45 {
+    auto
+  } else if k == 46 {
+    auto
+  } else if k == 47 {
+    auto
+  } else if k == 48 {
+    auto
+  } else if k == 49 {
+    auto
+  } else if k == 50 {
+    auto
+  } else if k == 51 {
+    auto
+  } else if k == 52 {
+    auto
+  } else if k == 53 {
+    auto
+  } else if k == 54 {
+    auto
+  } else if k == 55 {
+    auto
+  } else if k == 56 {
+    auto
+  } else if k == 57 {
+    auto
+  } else if k == 58 {
+    auto
+  } else if k == 59 {
+    auto
+  } else {
+    ghost let _: k == 60 = auto;
+    auto
+  }
+}
+
+fn tt.Wide(op: i64, x: i64, k: i64) -> Type {
+  (h: Eq(Bool, 0 < tt.width_of(op, k), true))
+    -> Eq(i64, tt.arith(op, x, k), i64.div(x, tt.width_of(op, k)))
+}
+fn tt.width_is(
+  op: i64, x: i64, k: i64, h: Eq(Bool, 0 < tt.width_of(op, k), true)
+) -> Eq(i64, tt.arith(op, x, k), i64.div(x, tt.width_of(op, k)))
+  where 0 <= x {
+  let p = fn(o: i64) => tt.Wide(o, x, k);
+  let of: tt.Wide(op, x, k) = if op == 20 {
+    tt.at(op, 20, p, auto, fn(h) => auto)
+  } else if op == 8 {
+    tt.at(op, 8, p, auto, fn(h) => {
+      ghost let _ = tt.unsigned_half(x, k);
+      auto
+    })
+  } else if op == 9 {
+    tt.at(op, 9, p, auto, fn(h) => {
+      ghost let _ = tt.signed_half(x, k);
+      auto
+    })
+  } else {
+    fn(h) => auto
+  };
+  of(h)
+}
+
+// A row that says `0 <= x` says so of the numbers.
+fn tt.num.le_round(
+  a: natural.N, h: natural.N, d: natural.N, e: natural.N,
+  p: Eq(natural.N, natural.add(natural.N.succ(a), d), h), q: Eq(natural.N, natural.add(h, e), a)
+) -> Eq(Bool, true, false) {
+  ghost let _ = natural.add_group(a, natural.N.succ(d), e);
+  natural.not_more(a, natural.add(d, e), auto)
+}
+fn tt.num.up_back(x: i64, p: tt.num.Le(tt.num.up(0), tt.num.up(x))) -> 0 <= x {
+  if x < 0 with h {
+    ghost let _ = natural.of_zero(0);
+    let q = tt.num.le_trans(
+      natural.N.succ(tt.num.up(x)), tt.num.half(), tt.num.up(0), tt.num.up_low(x),
+      tt.num.le_equal(tt.num.half(), tt.num.up(0), auto)
+    );
+    match q {
+      le(d, is) => match p {
+        le(e, os) => tt.num.absurd(
+          Eq(Bool, 0 <= x, true), tt.num.le_round(tt.num.up(x), tt.num.up(0), d, e, is, os)
+        ),
+      },
+    }
+  } else {
+    auto
+  }
+}
+fn tt.num.tidy_back(
+  k: tt.num.Sort, s: tt.num.Row, us: i64 -> natural.N,
+  p: tt.num.holds(tt.num.Fact.fact(k, tt.num.Row.tidy(s)), us)
+) -> tt.num.holds(tt.num.Fact.fact(k, s), us)
+  where tt.num.Row.plus(s) {
+  let c: natural.N = tt.num.Row.side(tt.num.Row.both(s), false, us);
+  let a: natural.N = tt.num.Row.side(tt.num.Row.tidy(s), false, us);
+  let b: natural.N = tt.num.Row.side(tt.num.Row.tidy(s), true, us);
+  let l: natural.N = tt.num.Row.side(s, false, us);
+  let r: natural.N = tt.num.Row.side(s, true, us);
+  tt.num.says_same(
+    k, natural.add(c, a), natural.add(c, b), l, r,
+    eq.sym(natural.N, l, natural.add(c, a), tt.num.Row.tidy_is(s, false, us)),
+    eq.sym(natural.N, r, natural.add(c, b), tt.num.Row.tidy_is(s, true, us)),
+    tt.num.says_plus(k, c, c, a, b, tt.num.says_equal(k, c, c, auto), p)
+  )
+}
+fn tt.num.apart_back(
+  k: tt.num.Sort, a: tt.num.Row, b: tt.num.Row, us: i64 -> natural.N, x: natural.N, y: natural.N,
+  p: tt.num.Is(a, us, x), q: tt.num.Is(b, us, y), by: tt.num.holds(tt.num.apart(k, a, b), us)
+) -> tt.num.says(k, x, y)
+  where tt.num.apart_ok(a, b) {
+  let f = tt.num.Row.flip(b);
+  let s = tt.num.Row.sum(1, a, 1, f);
+  let al: natural.N = tt.num.Row.side(a, false, us);
+  let ar: natural.N = tt.num.Row.side(a, true, us);
+  let bl: natural.N = tt.num.Row.side(b, false, us);
+  let br: natural.N = tt.num.Row.side(b, true, us);
+  let c: natural.N = natural.add(ar, br);
+  let sl: natural.N = tt.num.Row.side(s, false, us);
+  let sr: natural.N = tt.num.Row.side(s, true, us);
+  let e1: Eq(natural.N, sl, natural.add(al, br)) = tt.num.mix_ones(
+    sl, al, tt.num.Row.side(f, false, us), br, tt.num.Row.sum_is(1, a, 1, f, false, us),
+    tt.num.Row.flip_is(b, false, us)
+  );
+  let e2: Eq(natural.N, sr, natural.add(ar, bl)) = tt.num.mix_ones(
+    sr, ar, tt.num.Row.side(f, true, us), bl, tt.num.Row.sum_is(1, a, 1, f, true, us),
+    tt.num.Row.flip_is(b, true, us)
+  );
+  tt.num.says_cancel(
+    k, c, x, y,
+    tt.num.says_same(
+      k, sl, sr, natural.add(c, x), natural.add(c, y),
+      eq.sym(natural.N, natural.add(c, x), sl, tt.num.apart_shape(x, ar, al, br, sl, p, e1)),
+      eq.sym(natural.N, natural.add(c, y), sr, tt.num.apart_shape2(y, ar, bl, br, sr, q, e2)),
+      tt.num.tidy_back(k, s, us, by)
+    ),
+  )
+}
+fn tt.Terms.grounds_is(
+  ts: tt.Terms, l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool, z: tt.Term, g: tt.num.Fact,
+  ok: Eq(Bool, tt.Terms.grounds(ts, z, g), true), p: tt.num.holds(g, tt.Terms.us(ts, l, w, v))
+) -> 0 <= tt.value(l, w, v, z) {
+  let us: i64 -> natural.N = tt.Terms.us(ts, l, w, v);
+  let o = tt.Term.int(0);
+  let f = tt.Told.fact(tt.Told.most(o, z), ts);
+  let a = tt.Told.pair_ok(ts, o, z);
+  let b = tt.num.Fact.eq(g, f);
+  let fine: Eq(Bool, a, true) = tt.both_left(a, b, ok);
+  let c = tt.Terms.leaves(ts, o, z);
+  let d = tt.num.apart_ok(tt.Terms.leaf(ts, o), tt.Terms.leaf(ts, z));
+  let both: Eq(Bool, c, true) = tt.both_left(c, d, fine);
+  let q: tt.num.holds(f, us) = eq.subst(
+    tt.num.Fact, fn(m: tt.num.Fact) => tt.num.holds(m, us), g, f,
+    tt.num.Fact.eq_true(g, f, tt.both_right(a, b, ok)), p
+  );
+  tt.num.up_back(
+    tt.value(l, w, v, z),
+    tt.num.apart_back(
+      tt.num.Sort.at_most, tt.Terms.leaf(ts, o), tt.Terms.leaf(ts, z), us, tt.num.up(0),
+      tt.num.up(tt.value(l, w, v, z)),
+      tt.Terms.leaf_is(ts, l, w, v, o, tt.Terms.first_ok(ts, o, z, both)),
+      tt.Terms.leaf_is(ts, l, w, v, z, tt.Terms.second_ok(ts, o, z, both)), q,
+      tt.both_right(c, d, fine)
+    ),
+  )
+}
+
+// What it says of the numbers, if `z` is not below 0.
+fn tt.Share.says(
+  s: tt.Share, t: tt.Term, l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool
+) -> Type {
+  match s {
+    none => Unit,
+    told(z, f) => (h: 0 <= tt.value(l, w, v, z)) -> tt.Told.holds(f, l, w, v),
+    times(z, k, high) => (h: 0 <= tt.value(l, w, v, z))
+      -> Eq(Bool, 0 < k && tt.value(l, w, v, t) == i64.div(tt.value(l, w, v, z), k), true),
+  }
+}
+
+fn tt.num.share_shape(m: natural.N, k: natural.N, h: natural.N, a: natural.N) -> Eq(
+  natural.N, natural.add(natural.add(natural.add(m, k), h), a),
+  natural.add(natural.add(natural.add(m, a), h), k)
+) {
+  auto
+}
+fn tt.num.share_shape2(m: natural.N, k: natural.N, h: natural.N, a: natural.N, b: natural.N) -> Eq(
+  natural.N, natural.add(natural.add(natural.add(natural.add(m, a), h), k), b),
+  natural.add(natural.add(m, k), natural.add(natural.add(a, b), h))
+) {
+  let c: natural.N = natural.add(a, h);
+  ghost let _ = natural.add_swap(c, k);
+  ghost let _ = natural.add_group(c, k, b);
+  ghost let _ = natural.add_group(k, c, b);
+  ghost let _ = natural.add_swap(h, b);
+  ghost let _ = natural.add_group(a, h, b);
+  ghost let _ = natural.add_group(a, b, h);
+  ghost let _: Eq(
+    natural.N, natural.add(c, natural.add(k, b)), natural.add(k, natural.add(natural.add(a, b), h))
+  ) = auto;
+  ghost let _ = natural.add_group(m, c, natural.add(k, b));
+  ghost let _ = natural.add_group(m, k, natural.add(natural.add(a, b), h));
+  auto
+}
+// `z = k t + a` with each number 2^63 more.
+fn tt.num.share_low(
+  n: natural.N, z: natural.N, t: natural.N, a: natural.N, h: natural.N,
+  is: Eq(natural.N, natural.add(natural.mul(n, t), a), z)
+) -> tt.num.Le(
+  natural.add(natural.mul(n, natural.add(t, h)), h),
+  natural.add(natural.add(z, h), natural.mul(n, h))
+) {
+  ghost let _ = natural.mul_add(n, t, h);
+  ghost let e: Eq(
+    natural.N, natural.add(natural.add(natural.add(natural.mul(n, t), natural.mul(n, h)), h), a),
+    natural.add(natural.add(natural.add(natural.mul(n, t), a), h), natural.mul(n, h))
+  ) = tt.num.share_shape(natural.mul(n, t), natural.mul(n, h), h, a);
+  tt.num.Le.le(a, auto)
+}
+fn tt.num.share_high(
+  n: natural.N, z: natural.N, t: natural.N, a: natural.N, b: natural.N, r: natural.N, h: natural.N,
+  is: Eq(natural.N, natural.add(natural.mul(n, t), a), z), rest: Eq(natural.N, natural.add(a, b), r)
+) -> tt.num.Le(
+  natural.add(natural.add(z, h), natural.mul(n, h)),
+  natural.add(natural.mul(n, natural.add(t, h)), natural.add(r, h))
+) {
+  ghost let _ = natural.mul_add(n, t, h);
+  ghost let e = tt.num.share_shape2(natural.mul(n, t), natural.mul(n, h), h, a, b);
+  tt.num.Le.le(b, auto)
+}
+fn tt.num.In.same(
+  up: Bool, a: natural.N, b: natural.N, x: natural.N, y: natural.N, p: Eq(natural.N, a, x),
+  q: Eq(natural.N, b, y), by: tt.num.In(up, a, b)
+) -> tt.num.In(up, x, y) {
+  match up as up returns (by: tt.num.In(up, a, b)) -> tt.num.In(up, x, y) {
+    true => fn(by) => tt.num.le_same(a, b, x, y, p, q, by),
+    false => fn(by) => tt.num.le_same(b, a, y, x, q, p, by),
+  } (by)
+}
+
+fn tt.num.share_is(
+  z: i64, k: i64, t: i64, high: Bool, is: 0 < k && t == i64.div(z, k)
+) -> tt.num.In(
+  high, natural.add(tt.num.up(z), natural.mul(natural.of(k), tt.num.half())),
+  natural.add(natural.mul(natural.of(k), tt.num.up(t)), tt.num.up(tt.share_rest(k, high)))
+)
+  where 0 <= z {
+  ghost let _: 0 < k = auto;
+  ghost let _: Eq(i64, t, i64.div(z, k)) = auto;
+  let a: i64 = i64.rem(z, k);
+  let b: i64 = k - 1 -% a;
+  ghost let _: 0 <= a && a <= k - 1 = auto;
+  ghost let _: 0 <= t = auto;
+  ghost let _: i64.mul_fits(k, t) = auto;
+  ghost let _: k * t <= z = auto;
+  ghost let _: 0 <= k * t = auto;
+  ghost let _: i64.add_fits(k * t, a) = auto;
+  ghost let _: Eq(i64, k * t + a, z) = auto;
+  ghost let _ = natural.of_add(k * t, a);
+  ghost let _ = tt.num.of_times(k, t);
+  let n: natural.N = natural.of(k);
+  let h: natural.N = tt.num.half();
+  let sum: Eq(
+    natural.N, natural.add(natural.mul(n, natural.of(t)), natural.of(a)), natural.of(z)
+  ) = auto;
+  ghost let uz: Eq(natural.N, tt.num.up(z), natural.add(natural.of(z), h)) = tt.num.up_high(z);
+  ghost let ut: Eq(natural.N, tt.num.up(t), natural.add(natural.of(t), h)) = tt.num.up_high(t);
+  let x: natural.N = natural.add(natural.add(natural.of(z), h), natural.mul(n, h));
+  let ex: Eq(natural.N, x, natural.add(tt.num.up(z), natural.mul(n, h))) = auto;
+  match high as high returns tt.num.In(
+    high, natural.add(tt.num.up(z), natural.mul(n, h)),
+    natural.add(natural.mul(n, tt.num.up(t)), tt.num.up(tt.share_rest(k, high)))
+  ) {
+    false => {
+      ghost let _ = natural.of_zero(0);
+      tt.num.In.same(
+        false, x, natural.add(natural.mul(n, natural.add(natural.of(t), h)), h),
+        natural.add(tt.num.up(z), natural.mul(n, h)),
+        natural.add(natural.mul(n, tt.num.up(t)), tt.num.up(0)), ex, auto,
+        tt.num.share_low(n, natural.of(z), natural.of(t), natural.of(a), h, sum)
+      )
+    },
+    true => {
+      ghost let _ = natural.of_add(a, b);
+      ghost let _: Eq(i64, a + b, k -% 1) = auto;
+      ghost let _ = tt.num.up_high(k -% 1);
+      tt.num.In.same(
+        true, x,
+        natural.add(
+          natural.mul(n, natural.add(natural.of(t), h)), natural.add(natural.of(k -% 1), h)
+        ),
+        natural.add(tt.num.up(z), natural.mul(n, h)),
+        natural.add(natural.mul(n, tt.num.up(t)), tt.num.up(k -% 1)), ex, auto,
+        tt.num.share_high(
+          n, natural.of(z), natural.of(t), natural.of(a), natural.of(b), natural.of(k -% 1), h, sum,
+          auto
+        ),
+      )
+    },
+  }
+}
+fn tt.Terms.share_at(
+  ts: tt.Terms, l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool, z: tt.Term, k: i64, t: tt.Term,
+  r: i64
+) -> tt.PairAt(
+  tt.Terms.share_rows(ts, z, k, t, r), tt.Terms.us(ts, l, w, v),
+  tt.num.mix(natural.of(1), tt.num.up(tt.value(l, w, v, z)), natural.of(k), tt.num.half()),
+  tt.num.mix(natural.of(k), tt.num.up(tt.value(l, w, v, t)), natural.of(1), tt.num.up(r))
+)
+  where tt.Terms.share_rows(ts, z, k, t, r).ok {
+  let us: i64 -> natural.N = tt.Terms.us(ts, l, w, v);
+  let h: natural.N = tt.num.half();
+  let uz: natural.N = tt.num.up(tt.value(l, w, v, z));
+  let ut: natural.N = tt.num.up(tt.value(l, w, v, t));
+  tt.PairAt.at(
+    tt.Terms.share_rows(ts, z, k, t, r), us, tt.num.mix(natural.of(1), uz, natural.of(k), h),
+    tt.num.mix(natural.of(k), ut, natural.of(1), tt.num.up(r)),
+    tt.num.Is.sum(
+      1, tt.Terms.leaf(ts, z), k, tt.num.zero(), us, uz, h, tt.Terms.leaf_is(ts, l, w, v, z),
+      tt.num.zero_is(us, auto)
+    ),
+    tt.num.Is.sum(
+      k, tt.Terms.leaf(ts, t), 1, tt.num.number(r), us, ut, tt.num.up(r),
+      tt.Terms.leaf_is(ts, l, w, v, t), tt.num.number_is(r, us, auto)
+    ),
+  )
+}
+fn tt.Share.fact_holds(
+  s: tt.Share, ts: tt.Terms, t: tt.Term, g: tt.num.Fact, l: tt.Defs, w: tt.Term -> i64,
+  v: tt.Term -> Bool, ok: Eq(Bool, tt.Share.ok(s, ts, t, g), true),
+  by: tt.num.holds(g, tt.Terms.us(ts, l, w, v)), is: tt.Share.says(s, t, l, w, v)
+) -> tt.num.holds(tt.Share.fact(s, ts, t), tt.Terms.us(ts, l, w, v)) {
+  let us: i64 -> natural.N = tt.Terms.us(ts, l, w, v);
+  match s as s
+    returns (ok: Eq(Bool, tt.Share.ok(s, ts, t, g), true), is: tt.Share.says(s, t, l, w, v))
+    -> tt.num.holds(tt.Share.fact(s, ts, t), us) {
+      none => fn(ok, is) => tt.num.absurd(tt.num.holds(tt.num.small(0, 0), us)),
+      told(z, f) => fn(ok, is) => {
+        let a = tt.Terms.grounds(ts, z, g);
+        let b = tt.Told.ok(f, ts);
+        tt.Told.fact_holds(
+          f, ts, l, w, v, tt.both_right(a, b, ok),
+          is(tt.Terms.grounds_is(ts, l, w, v, z, g, tt.both_left(a, b, ok), by))
+        )
+      },
+      times(z, k, high) => fn(ok, is) => {
+        let r = tt.share_rest(k, high);
+        let p = tt.Terms.share_rows(ts, z, k, t, r);
+        let a = tt.Terms.grounds(ts, z, g);
+        let b = tt.Pair.order_ok(p, high);
+        let fine: Eq(Bool, b, true) = tt.both_right(a, b, ok);
+        let vz: i64 = tt.value(l, w, v, z);
+        let vt: i64 = tt.value(l, w, v, t);
+        let low: 0 <= vz = tt.Terms.grounds_is(ts, l, w, v, z, g, tt.both_left(a, b, ok), by);
+        let n: natural.N = natural.of(k);
+        let h: natural.N = tt.num.half();
+        let x: natural.N = tt.num.mix(natural.of(1), tt.num.up(vz), n, h);
+        let y: natural.N = tt.num.mix(n, tt.num.up(vt), natural.of(1), tt.num.up(r));
+        tt.Pair.order_holds(
+          p, high, us, x, y,
+          tt.Terms.share_at(
+            ts, l, w, v, z, k, t, r, tt.both_left(p.ok, tt.Pair.order_rest(p, high), fine)
+          ),
+          tt.num.In.same(
+            high, natural.add(tt.num.up(vz), natural.mul(n, h)),
+            natural.add(natural.mul(n, tt.num.up(vt)), tt.num.up(r)), x, y,
+            eq.sym(
+              natural.N, x, natural.add(tt.num.up(vz), natural.mul(n, h)),
+              tt.num.mix_right(tt.num.up(vz), n, h)
+            ),
+            eq.sym(
+              natural.N, y, natural.add(natural.mul(n, tt.num.up(vt)), tt.num.up(r)),
+              tt.num.mix_left(n, tt.num.up(vt), tt.num.up(r))
+            ),
+            tt.num.share_is(vz, k, vt, high, is(low), low)
+          ),
+          fine
+        )
+      },
+    } (ok, is)
+}
+fn tt.share_if(
+  b: Bool, p: tt.Share, q: tt.Share, t: tt.Term, l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool,
+  yes: (h: Eq(Bool, b, true)) -> tt.Share.says(p, t, l, w, v),
+  no: (h: Eq(Bool, b, false)) -> tt.Share.says(q, t, l, w, v)
+) -> tt.Share.says(if b { p } else { q }, t, l, w, v) {
+  match b as b
+    returns (
+      yes: (h: Eq(Bool, b, true)) -> tt.Share.says(p, t, l, w, v),
+      no: (h: Eq(Bool, b, false)) -> tt.Share.says(q, t, l, w, v)
+    ) -> tt.Share.says(if b { p } else { q }, t, l, w, v) {
+    true => fn(yes, no) => yes(auto),
+    false => fn(yes, no) => no(auto),
+  } (yes, no)
+}
+fn tt.mask_is(
+  op: i64, t: i64, x: i64, y: i64, h: op == 4, is: Eq(i64, t, tt.arith(op, x, y))
+) -> Eq(i64, t, i64.and(x, y)) {
+  tt.at(
+    op, 4, fn(o: i64) => (e: Eq(i64, t, tt.arith(o, x, y))) -> Eq(i64, t, i64.and(x, y)), h,
+    fn(e) => e
+  )(is)
+}
+fn tt.share_of_is(
+  l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool, op: i64, x: tt.Term, y: tt.Term, t: tt.Term,
+  how: i64,
+  is: Eq(i64, tt.value(l, w, v, t), tt.arith(op, tt.value(l, w, v, x), tt.value(l, w, v, y)))
+) -> tt.Share.says(tt.share_of(op, x, y, t, how), t, l, w, v) {
+  let vx: i64 = tt.value(l, w, v, x);
+  let vy: i64 = tt.value(l, w, v, y);
+  let vt: i64 = tt.value(l, w, v, t);
+  let n = tt.Share.none;
+  let plus = tt.Told.most(tt.Term.int(0), t);
+  let d = if how == 5 && op == 4 { tt.Share.told(y, tt.Told.most(t, y)) } else { n };
+  let c = if how == 4 && op == 4 { tt.Share.told(y, plus) } else { d };
+  let b = if how == 3 && op == 4 { tt.Share.told(x, tt.Told.most(t, x)) } else { c };
+  let a = if how == 2 && op == 4 { tt.Share.told(x, plus) } else { b };
+  tt.share_if(
+    (how == 0 || how == 1) && 0 < tt.width(op, y), tt.Share.times(x, tt.width(op, y), how == 1), a,
+    t, l, w, v, fn(h) => fn(low) => {
+      ghost let number: tt.is_int(y) = tt.width_number(op, y, auto);
+      ghost let _ = tt.int_is(l, w, v, y);
+      ghost let same: Eq(i64, tt.width(op, y), tt.width_of(op, vy)) = tt.width_same(
+        op, y, vy, number, auto
+      );
+      ghost let wide = tt.width_is(op, vx, vy, auto);
+      auto
+    },
+    fn(h) => tt.share_if(
+      how == 2 && op == 4, tt.Share.told(x, plus), b, t, l, w, v, fn(h) => fn(low) => {
+        ghost let _ = tt.mask_is(op, vt, vx, vy, auto, is);
+        auto
+      },
+      fn(h) => tt.share_if(
+        how == 3 && op == 4, tt.Share.told(x, tt.Told.most(t, x)), c, t, l, w, v, fn(h) => fn(
+          low
+        ) => {
+          ghost let _ = tt.mask_is(op, vt, vx, vy, auto, is);
+          auto
+        },
+        fn(h) => tt.share_if(
+          how == 4 && op == 4, tt.Share.told(y, plus), d, t, l, w, v, fn(h) => fn(low) => {
+            ghost let _ = tt.mask_is(op, vt, vx, vy, auto, is);
+            auto
+          },
+          fn(h) => tt.share_if(
+            how == 5 && op == 4, tt.Share.told(y, tt.Told.most(t, y)), n, t, l, w, v, fn(h) => fn(
+              low
+            ) => {
+              ghost let _ = tt.mask_is(op, vt, vx, vy, auto, is);
+              auto
+            },
+            fn(h) => Unit.unit
+          ),
+        ),
+      ),
+    ),
+  )
+}
+fn tt.share_is(
+  l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool, t: tt.Term, how: i64
+) -> tt.Share.says(tt.share(l, t, how), t, l, w, v) {
+  let a = tt.parts(l, t);
+  match a as a returns (h: Eq(tt.Arith, tt.parts(l, t), a)) -> tt.Share.says(
+    tt.share_in(a, t, how), t, l, w, v
+  ) {
+    none => fn(h) => Unit.unit,
+    some(op, x, y) => fn(h) => tt.share_of_is(
+      l, w, v, op, x, y, t, how, tt.value_is(l, w, v, t, op, x, y, h)
+    ),
+  } (refl(tt.Arith, tt.parts(l, t)))
+}

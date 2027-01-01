@@ -7,6 +7,31 @@
 // the arrow of its function names: the result is a part of it (7.5).
 type tt.Mark { erased, many, owned, lent, kept } derive (eq)
 
+// The bytes of a text.
+type tt.Letters { none, more(b: i64, rest: tt.Letters) } derive (eq)
+fn tt.Letters.eq_refl(a: tt.Letters) -> tt.Letters.eq(a, a) {
+  match a {
+    none => auto,
+    more(b, rest) => {
+      ghost let _ = tt.Letters.eq_refl(rest);
+      auto
+    },
+  }
+}
+fn tt.Letters.len(a: tt.Letters) -> i64 {
+  match a {
+    none => 0,
+    more(_, rest) => tt.Letters.len(rest) + 1,
+  }
+}
+// The byte number `i`, or -1.
+fn tt.Letters.at(a: tt.Letters, i: i64) -> i64 {
+  match a {
+    none => -1,
+    more(b, rest) => if i == 0 { b } else { tt.Letters.at(rest, i - 1) },
+  }
+}
+
 type tt.Term {
   var(i: i64),
   glob(n: i64), // the declaration number `n` of the program
@@ -17,6 +42,7 @@ type tt.Term {
   app(f: tt.Term, x: tt.Term), // `f(x)`
   def(k: tt.Mark, a: tt.Term, v: tt.Term, b: tt.Term), // `let x: a = v; b`; `b` binds one
   int(v: i64),
+  text(b: tt.Letters), // `"abc"`
   eqn(a: tt.Term, x: tt.Term, y: tt.Term), // `Eq(a, x, y)`
   refl(a: tt.Term, x: tt.Term),
   elim(a: tt.Term, x: tt.Term, y: tt.Term, p: tt.Term, h: tt.Term, d: tt.Term), // `Eq.elim`
@@ -27,9 +53,10 @@ type tt.Term {
   done, // no more arms; anywhere else it has no meaning
   alien(what: i64), // what these rules say nothing about
   unsaid, // `auto`, a proof without a word of why (8.1)
-  // What a loop with `n` variables is called with their first values (6.6). `a` is its type, `(variables) -> proc(R)`. `b` is its body as a
-  // function of `continue`, which has the type `a`, of `break`, which takes an `R`, and of the variables. No rule computes it.
-  round(n: i64, a: tt.Term, b: tt.Term),
+  // What a loop with `n` variables is called with their first values (6.6). `a` is its type, `(variables) -> proc(R)`. `b` is its body, a function
+  // of the variables, of `continue`, which takes new values of them, and of `break`, which takes an `R`. `m` is why it ends: `fn(variables) => m`, and
+  // this number gets smaller, or `int(p)`, and each round takes the variable `p` apart, 0 for the first. `own`: nothing is said. No rule computes it.
+  round(n: i64, a: tt.Term, m: tt.Term, b: tt.Term),
 } derive (eq)
 
 // Every term is equal to itself, and two that `tt.Term.eq` finds equal are the same.
@@ -61,6 +88,10 @@ fn tt.Term.eq_refl(a: tt.Term) -> tt.Term.eq(a, a) {
       auto
     },
     int(v) => auto,
+    text(b) => {
+      ghost let _ = tt.Letters.eq_refl(b);
+      auto
+    },
     eqn(a, x, y) => {
       ghost let _ = tt.Term.eq_refl(a);
       ghost let _ = tt.Term.eq_refl(x);
@@ -72,8 +103,9 @@ fn tt.Term.eq_refl(a: tt.Term) -> tt.Term.eq(a, a) {
       ghost let _ = tt.Term.eq_refl(x);
       auto
     },
-    round(z, a, x) => {
+    round(z, a, q, x) => {
       ghost let _ = tt.Term.eq_refl(a);
+      ghost let _ = tt.Term.eq_refl(q);
       ghost let _ = tt.Term.eq_refl(x);
       auto
     },
@@ -159,6 +191,13 @@ fn tt.Term.eq_true(a: tt.Term, b: tt.Term) -> Eq(tt.Term, a, b) where tt.Term.eq
       int(v2) => auto,
       _ => auto,
     },
+    text(b1) => match b {
+      text(b2) => {
+        ghost let _ = tt.Letters.eq_true(b1, b2);
+        auto
+      },
+      _ => auto,
+    },
     eqn(a1, x1, y1) => match b {
       eqn(a2, x2, y2) => {
         ghost let _ = tt.Term.eq_true(a1, a2);
@@ -176,9 +215,10 @@ fn tt.Term.eq_true(a: tt.Term, b: tt.Term) -> Eq(tt.Term, a, b) where tt.Term.eq
       },
       _ => auto,
     },
-    round(z1, a1, x1) => match b {
-      round(z2, a2, x2) => {
+    round(z1, a1, q1, x1) => match b {
+      round(z2, a2, q2, x2) => {
         ghost let _ = tt.Term.eq_true(a1, a2);
+        ghost let _ = tt.Term.eq_true(q1, q2);
         ghost let _ = tt.Term.eq_true(x1, x2);
         auto
       },
@@ -280,11 +320,14 @@ fn tt.shift(t: tt.Term, by: i64, from: i64) -> tt.Term {
       k, tt.shift(a, by, from), tt.shift(v, by, from), tt.shift(b, by, from + 1)
     ),
     int(v) => tt.Term.int(v),
+    text(b) => tt.Term.text(b),
     eqn(a, x, y) => tt.Term.eqn(
       tt.shift(a, by, from), tt.shift(x, by, from), tt.shift(y, by, from)
     ),
     refl(a, x) => tt.Term.refl(tt.shift(a, by, from), tt.shift(x, by, from)),
-    round(z, a, x) => tt.Term.round(z, tt.shift(a, by, from), tt.shift(x, by, from)),
+    round(z, a, q, x) => tt.Term.round(
+      z, tt.shift(a, by, from), tt.shift(q, by, from), tt.shift(x, by, from)
+    ),
     elim(a, x, y, p, h, d) => tt.Term.elim(
       tt.shift(a, by, from), tt.shift(x, by, from), tt.shift(y, by, from), tt.shift(p, by, from),
       tt.shift(h, by, from), tt.shift(d, by, from)
@@ -320,9 +363,12 @@ fn tt.open(t: tt.Term, s: tt.Term, n: i64, at: i64) -> tt.Term {
       k, tt.open(a, s, n, at), tt.open(v, s, n, at), tt.open(b, s, n, at + 1)
     ),
     int(v) => tt.Term.int(v),
+    text(b) => tt.Term.text(b),
     eqn(a, x, y) => tt.Term.eqn(tt.open(a, s, n, at), tt.open(x, s, n, at), tt.open(y, s, n, at)),
     refl(a, x) => tt.Term.refl(tt.open(a, s, n, at), tt.open(x, s, n, at)),
-    round(z, a, x) => tt.Term.round(z, tt.open(a, s, n, at), tt.open(x, s, n, at)),
+    round(z, a, q, x) => tt.Term.round(
+      z, tt.open(a, s, n, at), tt.open(q, s, n, at), tt.open(x, s, n, at)
+    ),
     elim(a, x, y, p, h, d) => tt.Term.elim(
       tt.open(a, s, n, at), tt.open(x, s, n, at), tt.open(y, s, n, at), tt.open(p, s, n, at),
       tt.open(h, s, n, at), tt.open(d, s, n, at)
@@ -383,7 +429,7 @@ fn tt.mentions(t: tt.Term, n: i64) -> Bool {
     def(_, a, v, b) => tt.mentions(a, n) || tt.mentions(v, n) || tt.mentions(b, n),
     eqn(a, x, y) => tt.mentions(a, n) || tt.mentions(x, n) || tt.mentions(y, n),
     refl(a, x) => tt.mentions(a, n) || tt.mentions(x, n),
-    round(z, a, x) => tt.mentions(a, n) || tt.mentions(x, n),
+    round(z, a, q, x) => tt.mentions(a, n) || tt.mentions(q, n) || tt.mentions(x, n),
     elim(a, x, y, p, h, d) => tt.mentions(a, n) || tt.mentions(x, n) || tt.mentions(y, n)
       || tt.mentions(p, n) || tt.mentions(h, n) || tt.mentions(d, n),
     case(_, _, s, a, p, arms) => tt.mentions(s, n) || tt.mentions(a, n) || tt.mentions(p, n)

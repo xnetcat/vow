@@ -12,6 +12,12 @@ mod owned;
 mod procs;
 #[path = "../../recheck/tests/common/mod.rs"]
 mod real;
+#[path = "vcheck/rounds.rs"]
+mod rounds;
+#[path = "vcheck/shares.rs"]
+mod shares;
+#[path = "vcheck/texts.rs"]
+mod texts;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
@@ -623,11 +629,16 @@ fn every_auto_has_its_reason() {
 
 /// What `vow check` refuses in `text`, a program beside rules.vow: the `fn`s in which it finds errors.
 fn refused_with(text: &str, rules: &str) -> BTreeSet<String> {
+    refused_beside(text, "rules.vow", rules)
+}
+
+/// The same with `rules` in place of this file of `apps/vcheck`.
+fn refused_beside(text: &str, of: &str, rules: &str) -> BTreeSet<String> {
     let dir = TempDir::new("forged");
     for f in common::vow_files(&repo("apps/vcheck")) {
         std::fs::copy(&f, dir.path(s(Path::new(f.file_name().expect("a name"))))).expect("copy");
     }
-    std::fs::write(dir.path("rules.vow"), rules).expect("write");
+    std::fs::write(dir.path(of), rules).expect("write");
     let file = dir.path("forged.vow");
     std::fs::write(&file, text).expect("write");
     let r = vow(&["check", s(&file)]);
@@ -692,7 +703,7 @@ fn each_condition_on_a_statement_is_needed() {
     let text = include_str!("vcheck/forged.txt");
     let rules = std::fs::read_to_string(repo("apps/vcheck/rules.vow")).expect("rules");
     let bad: BTreeSet<String> = text.lines().filter_map(|l| Some(format!("bad{}", l.strip_prefix("fn bad")?.split('(').next()?))).collect();
-    let cases: [(&str, &str, &[&str]); 10] = [
+    let cases: [(&str, &str, &[&str]); 15] = [
         // No statement in a proof, and none in a `fn`. Then what this rests on: no name of a `proc`, no call that gives a statement, and no value as one.
         (
             "!proof && tt.Def.acts_now(d)",
@@ -723,20 +734,42 @@ fn each_condition_on_a_statement_is_needed() {
         ("tt.acting(l, proof) && !(k == tt.Mark.erased)", "tt.acting(l, proof)", &["bad_statement_for_proof"]),
         ("tt.fine(t, 0) && tt.in_place(t, out) }", "tt.fine(t, 0) }", &["bad_alias"]),
         (" && tt.turns(c, n)", "", &["bad_round_ends", "bad_round_goes_on"]),
-        ("tt.all_end(l, b, tt.size(l)) && ", "", &["bad_ends_calls"]),
+        ("tt.goes_on_for(c, n, m) && ", "", &["bad_round_part", "bad_round_part_none", "bad_round_reason"]),
+        (
+            "    lam(_, _, _) => tt.onward(\n      tt.shift(a, n, 0), n, tt.shift(tt.peeled(m, n), n, n), tt.shift(tt.peeled(m, n), n, 0)\n    ),\n",
+            "",
+            &["bad_round_by_plain"],
+        ),
+        ("tt.says_why(m) && ", "", &["bad_ends_round"]),
+        (
+            "\n        && tt.all_end(tt.Defs.more(tt.Def.given(ty, tt.Body.acts(n, false, true)), l), b, -1),",
+            ",",
+            &["bad_lasts_calls", "bad_lasts_itself"],
+        ),
+        // The first is that of a `proc` without a measure.
+        ("&& tt.is_effect(tt.after(ty, n))\n        && tt.holds(\n          tt.Defs.more(tt.Def.given(ty, tt.Body.acts(n, false, true)), l), q", "&& tt.holds(\n          tt.Defs.more(tt.Def.given(ty, tt.Body.acts(n, false, true)), l), q", &["bad_lasts_value"]),
+        ("tt.all_end(l, b, tt.size(l)) && ", "", &["bad_ends_calls", "bad_ends_round"]),
         (
             "tt.all_end(l, b, tt.size(l)) && tt.ends(b, tt.size(l), n, on)",
             "tt.all_end(l, b, tt.size(l))",
             &["bad_ends_again", "bad_ends_falls"],
         ),
     ];
+    weakened(text, &rules, &bad, &cases);
+}
+
+/// Each of `cases` is a condition in the rules, what is put in its place, and those of the `bad` derivations that are right then.
+fn weakened(text: &str, rules: &str, bad: &BTreeSet<String>, cases: &[(&str, &str, &[&str])]) {
+    weakened_in("rules.vow", text, rules, bad, cases);
+}
+fn weakened_in(of: &str, text: &str, rules: &str, bad: &BTreeSet<String>, cases: &[(&str, &str, &[&str])]) {
     let jobs = std::sync::Mutex::new(cases.iter());
     std::thread::scope(|scope| {
         for _ in 0..3 {
             scope.spawn(|| loop {
                 let Some((condition, without, right)) = jobs.lock().expect("jobs").next() else { return };
                 assert_eq!(rules.matches(condition).count(), 1, "{condition}");
-                let weak = refused_with(text, &rules.replace(condition, without));
+                let weak = refused_beside(text, of, &rules.replace(condition, without));
                 let gone: Vec<&str> = bad.difference(&weak).map(String::as_str).collect();
                 assert_eq!(gone, *right, "{condition}");
             });
@@ -842,11 +875,8 @@ fn names_that_mislead_are_refused() {
     // That of a benchmark has spaces in it.
     let (bytes, _) = vow_core::written::write(&[data("bench \"fill 1000\"", vec![], Sort::Type(0), vec![])], &Reasons::new());
     let r = report("bench", &bytes);
-    assert!(
-        r.status == Some(0) && r.stdout.contains("\nproved bench \"fill 1000\"\n") || r.stdout.starts_with("proved bench \"fill 1000\"\n"),
-        "{}",
-        r.stdout
-    );
+    assert_eq!(r.status, Some(0), "{}", r.stdout);
+    assert!(r.stdout.lines().any(|l| l == "proved bench \"fill 1000\""), "{}", r.stdout);
 }
 
 /// What a declaration rests on is named, also if others stand between them, and whether that was refused.
@@ -877,6 +907,35 @@ fn an_unknown_claim_is_not_read() {
         b[at] = says;
         let r = report("claim", &b);
         assert!(r.stdout.lines().any(|l| l == want), "{says}: {}", r.stdout);
+    }
+    // The same of a loop: `loop (i: i64 = 0) -> i64 { break(i) }`. 3: it may go on for ever, which is no claim.
+    let var0 = vow_core::LoopVar { mult: Mult::Many, name: "i".into(), ty: gl("i64"), init: int(0), span: Span::NONE };
+    let stop = mk(Term::Break { value: var(0), span: Span::NONE });
+    let round = mk(Term::Loop { vars: vec![var0], ret: gl("i64"), ends: vow_core::Rounds::Unsaid, body: stop, span: Span::NONE });
+    let Decl::Fn(f) = function("loops", vec![], gl("i64"), round) else { unreachable!() };
+    let proc = Decl::Fn(FnDecl { kind: FnKind::Proc, ..f });
+    let (bytes, _) = vow_core::written::write(&[proc], &Reasons::new());
+    let at = place(&bytes, b"\0\x06\0\0\0\0\0\0\x02\0\0\0");
+    for (says, want) in
+        [(0, "proved loops"), (3, "proved loops"), (4, "refused loops: cannot be read"), (255, "refused loops: cannot be read")]
+    {
+        let mut b = bytes.clone();
+        b[at] = says;
+        let r = report("claim", &b);
+        assert!(r.stdout.lines().any(|l| l == want), "{says}: {}", r.stdout);
+    }
+}
+
+/// A file of another version is refused by its number, and the message says what to do.
+#[test]
+fn a_file_of_another_version_is_refused() {
+    let (bytes, _) = vow_core::written::write(&from_nothing(), &Reasons::new());
+    for (version, is) in [("4", true), ("6", true), ("12", true), ("5x", false), ("", false)] {
+        let old = [format!("vow-core {version}\n").as_bytes(), &bytes["vow-core 5\n".len()..]].concat();
+        let r = report("version", &old);
+        assert_eq!(r.status, Some(2), "{version}: {}", r.stdout);
+        let says = format!("has version {version} of the format, and this program reads version 5; write it again with `vow core`");
+        assert_eq!(r.stderr.contains(&says), is, "{version}: {}", r.stderr);
     }
 }
 
@@ -1259,7 +1318,7 @@ fn bounds_of_bits_and_quotients_are_true() {
     assert!(own > 100 && no > 500, "{own} {no}");
 }
 
-/// Plans in plans: up to 64 the checker follows them, and beyond it says that it does not judge them, however many there are.
+/// Plans in plans: up to 96 the checker follows them, and beyond it says that it does not judge them, however many there are.
 #[test]
 fn plans_in_plans_end() {
     let decls = declarations("crates/cli/tests/vcheck/plans.vow");
@@ -1278,10 +1337,10 @@ fn plans_in_plans_end() {
     let first = |n: usize| [CUT.repeat(n), steps.to_vec(), WRONG.repeat(n)].concat();
     let second = |n: usize| [[&CUT, steps].concat().repeat(n), WRONG.to_vec()].concat();
     let plans = [
-        ("first64", first(64), true),
-        ("second64", second(64), true),
-        ("first65", first(65), false),
-        ("second65", second(65), false),
+        ("first96", first(96), true),
+        ("second96", second(96), true),
+        ("first97", first(97), false),
+        ("second97", second(97), false),
         ("first2000", first(2000), false),
         ("second2000", second(2000), false),
         ("cut50000", CUT.repeat(50_000), false),
@@ -1290,7 +1349,7 @@ fn plans_in_plans_end() {
         // Many steps one after the other: `1 <= 0` is not among them.
         ("steps1900", [[4u8].repeat(1900), steps.to_vec()].concat(), true),
         ("steps50000", [4u8].repeat(50_000), false),
-        ("steps_in_cuts", [[4u8].repeat(1500), CUT.repeat(64), [4u8].repeat(3000)].concat(), false),
+        ("steps_in_cuts", [[4u8].repeat(1500), CUT.repeat(96), [4u8].repeat(3000)].concat(), false),
     ];
     // Each in a file of its own: one that ends the program would hide what the others do.
     for (name, steps, proved) in plans {
@@ -1315,7 +1374,7 @@ fn long_plans_in_deep_terms_end() {
     let run = || {
         let (mut all, mut said) = (Vec::new(), Reasons::new());
         for lets in [0, 500, 1000, 1500, 2000, 2500, 3000, 4000, 5000] {
-            for (i, steps) in [vec![4u8; 50_000], [14u8, 0].repeat(64).into_iter().chain([4; 50_000]).collect()].into_iter().enumerate() {
+            for (i, steps) in [vec![4u8; 50_000], [14u8, 0].repeat(96).into_iter().chain([4; 50_000]).collect()].into_iter().enumerate() {
                 let auto = mk(Term::Auto { span: Span::NONE });
                 said.insert(
                     (vow_core::written::address(&auto), lets),
@@ -1340,14 +1399,14 @@ fn long_plans_in_deep_terms_end() {
 
 // ----- Measures -----
 
-/// The places of what `t` has a reason for, from left to right: each `auto`, and each call of `name`.
+/// The places of what `t` has a reason for, from left to right: each `auto`, each loop, each `continue`, and each call of `name`.
 fn marks(t: &TermRef, name: &str, all: &mut Vec<usize>) {
     let mut head = t;
     while let Term::App { fun, .. } = &**head {
         head = fun;
     }
     let called = !std::ptr::eq(head, t) && matches!(&**head, Term::Global { name: f, .. } if **f == *name);
-    if called || matches!(**t, Term::Auto { .. }) {
+    if called || matches!(**t, Term::Auto { .. } | Term::Loop { .. } | Term::Continue { .. }) {
         all.push(vow_core::written::address(t));
     }
     if called {
@@ -1593,6 +1652,9 @@ fn a_group_with_measures_is_not_judged() {
     let member = |name: &str, other: &str, by: i64| {
         let call = app(gl(other), &[app(gl("i64.sub"), &[var(0), int(by)])]);
         let Decl::Fn(mut f) = function(name, vec![param(Mult::Many, gl("i64"))], gl("No"), call) else { unreachable!() };
+        if name.starts_with("bad_proc") {
+            (f.kind, f.ends) = (FnKind::Proc, Ends::Always);
+        }
         f.decreases = Some(var(0));
         f
     };
@@ -1600,9 +1662,16 @@ fn a_group_with_measures_is_not_judged() {
         let (first, rest) = (member(a, b, 1), vec![member(b, a, by)]);
         Decl::Rec(vow_core::RecDecl { first, rest, span: Span::NONE })
     };
-    let decls = [data("No", vec![], Sort::Type(0), vec![]), group("bad_a", "bad_b", 0), group("bad_c", "bad_d", 1)];
+    let decls = [
+        data("No", vec![], Sort::Type(0), vec![]),
+        group("bad_a", "bad_b", 0),
+        group("bad_c", "bad_d", 1),
+        group("bad_proc_a", "bad_proc_b", 0),
+        group("bad_proc_c", "bad_proc_d", 1),
+    ];
     let said = judge("groups", &decls);
     let of: Vec<_> = said.iter().filter(|v| v.1.starts_with("bad")).collect();
-    assert_eq!(of.len(), 4, "{said:?}");
+    assert_eq!(of.len(), 8, "{said:?}");
+    assert!(of.iter().any(|v| v.1 == "bad_proc_d" && v.0 == "not judged" && v.2 == "that it ends"), "{said:?}");
     assert!(of.iter().all(|v| v.0 != "proved"), "{said:?}");
 }

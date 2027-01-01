@@ -105,7 +105,7 @@ fn tt.Way.second(w: tt.Way) -> tt.Way {
 fn tt.event(r: tt.Role, at: tt.At) -> tt.Events {
   match r {
     other => tt.Events.none,
-    again => tt.Events.none,
+    again(_) => tt.Events.none,
     holds => tt.one(
       match at {
         called(_) => tt.Event.held,
@@ -154,7 +154,7 @@ fn tt.trace(l: tt.Defs, g: tt.Around, t: tt.Term, at: tt.At, ty: tt.Term, w: tt.
     lam(_, a, b) => tt.trace(
       l, tt.Around.more(tt.At.role(at), tt.of_param(a), g), b, tt.At.body(at), tt.Term.done, w
     ),
-    round(n, _, b) => tt.trace(l, g, b, tt.At.turn(n, tt.At.flags(at)), tt.Term.done, w),
+    round(n, _, _, b) => tt.trace(l, g, b, tt.At.vars(n, n, tt.At.flags(at)), tt.Term.done, w),
     app(f, x) => {
       let to = tt.place_of(l, g, f, x, tt.At.is_lent(at));
       tt.when_called(
@@ -467,7 +467,7 @@ fn tt.runs_fits(u: tt.Use, a: tt.Events) -> tt.fits_use(tt.let_go(u), tt.runs(a)
 fn tt.event_fits(r: tt.Role, at: tt.At) -> tt.fits_use(tt.stood(r, at), tt.event(r, at)) {
   match r {
     other => auto,
-    again => auto,
+    again(_) => auto,
     _ => match at {
       params(_, lent) => if lent { auto } else { auto },
       _ => auto,
@@ -609,8 +609,8 @@ fn tt.use_fits(
         tt.trace(l, h, b, tt.At.body(at), tt.Term.done, w)
       )
     },
-    round(n, _, b) => {
-      let to = tt.At.turn(n, tt.At.flags(at));
+    round(n, _, _, b) => {
+      let to = tt.At.vars(n, n, tt.At.flags(at));
       ghost let ih = tt.use_fits(l, g, b, to, tt.Term.done, w);
       tt.rounds_fits(
         tt.At.unclear(at, n), tt.use(l, g, b, to, tt.Term.done),
@@ -781,12 +781,13 @@ fn tt.rounds_again(
 }
 // What `tt.use` says of a loop is so for any number of rounds, whatever way each of them takes. So a loop consumes nothing from outside of it.
 fn tt.every_round(
-  l: tt.Defs, g: tt.Around, n: i64, a: tt.Term, b: tt.Term, at: tt.At, ty: tt.Term, ws: tt.Ways
+  l: tt.Defs, g: tt.Around, n: i64, a: tt.Term, m: tt.Term, b: tt.Term, at: tt.At, ty: tt.Term,
+  ws: tt.Ways
 ) -> tt.fits_use(
-  tt.use(l, g, tt.Term.round(n, a, b), at, ty),
-  tt.trace_all(l, g, b, tt.At.turn(n, tt.At.flags(at)), ws)
+  tt.use(l, g, tt.Term.round(n, a, m, b), at, ty),
+  tt.trace_all(l, g, b, tt.At.vars(n, n, tt.At.flags(at)), ws)
 ) {
-  let to = tt.At.turn(n, tt.At.flags(at));
+  let to = tt.At.vars(n, n, tt.At.flags(at));
   let u = tt.use(l, g, b, to, tt.Term.done);
   match ws {
     last(w) => {
@@ -798,7 +799,7 @@ fn tt.every_round(
       ghost let i2 = tt.rounds_fits(
         tt.At.unclear(at, n), u, tt.trace(l, g, b, to, tt.Term.done, w)
       );
-      ghost let i3 = tt.every_round(l, g, n, a, b, at, ty, rest);
+      ghost let i3 = tt.every_round(l, g, n, a, m, b, at, ty, rest);
       tt.rounds_again(
         tt.At.unclear(at, n), u, tt.trace(l, g, b, to, tt.Term.done, w),
         tt.trace_all(l, g, b, to, rest)

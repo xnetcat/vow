@@ -22,6 +22,8 @@ type tt.Def {
   // A `proc` with the body `b` in the scope of its `n` parameters. `ends`: it says that it ends, and recurses on the parameter `on`, or
   // not at all if that is -1.
   acts(ty: tt.Term, b: tt.Term, n: i64, on: i64, ends: Bool),
+  // A `proc` that ends because a measure falls with each call of itself. `b` and `m` as in `falls`.
+  lasts(ty: tt.Term, b: tt.Term, n: i64, m: tt.Term),
 } derive (eq)
 
 // The last one first. The first one has the number 0.
@@ -47,6 +49,7 @@ fn tt.Def.is_proc(d: tt.Def) -> Bool {
       _ => false,
     },
     acts(_, _, _, _, _) => true,
+    lasts(_, _, _, _) => true,
     _ => false,
   }
 }
@@ -80,6 +83,7 @@ fn tt.Def.says(d: tt.Def) -> tt.Term {
     data(ty, _, _) => ty,
     ctor(ty, _, _, _) => ty,
     acts(ty, _, _, _, _) => ty,
+    lasts(ty, _, _, _) => ty,
   }
 }
 
@@ -91,6 +95,7 @@ fn tt.Def.body(d: tt.Def) -> tt.Body {
     falls(_, _, n, _) => tt.Body.some(n),
     data(_, _, _) => tt.Body.type_,
     acts(_, _, n, _, ends) => tt.Body.acts(n, ends, false),
+    lasts(_, _, n, _) => tt.Body.acts(n, true, false),
     _ => tt.Body.none,
   }
 }
@@ -98,6 +103,7 @@ fn tt.Def.body(d: tt.Def) -> tt.Body {
 // The first declarations of every program (5.2).
 fn tt.i64() -> tt.Term { tt.Term.glob(0) }
 fn tt.bool() -> tt.Term { tt.Term.glob(1) }
+fn tt.str() -> tt.Term { tt.Term.glob(31) }
 fn tt.truth(b: Bool) -> tt.Term { if b { tt.Term.glob(2) } else { tt.Term.glob(3) } }
 // `proc(a)`, the type of a call that has effects and gives an `a` (5.5).
 fn tt.effect(a: tt.Term) -> tt.Term { tt.Term.app(tt.Term.glob(30), a) }

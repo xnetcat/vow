@@ -256,6 +256,22 @@ fn attacks_on_ownership_fail() {
             "fn f(n: i64, s: Str) -> Str decreases n { if n <= 0 { s } else { f(n -% 1, Str.from_i64(n)) } }",
             "fn f(n: i64, s: Str) -> Str decreases n { if n <= 0 { s } else { f(n -% 1, s) } }",
         ),
+        // A text in the program is a new value where something owned is asked for. Where something lent is, nobody has to own it.
+        ("a text that nobody takes", "fn f() -> i64 { let s = \"ab\"; 1 }", "fn f() -> i64 { let s = \"ab\"; took(s, 1) }"),
+        ("a text that two take", "fn f() -> Str { let s = \"ab\"; took_and(s, s) }", "fn f() -> Str { took_and(\"ab\", \"ab\") }"),
+        ("a part of a text, given away", "fn f() -> Unit { let s = one(\"ab\", \"c\"); Str.drop(s) }", "fn f() -> i64 { let s = one(\"ab\", \"c\"); Str.len(s) }"),
+        (
+            "a part of a new value with a text in it",
+            "fn f(n: i64) -> i64 { Str.len(one(Str.from_i64(n), \"c\")) }",
+            "fn f(n: i64) -> i64 { Str.len(one(\"c\", \"d\")) + n }",
+        ),
+        (
+            "a text as the part of something",
+            "fn f(b: Bool, ref s: Str, ref t: Str) -> ref(s) Str { if b { \"a\" } else { t } }",
+            "fn f(b: Bool, ref s: Str, ref t: Str) -> ref(s) Str { if b { \"a\" } else { s } }",
+        ),
+        ("a text in a value", "fn f() -> i64 { let b = Box.box(\"ab\"); 1 }", "fn f() -> Box(Str) { Box.box(\"ab\") }"),
+        ("a text for a field that is looked at", "fn f(ref p: Pair) -> Str { match p { pair(a, _, _) => a } }", "fn f(ref p: Pair) -> Str { match p { pair(a, _, _) => \"a\" } }"),
     ];
     let run = move || {
         let b = base(&[]);
@@ -870,11 +886,9 @@ fn a_function_that_takes_too_long_is_not_judged() {
         let took = start.elapsed();
         let all: BTreeMap<&str, (&str, &str)> =
             said.iter().map(|(n, ok, k, why)| (&**n, (&**k, if *ok { &**why } else { "refused by the second" }))).collect();
-        for name in ["short", "numbers", "Wide60", "wide60", "deep"] {
+        for name in ["short", "rounds200", "numbers", "Wide60", "wide60", "deep"] {
             assert_eq!(all[name].0, "proved", "{name}: {}", all[name].1);
         }
-        // All of it is judged but its end.
-        assert_eq!(all["rounds200"], ("not judged", "that it ends"));
         for name in ["long", "rounds1000", "wide400"] {
             assert_eq!(all[name], ("not judged", "too many steps"), "{name}");
         }

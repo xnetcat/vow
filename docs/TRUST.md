@@ -7,11 +7,11 @@ A program that `vow check` accepts is right as far as these parts are right. Lin
 | `crates/kernel`, the type checker | 15,034 lines | accept a false proof, if the second checker does too |
 | the search for proofs, in `crates/kernel` too (not trusted) | 2,879 lines | miss a proof; the kernel and the second checker check each proof that it finds |
 | what writes out `x with { .. }`, `match ref x` and a last arm `other => ..`, in `crates/kernel` too | 444 lines | change what a program means, such as copy the wrong field, if the comparison with the text (below) misses it. No false proof gets through, because both checkers check what it writes |
-| `crates/recheck`, the second checker | 15,513 lines | written separately; it checks every declaration that the first one accepts |
+| `crates/recheck`, the second checker | 15,522 lines | written separately; it checks every declaration that the first one accepts |
 | `crates/arith`, the solver behind `auto` | 5,113 lines | accept a false fact, if the reader of certificates does too |
 | what writes certificates, in `crates/arith` too (not trusted) | 2,449 lines | give a proof that the second checker does not follow, which refuses the program |
 | the reader of certificates, in `crates/recheck` (`READER` in `ci/trusted.py`) | 1,104 lines | nothing alone: the solver has to claim the same false fact |
-| what writes plans for `apps/vcheck`, in `crates/recheck` too (`PLANS` in `ci/trusted.py`, not trusted) | 1,718 lines | nothing in `vow check`, which does not use it |
+| what writes plans for `apps/vcheck`, in `crates/recheck` too (`PLANS` in `ci/trusted.py`, not trusted) | 2,099 lines | nothing in `vow check`, which does not use it |
 | `crates/linear`, ownership | 1,555 lines | use after free, double free, a leak, if the second ownership checker does too |
 | the second ownership checker, in `crates/recheck` too | 1,260 lines | nothing alone; both have to accept a program |
 | `crates/validate`, the check of the machine code | 9,055 lines | miss a mistake in the allocation of registers; it only ever refuses programs |
@@ -84,7 +84,7 @@ Also trusted:
 - In a library for C (`vow build --emit`): whoever calls it. A function tests its conditions where a program can test them; the header lists the others.
 - What `vow` remembers of earlier runs, in the directory `.vow-cache`: see below. `--no-cache` uses none of it.
 
-A third checker, [`apps/vcheck`](internals/self.md), is written in Vow, with written rules and a proof that it follows them. It knows a part of the core language, with linear values, `ref`, procs and loops, and without texts and threads, and `vow check` does not
+A third checker, [`apps/vcheck`](internals/self.md), is written in Vow, with written rules and a proof that it follows them. It knows a part of the core language, with linear values, `ref`, procs, loops and texts, and without floating-point numbers and threads, and `vow check` does not
 use it: nothing above is trusted less because of it. It is compared with the second checker in the tests.
 
 `vow check FILE` lists the `axiom`s that your own files declare and the laws of the library that the program uses. A program with an `axiom` of its own is built with bounds tests. A library for C that uses memory of C

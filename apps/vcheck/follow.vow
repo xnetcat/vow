@@ -1,7 +1,6 @@
 // Plans: a certificate as this program follows it. `tt.follows` checks one, step by step, and `tt.follows_true` says what a yes means: whatever
 // numbers and truth values the terms have that are not arithmetic, if all facts hold, so does the goal.
-import "bits.vow";
-import "bound.vow";
+import "share.vow";
 
 // ----- The facts so far -----
 
@@ -43,6 +42,7 @@ type tt.Step {
   divide(i: i64, d: i64, q: tt.num.Row, r: i64, s: i64), // a common divisor, rounded
   fits(i: i64, high: Bool), // the literal number `i` says that arithmetic fits: at least the smallest number, or at most the largest
   known(t: tt.Term, how: i64, i: i64, j: i64), // of `x & k`, a shift, a quotient or a remainder, by what the literals `i` and `j` say (`tt.known_of`)
+  share(t: tt.Term, how: i64, i: i64), // of a quotient or `x & y`, since the fact `i` says that `x` or `y` is not below 0 (`tt.share_of`)
 }
 fn tt.num.Fact.turned(x: tt.num.Fact, b: Bool) -> tt.num.Fact {
   if b { tt.num.Fact.turn(x) } else { x }
@@ -122,6 +122,7 @@ fn tt.Step.fact(s: tt.Step, l: tt.Defs, ts: tt.Terms, ls: tt.Lits, fs: tt.Facts)
     known(t, how, i, j) => tt.Told.fact(
       tt.known(l, t, how, tt.told(l, tt.Lits.at(ls, i)), tt.told(l, tt.Lits.at(ls, j))), ts
     ),
+    share(t, how, i) => tt.Share.fact(tt.share(l, t, how), ts, t),
   }
 }
 fn tt.Step.ok(s: tt.Step, l: tt.Defs, ts: tt.Terms, ls: tt.Lits, fs: tt.Facts) -> Bool {
@@ -139,6 +140,7 @@ fn tt.Step.ok(s: tt.Step, l: tt.Defs, ts: tt.Terms, ls: tt.Lits, fs: tt.Facts) -
     known(t, how, i, j) => tt.Told.ok(
       tt.known(l, t, how, tt.told(l, tt.Lits.at(ls, i)), tt.told(l, tt.Lits.at(ls, j))), ts
     ),
+    share(t, how, i) => tt.Share.ok(tt.share(l, t, how), ts, t, tt.Facts.at(fs, i)),
   }
 }
 fn tt.Step.holds(
@@ -196,6 +198,10 @@ fn tt.Step.holds(
         ),
       )
     },
+    share(t, how, i) => fn(ok) => tt.Share.fact_holds(
+      tt.share(l, t, how), ts, t, tt.Facts.at(fs, i), l, w, v, ok, all(i),
+      tt.share_is(l, w, v, t, how)
+    ),
   } (ok)
 }
 
