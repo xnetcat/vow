@@ -228,6 +228,29 @@ fn what_the_second_needs_of_its_types() {
     }
 }
 
+/// The same for what it keeps of the functions that it is given.
+#[test]
+fn what_the_second_keeps() {
+    let both = "type Box { box(f: (n: i64) -> i64) }
+fn stores(f: (n: i64) -> i64) -> i64 { match Box.box(f) { box(g) => g(1) } }
+fn asks(f: (n: i64) -> i64) -> i64 { f(1) }\n";
+    let lemma =
+        |from: &str, to: &str| format!("compile fn is(f: (n: i64) -> i64) -> Eq(i64, {from}(f), {to}(f)) {{ refl(i64, asks(f)) }}\n");
+    let call = |name: &str, f: &str| format!("proc main() {{ let s = Str.clone(\"7\"); print_line({name}({f})); Str.drop(s); }}\n");
+    let (borrows, plain) = ("fn(n: i64) => n + Str.len(s)", "fn(n: i64) => n + 1");
+    let dir = TempDir::new("compile-as-keeps");
+    let check = |text: String| vow(&["check", &write(&dir, "t.vow", &text)]);
+    for f in [borrows, plain] {
+        let out = check(format!("{both}{}{}", lemma("asks", "stores"), call("asks", f)));
+        assert!(out.stderr.contains("error[E2720]"), "{}", out.stderr);
+    }
+    // The other way round a caller of `stores` is asked for more than what runs needs.
+    let out = check(format!("{both}{}{}", lemma("stores", "asks"), call("stores", plain)));
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
+    let out = check(format!("{both}{}{}", lemma("stores", "asks"), call("stores", borrows)));
+    assert!(out.stderr.contains("error[E2521]"), "{}", out.stderr);
+}
+
 /// The same where the second function is in another package, and the caller in a third. What was found of them comes from the cache then.
 #[test]
 fn what_the_second_needs_in_another_package() {

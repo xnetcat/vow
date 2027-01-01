@@ -64,5 +64,12 @@ pub(crate) fn check(globals: &Globals, m: &Machine, f: &FnDecl) -> R<()> {
             return err(E_COMPILE, f.span, msg);
         }
     }
+    // Nor was it judged by which functions `to` may not be given.
+    for need in &b.limits {
+        if !a.limits.iter().any(|said| crate::kept::says_as_much(said, need)) {
+            let msg = format!("`{to}` may not be given every function for parameter {} that `{from}` may be given", need.param);
+            return err(E_COMPILE, f.span, msg);
+        }
+    }
     Ok(())
 }

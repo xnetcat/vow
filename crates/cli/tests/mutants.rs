@@ -341,6 +341,7 @@ fn assembled(d: &DataDecl) -> Vec<Mutant> {
             operator: "a new value as a view",
             decl: Decl::Fn(FnDecl {
                 assumes: Vec::new(),
+                limits: Vec::new(),
                 kind: FnKind::Total,
                 name: "assembled".into(),
                 lends: Some((0..).zip(&params).filter(|(_, p)| p.mult == Mult::Ref).map(|(i, _)| i).collect()),

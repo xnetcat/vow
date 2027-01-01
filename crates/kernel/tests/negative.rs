@@ -391,6 +391,7 @@ fn never_panics_on_garbage() {
         let g = Rc::new(g);
         let d = Decl::Fn(FnDecl {
             assumes: Vec::new(),
+            limits: Vec::new(),
             kind: FnKind::Total,
             name: format!("g{i}").into(),
             params: vec![],

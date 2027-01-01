@@ -28,6 +28,7 @@ fn timed(rc: &mut Rechecker, d: &Decl, limit: Duration) -> Result<(), Vec<vow_co
 fn fn_decl(name: &str, params: Vec<Param>, ret: TermRef, body: TermRef) -> Decl {
     Decl::Fn(FnDecl {
         assumes: Vec::new(),
+        limits: Vec::new(),
         kind: FnKind::Total,
         name: name.into(),
         params,
@@ -328,6 +329,7 @@ fn random_terms_always_answer() {
         let kind = if r.below(4) == 0 { FnKind::Proc } else { FnKind::Total };
         let d = Decl::Fn(FnDecl {
             assumes: Vec::new(),
+            limits: Vec::new(),
             kind,
             name: format!("r{i}").into(),
             params,

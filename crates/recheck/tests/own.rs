@@ -984,8 +984,6 @@ fn a_type_that_is_given_hides_no_function_that_is_handed_on() {
     // The code may see that a function comes back, and lose what comes with it.
     let beside = "fn g(ghost T: Type, k: (f: $F) -> Two($F, T), use: (r: T) -> i64) -> i64 { \
                   let c = fn(f: $F) => match k(f) { two(a, b) => b }; $<c($L); T; use(r)>$ }";
-    let inside =
-        "fn g(ghost T: Type, k: (h: Hold) -> T, use: (r: T) -> i64) -> i64 { let c = fn(f: $F) => k(Hold.hold(f)); $<c($L); T; use(r)>$ }";
     let own = "fn g(ghost T: Own, k: (f: $F) -> T, use: (r: T) -> i64) -> i64 $<k($L); T; use(r)>$";
     given(
         TYPES,
@@ -994,11 +992,6 @@ fn a_type_that_is_given_hides_no_function_that_is_handed_on() {
                 beside,
                 "g($F, fn(f: $F) => Two.two($F, $F, f, f), $U)",
                 "g(i64, fn(f: $F) => Two.two($F, i64, fn(n: i64) => n, f(1)), fn(r: i64) => r)",
-            ),
-            (
-                inside,
-                "g($F, fn(h: Hold) => match h { hold(f) => f }, $U)",
-                "g(i64, fn(h: Hold) => match h { hold(f) => f(1) }, fn(r: i64) => r)",
             ),
             (own, "g($F, fn(f: $F) => f, $U)", "g(i64, fn(f: $F) => f(1), fn(r: i64) => r)"),
             // The function itself, a value that it is in, and one that only the code of the other function calls.

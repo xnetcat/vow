@@ -16,7 +16,8 @@ pub const E_PAR_NOT_A_CALL: &str = "E2530";
 pub const E_PAR_BORROW_AND_CONSUME: &str = "E2532";
 pub const E_SPAWN_BORROWS: &str = "E2533";
 pub const E_HOLDS_CONSUMED: &str = "E2520";
-/// Found by lowering (`vow-lower`), which sees every function that a lambda reaches.
+/// Found by the kernel (`kept.rs`) from what each declaration keeps, and once more by lowering (`vow-lower`), which sees every function that a
+/// lambda reaches.
 pub const E_HOLDER_KEPT: &str = "E2521";
 pub const E_VIEW_IN_BLOCKS: &str = "E2552";
 pub const E_VIEW_LEAVES: &str = "E2553";

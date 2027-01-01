@@ -3,7 +3,8 @@
 //! A lambda may borrow a variable around it for the call that it is an argument of. The
 //! ownership checker sees that call, but not what the function that is called does with its
 //! parameter: it may put it into a `fun.Proc` or hand it to a thread, and both last longer than
-//! the call. Here every function value is known where it is used ([`crate::funcs`]), however it
+//! the call. The kernel refuses that from what it knows of each declaration (`kept.rs` there), and so does
+//! the second checker. This looks once more, without either: here every function value is known where it is used ([`crate::funcs`]), however it
 //! got there, so these two are refused here: the only ways in which a function outlives the call
 //! that it was given to. It cannot be stored or returned in another way (E3003), and the
 //! branches of a `par let` end before the call does.

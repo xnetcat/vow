@@ -31,7 +31,10 @@ pub fn with_functions(src: &str) -> String {
         let code = format!("{{ let s = Str.from_i64(1); let r: {ty} = {call}; Str.drop(s); {rest} }}");
         s.replace_range(at..end + 2, &code);
     }
-    s.replace("$L", "fn(n: i64) => Str.len(s) + n").replace("$U", "fn(r: $F) => r(1)").replace("$F", "(n: i64) -> i64")
+    s.replace("$L", "fn(n: i64) => Str.len(s) + n")
+        .replace("$U", "fn(r: $F) => r(1)")
+        .replace("$K", "proc(f: $F) -> i64")
+        .replace("$F", "(n: i64) -> i64")
 }
 
 /// One program: a name and its sources after the standard library.

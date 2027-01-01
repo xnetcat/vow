@@ -903,7 +903,8 @@ checked like the body of a proc.
 **What a lambda may use.** The variables around it that may be copied, function parameters among
 them, and ghost ones in its ghost parts. A linear or borrowed one it may *borrow* where it is an
 argument of a call or the value of a `let`, and never consume (`E2509`), for the function can be
-called any number of times. 7.2, rule 9, has the details.
+called any number of times. What is called may only call such a function: where it may keep it, as `fun.new` and
+`spawn` do, `vow check` refuses the argument (`E2521`). 7.2, rule 9, has the details.
 
 ```vow
 proc twice(f: proc(n: i64) -> i64) -> i64 { let a = f(1); a + f(2) }
@@ -1024,7 +1025,7 @@ state machine whose states are functions.
 
 1. **What it holds.** `env` is any value; a stored function owns it, and its type is not part of the type
    of the function. `call`, `run` and `free` are functions as in 5.5: they may also use variables around
-   them that may be copied, and a linear or borrowed one is `E2509`, or `E2521` when the function came
+   them that may be copied, and a linear or borrowed one is `E2509`, or `E2521` at the call from which the function came
    through others: it would outlive what it uses. Give what is linear as `env`.
 2. **Ownership.** A stored function is linear: it is called through a borrow, and given back once. So `env` is
    freed once, by `free`, or used up once by `run`. A call of a `fun.Proc` borrows `env`, so two threads may
@@ -1735,7 +1736,7 @@ Without `compile` this program would need a place on the stack for each of the t
 
 - The statement has to be `Eq(T, f(a, b), g(a, b))`, where `a, b` are all parameters of the lemma in their order. The lemma has no condition of its own: it has to hold for
   every call of `f`. `f` and `g` are `fn`s with a body and have the same type, with `ghost` and `ref` at the same places. A condition that `f` has as a `ghost` parameter
-  is one of `g` and of the lemma, too, and so is what `f` asks of a type with `where T: std.Ord`. If `g` is right only for types without a function (7.2, rule 9), `f` has to be, too, because callers are asked for what `f` needs. `T` is the type of the results as it is declared, also if it is a refinement. Anything else is `E2720`.
+  is one of `g` and of the lemma, too, and so is what `f` asks of a type with `where T: std.Ord`. If `g` is right only for types without a function (7.2, rule 9), `f` has to be, too, because callers are asked for what `f` needs. So it is with the functions that `g` keeps: `f` has to keep them, too. `T` is the type of the results as it is declared, also if it is a refinement. Anything else is `E2720`.
 - The lemma is checked like every other. A proof that is missing or wrong is the error that it always is, and then there is no program.
 - Proofs, types and `ghost` values keep seeing `f`. Nothing gets easier or harder to prove by it.
 - It holds for the whole program, in every file, also where `f` is given to a function or is an `export`. The lemma can stand in any file of the
@@ -2173,10 +2174,16 @@ positions are ignored. Evaluation order is left to right.
    may have no function in it that exists at run time, neither as itself, nor in a field, nor in an argument of a type: `same(f)` with
    `fn same(ghost T: Type, x: T) -> T { x }` and such an `f` is `E2509`.
 
-   The function that is called might still keep the one it is given, in a `fun.Proc`, for a thread that it starts, or by sending it
-   into a channel. The type of its result does not show this, and `vow check` accepts such a call. When a program is built or run every
-   function argument is known by its lambda (5.5). There one that borrows and is kept is `E2521`, and a channel of functions
-   is `E3003`.
+   The function that is called may not keep the one it is given either, in a `fun.Proc`, for a thread that it starts, in a channel or a
+   vector (`E2521`). Its type does not show this, and nothing has to be written for it: the checker finds for each declaration which of its parameters it keeps, also where it
+   only hands them on, and every call of it is checked against that. The message says where the function is kept, or, if that is in another file, by which declaration. What only calls its function takes every lambda: `vec.fold`, `http.serve`, `task.start`.
+   - A function that is given to others keeps what it is given there: with `proc hand(f: F, k: proc(f: F) -> i64) -> i64 { k(f) }` the call `hand(lambda, keep)` is refused and `hand(lambda, calls)` is not.
+   - What stands in a data value, in a vector or in the variable of a loop may not be a function that borrows or that keeps its arguments, for who reads it does not see which it is.
+   - A parameter that is a function can be called with one that borrows and one that keeps in the same call: with `proc with_tx(f: F, body: proc(exec: F, later: proc(f: F) -> i64) -> i64) -> i64 { body(f, keep) }`
+     a `body` that calls `later(exec)` is refused, and one that calls `exec` and gives something else to `later` is not. Only for a parameter of a lambda, and for a function
+     that was read or that a call gave, such a call is always refused: nobody can be asked what it does with the two.
+   - A declaration that nothing calls is checked, too.
+   - A `compile fn g = f` is refused if `g` keeps a function that `f` only calls (`E2720`).
 
    A call whose result is a function takes no linear or borrowed argument either: the result might
    keep it (`E2509`). In a generic call the result is what the type given for `T` says. A result counts as a function
@@ -3566,7 +3573,7 @@ code is missing here):
 | `E2509` | A function value consumes a linear variable from outside, or borrows one where it may not, or a type with a function in it is given to code that could keep one without seeing it (7.2, rule 9) |
 | `E2510` | A borrowed part of a linear variable is used after that variable was consumed |
 | `E2520` | A function that borrows a variable is used after that variable was consumed |
-| `E2521` | A function that borrows a variable is kept, in a `fun.Proc` or by a thread, beyond the call that it was given to; found when the program is built |
+| `E2521` | A function that borrows a variable is or could be kept, in a `fun.Proc`, by a thread or in a value, beyond the call that it was given to (7.2, rule 9) |
 | `E2530` | A branch of a `par let`, or what `spawn` starts, is not a call that can run on its own |
 | `E2531` | A branch of a `par let` mentions the result of an earlier branch |
 | `E2532` | A variable is borrowed by one branch of a `par let` and consumed by another |
@@ -3633,7 +3640,7 @@ code is missing here):
 | `E2708` | An `order.run`, or a shape of threads such as `order.pool`, that a thread may reach while it has a turn of `std/order.vow` |
 | `E2709` | A turn, a lock or an end of a channel of `std/order.vow` that a program makes or takes apart itself, or another part of that file that THREADS.md 4 does not name |
 | `E2710` | A turn of `order.run`, or an end of a channel with one in it, that is given to another thread or kept |
-| `E2720` | A `compile fn` whose statement is not `Eq(T, f(x), g(x))` for two functions of the same type, or whose `g` is not right for all types that `f` takes (5.15) |
+| `E2720` | A `compile fn` whose statement is not `Eq(T, f(x), g(x))` for two functions of the same type, or whose `g` is not right for all types and functions that `f` takes (5.15) |
 | `E2721` | The second checker: a `compile fn` whose statement does not say that one function is another of the same type |
 | `E3001` | The program has no `main`; only a WebAssembly module may have `export`s alone |
 | `E3002` | `main` is not `proc main() -> i64` |
@@ -3703,7 +3710,7 @@ code is missing here):
 | `E4104` | Second ownership checker: a linear value is lent and is not a place |
 | `E4105` | Second ownership checker: a variable is borrowed and consumed by one call or by one `par let` |
 | `E4106` | Second ownership checker: a loop consumes a variable from outside of it |
-| `E4107` | Second ownership checker: a function consumes what is outside of it, or it borrows something or holds an argument where it might be kept, also by code that gets its type and does not see that it is one |
+| `E4107` | Second ownership checker: a function consumes what is outside of it, or it borrows something or holds an argument where it might be kept, also by code that gets its type and does not see that it is one, or by a declaration that keeps it and does not say so |
 | `E4108` | Second ownership checker: a thread is given a borrow |
 | `E4109` | The statement or the body of a declaration that was checked is not the one in the file |
 | `E4110` | A declaration that was checked is not in the file, or one in the file was not checked |

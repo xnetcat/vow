@@ -66,6 +66,7 @@ fn call(b: &ExternDecl, ret: &TermRef, extra: Option<(usize, TermRef)>) -> Decl 
         .collect();
     Decl::Fn(FnDecl {
         assumes: Vec::new(),
+        limits: Vec::new(),
         kind: b.kind,
         name: "calls".into(),
         params,

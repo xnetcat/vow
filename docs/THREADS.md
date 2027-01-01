@@ -957,7 +957,7 @@ proc serve(port: i64) -> io.Done {
 - *For ownership* a token is linear and is only passed as `ref`, except to `task.drop`. That several threads change one that is borrowed is the exception
   that channels are (section 3): all that a program can learn from a token is whether it was stopped, when it will be, and a number that nobody else gets, and only through procs.
 - *Borrowing by several threads.* `run` is a function value that borrows from its caller, which LANGUAGE.md 7.2, rule 9, allows where it is an argument of a call. Whoever is called may only
-  call it or pass it on: a program in which a function that borrows is kept, in a `fun.Proc` or by a `spawn`, is refused when it is built (`E2521`, and `E2533` for a `spawn` that gets it directly).
+  call it or pass it on: where it is kept, in a `fun.Proc` or by a `spawn`, the call is refused (`E2521`, and `E2533` for a `spawn` that gets it directly).
   `task.threads`, the one builtin that starts the threads of a group, returns when all calls have returned, whatever they do. So the borrow lasts no longer than the call, which is what
   rule 9 promises, and the threads only read what is borrowed, as the branches of a `par let` do (section 1). A function value consumes nothing from outside, so no two calls consume the same thing.
 - *For memory* each thread of a group gives back a sender of a channel when its call has returned, and the caller waits for the last one. So what the calls did is visible to it, as what comes out of a channel is (section 3). [`internals/threads.md`](internals/threads.md) has how a wait for two things works.

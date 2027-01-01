@@ -1056,11 +1056,13 @@ fn a_member_that_is_a_parameter_has_its_own_type() {
         let Some(Decl::Fn(f)) = decls.pop() else { panic!("a function") };
         decls.iter().for_each(|d| assert!(env.check_decl(d).is_ok(), "{}", d.name()));
         let at = f.params.iter().position(|p| &*p.name == "T.L.s").expect("the member");
+        let mut count = 0;
         let mut accepts = |change: &dyn Fn(&mut Mult, &mut TermRef)| {
             let (mut f, mut ty) = (f.clone(), (*f.params[at].ty).clone());
             let Term::Pi { mult, dom, .. } = &mut ty else { panic!("a function type") };
             change(mult, dom);
-            (f.name, f.params[at].ty) = (format!("f{}", env.steps()).into(), mk(ty));
+            count += 1;
+            (f.name, f.params[at].ty) = (format!("f{count}").into(), mk(ty));
             env.check_decl(&Decl::Fn(f)).is_ok()
         };
         assert!(accepts(&|_, _| ()));
@@ -1070,7 +1072,9 @@ fn a_member_that_is_a_parameter_has_its_own_type() {
     });
 }
 
-/// So it is with the members that an operator calls: what the operands are and what comes out is that of the parameter.
+/// So it is with the members that an operator calls: what the operands are and what comes out is that of the parameter. Only the
+/// operand that says for which type the operator is has to be there. The other one may be one that the member leaves out at run time,
+/// as in every call. No text gives a member such a type, and both checkers take it.
 #[test]
 fn an_operator_of_a_type_parameter_has_the_type_of_its_member() {
     vow_kernel::with_big_stack(|| {
@@ -1093,9 +1097,15 @@ fn an_operator_of_a_type_parameter_has_the_type_of_its_member() {
                 decls.extend(parse_file(&mut globals, file, text, &options).unwrap_or_else(|e| panic!("{body}: {e:?}")));
             }
             let Some(Decl::Fn(f)) = decls.pop() else { panic!("a function") };
-            decls.iter().for_each(|d| assert!(env.check_decl(d).is_ok(), "{}", d.name()));
+            let mut second = Rechecker::new();
+            for d in &decls {
+                let checked = env.check_decl(d).unwrap_or_else(|e| panic!("{}: {e:?}", d.name()));
+                second.assume(&checked).unwrap_or_else(|e| panic!("{}: {e:?}", d.name()));
+            }
             let at = f.params.iter().position(|p| *p.name == *format!("T.{interface}.{member}")).expect("the member");
             // Changes the parameters and the result of the member; the laws, which are about it, say nothing.
+            // A name of its own for each: one that is declared already would be refused for that.
+            let mut count = 0;
             let mut accepts = |change: &dyn Fn(usize, &mut Mult, &mut TermRef), ret: Option<&str>| {
                 let mut f = f.clone();
                 f.params.iter_mut().skip(at + 1).filter(|p| p.name.starts_with("T.")).for_each(|law| law.ty = gl("i64"));
@@ -1108,8 +1118,16 @@ fn an_operator_of_a_type_parameter_has_the_type_of_its_member() {
                     mk(t)
                 }
                 f.params[at].ty = changed(&f.params[at].ty, 0, change, ret);
-                f.name = format!("f{}", env.steps()).into();
-                env.check_decl(&Decl::Fn(f)).is_ok()
+                count += 1;
+                f.name = format!("f{count}").into();
+                let checked = env.check_decl(&Decl::Fn(f));
+                if let Err(ds) = &checked {
+                    assert!(ds.iter().all(|d| d.code != "E2005"), "{ds:?}");
+                }
+                checked.is_ok_and(|d| {
+                    second.add(&d).unwrap_or_else(|e| panic!("{body}: {e:?}"));
+                    true
+                })
             };
             assert!(accepts(&|_, _, _| (), None), "{body}: as it is");
             let mut taken = Vec::new();
@@ -1123,6 +1141,7 @@ fn an_operator_of_a_type_parameter_has_the_type_of_its_member() {
             }
             all.extend(taken.iter().map(|what| format!("{body}: {what}")));
         }
-        assert_eq!(all, [""; 0]);
+        let left_out = ["x <= y: 1", "x < y: 0", "x > y: 0", "x == y: 1", "x != y: 1", "x + y: 1"];
+        assert_eq!(all, left_out.map(|o| o.replace(": ", ": operand ") + " not there"));
     });
 }

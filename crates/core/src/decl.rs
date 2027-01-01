@@ -181,7 +181,73 @@ pub struct FnDecl {
     /// For which types given to it the body is right, by the parameter, ascending (LANGUAGE.md 7.2, rule 9). The parser writes nothing
     /// down, the kernel what it found in the body, and the second checker looks whether that is enough.
     pub assumes: Vec<Assumed>,
+    /// Which functions may not be given to it (LANGUAGE.md 7.2, rule 9), by `(param, not, with)`, each once. Written down and looked at as
+    /// `assumes`.
+    pub limits: Vec<Limit>,
     pub span: Span,
+}
+
+/// What a function given for the parameter `param` may not be: the body keeps it after the call, or hands it to one that could. With the
+/// number of the parameters for `param` it says what the result may be, which is a function then.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limit {
+    pub param: u32,
+    pub not: Not,
+    /// Only if this is so, too.
+    pub with: Option<With>,
+    /// The place in the body because of which it is so.
+    pub at: Span,
+}
+
+/// What a function may not be, or may not do with a function that it is given for its parameter `at`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Not {
+    pub does: Does,
+    pub at: Nth,
+    /// A parameter of the function at `at`, or the second parameter of [`Does::Hand`]. [`Nth::ANY`] where there is none.
+    pub of: Nth,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Does {
+    /// It borrows something.
+    Borrow,
+    /// It keeps the function at `at`.
+    Keep,
+    /// It gives one that borrows to the function at `at`, for the parameter `of`. Or one that gives on what keeps.
+    Lend,
+    /// It gives one that keeps to the function at `at`, for the parameter `of`. Or one that lends.
+    Give,
+    /// It brings the functions at `at` and `of` together, so that the second one could keep what the first one borrows.
+    Hand,
+}
+
+impl Not {
+    pub const BORROW: Not = Not { does: Does::Borrow, at: Nth::ANY, of: Nth::ANY };
+
+    pub fn keep(at: Nth) -> Not {
+        Not { does: Does::Keep, at, of: Nth::ANY }
+    }
+}
+
+/// A parameter of a function that nobody knows more of: the one with the number `n`, and with `on` all behind it, too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Nth {
+    pub n: u32,
+    pub on: bool,
+}
+
+impl Nth {
+    pub const ANY: Nth = Nth { n: 0, on: true };
+}
+
+/// A condition of a [`Limit`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum With {
+    /// The type given for this parameter of the declaration is that of a function.
+    Type(u32),
+    /// The function given for this parameter of the declaration is or does this.
+    Also(u32, Not),
 }
 
 /// What a type given for the parameter `param` has not: the call at `at` in the body could keep something in it.

@@ -156,7 +156,7 @@ impl Env {
             let Ok(elab) = env.check_decl(decl) else { return Proofs::default() };
             let Notes::Proofs(facts) = &watch.notes else { return Proofs::default() };
             let consumed = elab.fns().flat_map(|f| {
-                let moves = vow_linear::moves(f, &Sigs { env: &env, current: f });
+                let moves = vow_linear::moves(f, &Sigs { env: &env, current: f, seen: crate::scope::Seen::default() });
                 consumed(moves, &env.takers(&f.body))
             });
             Proofs { facts: facts.take(), consumed: consumed.collect() }
