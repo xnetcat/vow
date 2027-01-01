@@ -835,7 +835,7 @@ impl Core {
             let circle: Vec<&FnDecl> = group.iter().zip(&circles).filter(|(_, o)| *o == on).map(|(f, _)| *f).collect();
             self.check_fn_body(f, f.kind == FnKind::Proc, &group, &circle)?;
             own::check(&self.globals, f)?;
-            kept::check(&self.globals, f)
+            self.check_kept(f)
         });
         if bodies.is_err() {
             r.members().for_each(|f| {
@@ -843,6 +843,12 @@ impl Core {
             });
         }
         bodies.map(|()| self.declare_lemmas(r))
+    }
+
+    /// Its steps are steps for the body, for [`Rechecker::steps`].
+    fn check_kept(&self, f: &FnDecl) -> R<()> {
+        self.steps.fetch_add(kept::check(&self.globals, f)?, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
     }
 
     fn check_fn(&mut self, f: &FnDecl) -> R<()> {
@@ -875,7 +881,7 @@ impl Core {
         );
         let r = self.check_fn_body(f, is_proc, &[f], &[f]).and_then(|found| {
             own::check(&self.globals, f)?;
-            kept::check(&self.globals, f)?;
+            self.check_kept(f)?;
             if f.compile {
                 compile::check(&self.globals, &self.checker(f.span, false).m, f)?;
             }

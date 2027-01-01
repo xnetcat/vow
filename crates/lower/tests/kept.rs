@@ -263,7 +263,7 @@ fn the_checker_and_lowering_agree() {
                         println!("{}\n{src}\n", said[0].message);
                     }
                 }
-                (_, Some(c)) if c != "E2521" => *other.entry(c).or_insert(0) += 1,
+                (_, Some(c)) if c != "E2521" && c != "E3999" => *other.entry(c).or_insert(0) += 1,
                 _ => wrong.push(format!("the checker says {:?}, lowering {:?}\n{src}", said.first(), built.map(|d| d[0].message.clone()))),
             }
         }

@@ -133,6 +133,10 @@ impl Seen {
         for a in args {
             let Val::Pi(mult, _, _, c) = &*ty.clone() else { break };
             mults.push(*mult);
+            // No argument comes after the last one.
+            if mults.len() == args.len() {
+                break;
+            }
             ty = unmarked(ck.ev.inst(c, ck.ev.eval(&ctx.env, a)));
         }
         Some(mults)
