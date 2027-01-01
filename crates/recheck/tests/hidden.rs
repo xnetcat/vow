@@ -325,6 +325,14 @@ struct Maker {
     deeper: usize,
     /// Whether all functions are procs; only these have loops.
     procs: bool,
+    /// Whether the program is about functions that get one that borrows and one that keeps, and about what does something in any case and also
+    /// under a condition.
+    joins: bool,
+}
+
+/// `(a, b, ..) -> i64`.
+fn body(ps: &[Ty]) -> Ty {
+    ps.iter().rev().fold(name("i64"), |t, p| fun(p.clone(), t))
 }
 
 /// What can be used at a place.
@@ -441,6 +449,129 @@ impl Maker {
         self.made(s, goal, depth)
     }
 
+    /// What a function does with its parameter `x`, some things in any case and some if others do, in any order.
+    fn twice(&mut self, s: &Scope, x: &str, ty: &Ty) -> Option<String> {
+        let k = body(&[f()]);
+        let mut all: Vec<String> = Vec::new();
+        for _ in 0..2 + self.below(2) {
+            let users: Vec<String> = s.vars.iter().filter(|(_, t)| *t == body(std::slice::from_ref(ty))).map(|v| v.0.clone()).collect();
+            let own = if *ty == f() && self.one_in(3) { format!("fn(n: i64) => {x}(n)") } else { x.to_string() };
+            all.push(match self.below(3) {
+                0 if *ty == f() => format!("stow({own})"),
+                0 if *ty == k && !s.texts.is_empty() => format!("{x}(fn(n: i64) => Str.len({}) + n)", s.texts[self.below(s.texts.len())]),
+                1 if *ty == k => {
+                    let given: Vec<&String> = s.vars.iter().filter(|(_, t)| *t == f()).map(|v| &v.0).collect();
+                    format!("{x}({})", given.get(self.below(given.len()))?)
+                }
+                _ => format!("{}({own})", users.get(self.below(users.len()))?),
+            });
+        }
+        Some(all.join(" + "))
+    }
+
+    /// A function of the program with parameters of the types `of`. It makes a text, and gives what it has to one of these parameters or to a
+    /// function before it. With `group` there are two, which call each other.
+    fn joining(&mut self, s: &Scope, of: &[Ty], group: bool) -> Option<(Vec<(String, Ty)>, String)> {
+        let mut all: Vec<Ty> = (0..1 + self.below(3)).map(|_| of[self.below(of.len())].clone()).collect();
+        // Often one of them gets another one of them with a function that is written here.
+        let k = body(&[f()]);
+        let (one, other) = if self.one_in(3) { (body(std::slice::from_ref(&k)), k.clone()) } else { (f(), k.clone()) };
+        let both = self.one_in(2).then(|| body(&[one.clone(), other.clone()]));
+        if let Some(both) = &both {
+            all = [one.clone(), both.clone(), k, f()][..3 + self.below(2)].to_vec();
+            let (i, j) = (self.below(all.len()), self.below(all.len()));
+            all.swap(i, j);
+        }
+        let names: Vec<String> = (0..1 + usize::from(group)).map(|_| self.fresh("h")).collect();
+        let mut texts = Vec::new();
+        for (i, h) in names.iter().enumerate() {
+            let mut inner = s.clone();
+            let own: Vec<String> = all.iter().map(|_| self.fresh("x")).collect();
+            inner.vars.extend(own.iter().cloned().zip(all.iter().cloned()));
+            let text = self.fresh("s");
+            inner.texts.push(text.clone());
+            let mut value = Vec::new();
+            if let Some(both) = &both {
+                let has = |ty: &Ty| all.iter().position(|t| t == ty).map(|i| own[i].clone());
+                let (b, mut given) = (has(both)?, vec![has(&one)?]);
+                // The one that is given is there as it is, and the other one does what it does in more than one way, or the other way round.
+                let ty = if self.one_in(3) { &one } else { &other };
+                let x = self.fresh("x");
+                let Ty::Fun(of, _) = ty else { return None };
+                let text = self.twice(&inner.and(&x, (**of).clone()), &x, of).unwrap_or_else(|| "1".into());
+                let of = if **of == name("i64") { "1".to_string() } else { text };
+                let written = format!("fn({x}: {}) => {of}", if let Ty::Fun(a, _) = ty { a.show() } else { return None });
+                if *ty == other {
+                    given.push(written);
+                } else {
+                    given = vec![written, has(&other)?];
+                }
+                value.push(format!("{b}({})", given.join(", ")));
+            }
+            for _ in 0..usize::from(both.is_none()) + self.below(2) {
+                let one = self.below(own.len());
+                value.push(if matches!(all[one], Ty::Fun(..)) && self.one_in(3) {
+                    self.twice(&inner, &own[one], &all[one]).unwrap_or_else(|| "1".into())
+                } else {
+                    let called: Vec<(String, Ty)> =
+                        inner.vars.iter().filter(|(_, t)| matches!(t, Ty::Fun(a, _) if **a != name("i64"))).cloned().collect();
+                    (0..4).find_map(|_| {
+                        let (x, t) = called[called.len() - 1 - self.below(called.len()).min(self.below(called.len()))].clone();
+                        self.call(&inner, &x, &t, &name("i64"), 3)
+                    })?
+                });
+            }
+            let params: Vec<String> = own.iter().zip(&all).map(|(x, t)| format!("{x}: {}", t.show())).collect();
+            let value = format!("{{ let {text} = Str.from_i64(1); let r = {}; Str.drop({text}); r }}", value.join(" + "));
+            texts.push(if group {
+                // Those of one type change places.
+                let mut given = own.clone();
+                if let Some(j) = (1..all.len()).find(|j| all[*j] == all[0]) {
+                    given.swap(0, j);
+                }
+                let other = format!("{}(m - 1, {})", names[1 - i], given.join(", "));
+                format!("fn {h}(m: i64, {}) -> i64 {{ if m <= 0 {value} else {{ {other} }} }}", params.join(", "))
+            } else {
+                format!("fn {h}({}) -> i64 {value}", params.join(", "))
+            });
+        }
+        let ty = if group { fun(name("i64"), body(&all)) } else { body(&all) };
+        let text = if group { format!("rec {{\n{}\n}}", texts.join("\n")) } else { texts.concat() };
+        Some((names.into_iter().map(|n| (n, ty.clone())).collect(), text))
+    }
+
+    /// A program about functions that get one that borrows and one that keeps.
+    fn joined(&mut self, mut common: Scope) -> Option<String> {
+        let (k, n) = (body(&[f()]), name("i64"));
+        let (kk, fk) = (body(std::slice::from_ref(&k)), body(&[f(), k.clone()]));
+        let a = name("A");
+        let of_any = body(&[a.clone(), body(std::slice::from_ref(&a)), body(&[a.clone(), body(std::slice::from_ref(&a))])]);
+        for (x, ty) in [
+            ("tx", body(std::slice::from_ref(&fk))),
+            ("xt", body(&[body(&[k.clone(), n.clone(), f()])])),
+            ("txk", body(&[body(&[kk.clone(), k.clone()])])),
+            ("on", body(&[f(), k.clone(), fk.clone()])),
+            ("sam", body(&[k.clone(), body(&[k.clone(), k.clone()])])),
+            ("gtx", Ty::All("A".into(), Rc::new(of_any))),
+        ] {
+            if self.one_in(2) {
+                common.vars.push((x.into(), ty));
+            }
+        }
+        let types = [f(), k.clone(), k.clone(), kk, fk.clone(), fk, body(&[k.clone(), n, f()]), fun(f(), k.clone()), body(&[k.clone(), k])];
+        let mut own = Vec::new();
+        for _ in 0..2 + self.below(3) {
+            let group = self.procs && self.one_in(4);
+            if let Some((names, text)) = self.joining(&common, &types, group) {
+                common.vars.extend(names);
+                own.push(text);
+            }
+        }
+        let value = (0..6).find_map(|_| self.block(&common, &name("i64"), 4))?;
+        own.push(format!("fn run() -> i64 {{ {value} }}"));
+        Some(written(&own.join("\n"), self.procs))
+    }
+
     /// One that is put together from what its type says.
     fn made(&mut self, s: &Scope, goal: &Ty, depth: usize) -> Option<String> {
         match goal {
@@ -471,7 +602,15 @@ impl Maker {
                 Some(format!("Two.two({}, {}, {x}, {y})", a.show(), b.show()))
             }
             Ty::Fun(..) | Ty::All(..) => {
+                let before = s.vars.len();
                 let (s, params, rest, owned) = self.params(s, goal);
+                if let (true, true, Some((x, ty))) = (self.joins && self.one_in(2), rest == name("i64"), s.vars.get(before)) {
+                    if matches!(ty, Ty::Fun(..)) {
+                        if let Some(body) = self.twice(&s, x, ty) {
+                            return Some(format!("fn({}) => {{ {}{body} }}", params.join(", "), owned.concat()));
+                        }
+                    }
+                }
                 let body = self.term(&s, &rest, depth.saturating_sub(1), false)?;
                 Some(format!("fn({}) => {{ {}{body} }}", params.join(", "), owned.concat()))
             }
@@ -645,6 +784,9 @@ impl Maker {
                     common.vars.push((x.into(), ty));
                 }
             }
+            if self.joins {
+                return self.joined(common);
+            }
             for _ in 0..self.below(4 + 2 * self.deeper) {
                 if let Some((x, ty, src)) = self.helper(&common) {
                     common.vars.push((x, ty));
@@ -720,6 +862,13 @@ fn first(f: §(n: i64) -> i64, g: §(n: i64) -> i64) -> i64 { stow(f) + g(1) }
 fn hand(f: §(n: i64) -> i64, k: §(f: §(n: i64) -> i64) -> i64) -> i64 { k(f) }
 fn turns(n: i64, f: §(n: i64) -> i64, g: §(n: i64) -> i64) -> i64 decreases n { if n <= 0 { stow(f) } else { turns(n - 1, g, f) } }
 fn keeper(n: i64) -> §(f: §(n: i64) -> i64) -> i64 { fn(f: §(n: i64) -> i64) => stow(f) }
+fn tx(b: §(e: §(n: i64) -> i64, l: §(f: §(n: i64) -> i64) -> i64) -> i64) -> i64 { let s = Str.from_i64(5); let r = b(fn(n: i64) => Str.len(s) + n, stow); Str.drop(s); r }
+fn xt(b: §(l: §(f: §(n: i64) -> i64) -> i64, m: i64, e: §(n: i64) -> i64) -> i64) -> i64 { let s = Str.from_i64(5); let r = b(stow, 1, fn(n: i64) => Str.len(s) + n); Str.drop(s); r }
+fn txk(b: §(e: §(g: §(f: §(n: i64) -> i64) -> i64) -> i64, l: §(f: §(n: i64) -> i64) -> i64) -> i64) -> i64 {
+  let s = Str.from_i64(5); let r = b(fn(g: §(f: §(n: i64) -> i64) -> i64) => g(fn(n: i64) => Str.len(s) + n), stow); Str.drop(s); r }
+fn on(e: §(n: i64) -> i64, l: §(f: §(n: i64) -> i64) -> i64, b: §(e: §(n: i64) -> i64, l: §(f: §(n: i64) -> i64) -> i64) -> i64) -> i64 { b(e, l) }
+fn sam(g: §(f: §(n: i64) -> i64) -> i64, b: §(x: §(f: §(n: i64) -> i64) -> i64, y: §(f: §(n: i64) -> i64) -> i64) -> i64) -> i64 { b(g, g) }
+fn gtx(ghost T: Type, x: T, k: §(x: T) -> i64, b: §(x: T, k: §(x: T) -> i64) -> i64) -> i64 { b(x, k) }
 ";
 
 /// What the two checkers say of each other apart, and what happens.
@@ -755,6 +904,8 @@ struct Base {
     added: Vec<Decl>,
     /// The steps of the two checkers for all of these.
     steps: [u64; 2],
+    /// The first of these of which one checker says that it is right, and the other one that it is not.
+    apart: Option<String>,
 }
 
 impl Base {
@@ -763,8 +914,11 @@ impl Base {
         let decls = parse_file(&mut self.globals, file, src, &ParseOptions { allow_builtin: builtin, visible: None })
             .map_err(|e| why("parse", &e))
             .ok()?;
+        // A program that was refused for something else leaves what was found in it.
+        self.env.take_ownership();
         let mut said = [None, None];
         self.added.clear();
+        self.apart = None;
         self.steps = [0; 2];
         for d in &decls {
             let e = self.env.check_decl(d).map_err(|e| why("kernel", &e)).ok()?;
@@ -774,6 +928,9 @@ impl Base {
             self.steps = [self.steps[0] + self.env.steps(), self.steps[1] + self.second.steps()];
             if second.is_some() {
                 let _ = self.second.assume(&e);
+            }
+            if first.is_none() != second.is_none() && self.apart.is_none() {
+                self.apart = Some(format!("of `{}` the first says {first:?}, the second {second:?}", d.name()));
             }
             said = [said[0].take().or(first), said[1].take().or(second)];
         }
@@ -800,6 +957,7 @@ fn base() -> Base {
         second: Rechecker::new(),
         added: Vec::new(),
         steps: [0; 2],
+        apart: None,
     };
     for (i, name) in (0..).zip(["builtins", "std", "eq", "vec", "fun", "chan", "option", "list"]) {
         let src = read(&repo().join(format!("std/{name}.vow")));
@@ -840,7 +998,7 @@ fn damage(all: &mut Vec<Limit>, way: u32, below: &mut dyn FnMut(usize) -> usize)
     }
 }
 
-fn try_programs(want: usize, seed: u64, keeps: bool) -> Counts {
+fn try_programs(want: usize, seed: u64, keeps: bool, joins: bool) -> Counts {
     let (counts, wrong) = vow_kernel::with_big_stack(move || {
         let bases = [false, true].map(|procs| {
             let mut base = base();
@@ -849,7 +1007,8 @@ fn try_programs(want: usize, seed: u64, keeps: bool) -> Counts {
             let all = base.decls();
             (base, all)
         });
-        let mut maker = Maker { seed: seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1, names: 0, parts: 0, keeps, deeper: 0, procs: false };
+        let mut maker =
+            Maker { seed: seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1, names: 0, parts: 0, keeps, deeper: 0, procs: false, joins };
         let (mut counts, mut wrong) = (Counts::default(), Vec::new());
         while counts.made < want && wrong.len() < 5 {
             maker.procs = keeps && counts.made % 2 == 1;
@@ -867,6 +1026,8 @@ fn try_programs(want: usize, seed: u64, keeps: bool) -> Counts {
             };
             let mut decls = all.clone();
             decls.extend(b.added.iter().map(|d| (d.name().clone(), d.clone())));
+            let members = b.added.iter().filter(|d| matches!(d, Decl::Rec(_))).flat_map(|d| d.fns());
+            decls.extend(members.map(|f| (f.name.clone(), Decl::Fn(f.clone()))));
             let freed = Run { decls: &decls, texts: Vec::new(), kept: Vec::new(), steps: 0 }.frees_too_early();
             // What is wrong stays so for the second checker, whatever the lists say.
             for way in 0..if freed { DAMAGE } else { 0 } {
@@ -895,8 +1056,8 @@ fn try_programs(want: usize, seed: u64, keeps: bool) -> Counts {
             }
             if freed && (first.is_none() || second.is_none()) {
                 wrong.push(format!("it uses what was freed: the first says {first:?}, the second {second:?}\n{src}"));
-            } else if first.is_none() != second.is_none() || first.as_ref().is_some_and(|f| f.starts_with("E2549")) {
-                wrong.push(format!("the first says {first:?}, the second {second:?}\n{src}"));
+            } else if let Some(apart) = b.apart.take().or_else(|| first.clone().filter(|f| f.starts_with("E2549"))) {
+                wrong.push(format!("{apart}\n{src}"));
             }
         }
         (counts, wrong)
@@ -909,13 +1070,19 @@ fn try_programs(want: usize, seed: u64, keeps: bool) -> Counts {
 
 #[test]
 fn no_program_that_is_accepted_uses_what_was_freed() {
-    try_programs(number("VOW_HIDDEN", 3_000) as usize, number("VOW_SEED", 1), false);
+    try_programs(number("VOW_HIDDEN", 3_000) as usize, number("VOW_SEED", 1), false, false);
 }
 
 /// The same with functions that are kept, for which the program is wrong if they borrow.
 #[test]
 fn no_program_that_is_accepted_keeps_what_borrows() {
-    try_programs(number("VOW_HIDDEN", 3_000) as usize, number("VOW_SEED", 1), true);
+    try_programs(number("VOW_HIDDEN", 3_000) as usize, number("VOW_SEED", 1), true, false);
+}
+
+/// The same with functions that get one that borrows and one that keeps, and with such that do something in any case and also if another one does.
+#[test]
+fn no_program_that_is_accepted_brings_them_together() {
+    try_programs(number("VOW_HIDDEN", 3_000) as usize, number("VOW_SEED", 1), true, true);
 }
 
 // ----- single programs --------------------------------------------------------------------
@@ -1009,7 +1176,8 @@ fn what_a_body_keeps_cannot_be_left_out() {
     let (tried, wrong) = vow_kernel::with_big_stack(|| {
         let base = base();
         let (mut tried, mut wrong) = (0, Vec::new());
-        for (name, _, _, src) in cases() {
+        // Where something is so in any case and also under a condition, two entries can be for three conditions, and one of them is enough.
+        for (name, _, _, src) in cases().into_iter().filter(|c| !c.0.contains("in any case")) {
             let mut b = base.clone();
             if b.add(9, &with_functions(&src), false).is_none() {
                 continue;
@@ -1106,7 +1274,7 @@ fn with_all_builtins() -> Base {
             needed.push(d);
         }
     }
-    let mut b = Base { globals, env: Env::new(), second: Rechecker::new(), added: Vec::new(), steps: [0; 2] };
+    let mut b = Base { globals, env: Env::new(), second: Rechecker::new(), added: Vec::new(), steps: [0; 2], apart: None };
     for d in needed.iter().rev() {
         let d = b.env.check_decl(d).unwrap_or_else(|e| panic!("{}: {e:?}", d.name()));
         b.second.assume(&d).unwrap_or_else(|e| panic!("{}: {e:?}", d.name()));
@@ -1299,6 +1467,46 @@ fn a_list_grows_no_faster_than_its_declaration() {
         })
     });
     assert!(lengths[3] <= 320 * 4 * 65 && lengths[3] < lengths[2] * 3, "{lengths:?}");
+}
+
+/// The least list does not depend on what the body does first, nor on which member of a group stands first.
+#[test]
+fn the_list_is_the_same_in_every_order() {
+    let keep = "fn keep(f: $F) -> i64 { let v = vec.push(vec.new($F), f); let n = vec.len(v); vec.drop(v); n }";
+    let h = |body: &str| {
+        format!("fn h(x: $F, b: (e: $F, l: (f: $F) -> i64) -> i64, k: (f: $F) -> i64, j: (f: $F) -> i64) -> i64 {{ b(x, fn(f: $F) => {body}) }}")
+    };
+    let one = |a: &str, b: &str| {
+        format!("proc {a}(n: i64, x: $F, b: proc(e: $F, l: $K) -> i64, k: $K) -> i64 {{ if n <= 0 {{ {b} }} else {{ b(x, proc(f: $F) => {{ let r = k(f); r + q(n, f, k) }}) }} }}")
+    };
+    let q = "proc q(n: i64, f: $F, k: $K) -> i64 { let r = keep(f); if n <= 0 { r } else { let g = p(n - 1, f, proc(e: $F, l: $K) => l(e), k); r + g } }";
+    let p = one("p", "b(x, keep)");
+    let groups = [
+        [h("keep(f) + k(f) + j(f)"), h("k(f) + keep(f) + j(f)"), h("j(f) + k(f) + keep(f)")].to_vec(),
+        [format!("rec {{\n{p}\n{q}\n}}"), format!("rec {{\n{q}\n{p}\n}}")].to_vec(),
+    ];
+    let lists = vow_kernel::with_big_stack(move || {
+        let mut base = base();
+        assert_eq!(base.add(9, &with_functions(keep), false), Some([None, None]));
+        groups.map(|all| {
+            let list = |src: &String| {
+                let mut b = base.clone();
+                assert_eq!(b.add(10, &with_functions(src), false), Some([None, None]), "{src}");
+                let fns = b.added.iter().flat_map(|d| d.fns());
+                let mut lists: Vec<_> = fns
+                    .map(|f| {
+                        (f.name.to_string(), f.limits.iter().map(|l| format!("{} {:?} {:?}", l.param, l.not, l.with)).collect::<Vec<_>>())
+                    })
+                    .collect();
+                lists.sort();
+                lists
+            };
+            all.iter().map(list).collect::<Vec<_>>()
+        })
+    });
+    for all in lists {
+        assert!(all[0].iter().all(|f| !f.1.is_empty()) && all.iter().all(|l| *l == all[0]), "{all:#?}");
+    }
 }
 
 /// Programs of a few KB in which much could meet: many functions that take many functions are all given to one, and what comes out is given

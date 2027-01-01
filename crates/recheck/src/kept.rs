@@ -173,9 +173,34 @@ impl Reason {
     fn only(self, other: Reason) -> Reason {
         Reason { of: self.of, when: self.when.or(other.when) }
     }
+
+    /// This one and `other`. Of two that are given the first one is left.
+    fn with(self, other: Reason) -> Reason {
+        Reason { of: self.of.or(other.of), when: self.when.or(other.when) }
+    }
 }
 
 type Reasons = BTreeSet<Reason>;
+
+/// What a list says of what is given for a reason.
+#[derive(Default)]
+struct Said {
+    r: Reason,
+    /// It may not be given at all.
+    alone: bool,
+    /// Not if one of these types is that of a function.
+    types: Vec<u32>,
+    /// Not if what is given for one of these parameters has such a trait.
+    also: BTreeMap<u32, Vec<Trait>>,
+}
+
+impl Said {
+    /// Whether it may not be given if `other` is so, too.
+    fn with(&self, other: &Reason) -> bool {
+        other.when.is_some_and(|w| self.types.contains(&w))
+            || other.of.is_some_and(|(l, t)| self.also.get(&l).is_some_and(|all| all.iter().any(|a| a.says(t))))
+    }
+}
 
 fn always() -> Reasons {
     BTreeSet::from([ALWAYS])
@@ -259,8 +284,9 @@ impl Traits {
     }
 }
 
-/// If one of the first and one of the second hold, a function that borrows is kept.
-type Clash = (Reasons, Reasons);
+/// If one of each hold, a function that borrows is kept: it is one of the first that brings it, one of the second that keeps it, and one of
+/// the third that brings the two together.
+type Clash = (Reasons, Reasons, Reasons);
 
 /// Where a variable has its type from.
 enum From<'a> {
@@ -431,35 +457,37 @@ impl<'g, 'a> Judge<'g, 'a> {
         })
     }
 
-    /// Whether the list says that `one` may not be given together with `other`.
-    fn says_both(&self, one: (u32, Trait), other: (u32, Trait)) -> bool {
-        let second = |l: &Limit| matches!(l.with, Some(With::Also(k, not)) if k == other.0 && Trait::from(not).says(other.1));
-        self.entries(one.0).any(|l| second(l) && Trait::from(l.not).says(one.1))
+    /// What the list says of the reason `r`.
+    fn said(&self, r: Reason) -> Said {
+        let mut said = Said { r, ..Said::default() };
+        let Some((param, t)) = r.of else { return said };
+        for l in self.entries(param).filter(|l| Trait::from(l.not).says(t)) {
+            match l.with {
+                None => said.alone = true,
+                Some(With::Type(w)) => said.types.push(w),
+                Some(With::Also(k, not)) => said.also.entry(k).or_default().push(not.into()),
+            }
+        }
+        said
     }
 
-    /// Looks for a clash of `brings` and `keeps` that the declaration does not say of its parameters. Of what it assumes of its types
-    /// nothing is a reason.
-    fn compare(&mut self, (brings, keeps): &Clash, at: Span) -> R<()> {
-        let entries = |r: &Reason| r.of.map_or(1, |o| 1 + self.entries(o.0).count() as u64);
-        let of_keeps: Vec<(u64, bool)> = keeps.iter().map(|k| (entries(k), k.of.is_some_and(|k| self.says(k, [None; 2])))).collect();
-        self.m.tick(of_keeps.iter().map(|k| k.0).sum())?;
-        for b in brings {
-            let n = entries(b);
-            self.m.tick(n)?;
-            if b.of.is_some_and(|b| self.says(b, [None; 2])) {
-                continue;
-            }
-            for (k, (more, _)) in keeps.iter().zip(&of_keeps).filter(|k| !k.1 .1) {
-                self.m.tick(n + more)?;
-                let types = [b.when, k.when];
-                let said = match (b.of, k.of) {
-                    (Some(b), Some(k)) => self.says(b, types) || self.says(k, types) || self.says_both(b, k) || self.says_both(k, b),
-                    (Some(one), None) | (None, Some(one)) => self.says(one, types),
-                    (None, None) => false,
-                };
-                if !said {
-                    self.wrong = Some(Diag::new(E_OWN_FUNCTION, at, self.complaint(b, k)));
-                    return Ok(());
+    /// Looks for a clash that the declaration does not say of its parameters: of one of each of these reasons, an entry of the list may ask for
+    /// no more than these three. Of what it assumes of its types nothing is a reason.
+    fn compare(&mut self, (brings, keeps, joins): &Clash, at: Span) -> R<()> {
+        let all = || [brings, keeps, joins].into_iter().flatten();
+        self.m.tick(all().map(|r| r.of.map_or(1, |o| 1 + self.entries(o.0).count() as u64)).sum())?;
+        // Of one that may not be given anyway nothing more has to be said.
+        let [brings, keeps, joins] =
+            [brings, keeps, joins].map(|all| all.iter().map(|r| self.said(*r)).filter(|s| !s.alone).collect::<Vec<_>>());
+        for b in &brings {
+            for k in &keeps {
+                self.m.tick(joins.len() as u64)?;
+                for j in &joins {
+                    let three = [b, k, j];
+                    if !three.iter().any(|one| three.iter().any(|other| one.with(&other.r))) {
+                        self.wrong = Some(Diag::new(E_OWN_FUNCTION, at, self.complaint(&b.r, &k.r.with(j.r))));
+                        return Ok(());
+                    }
                 }
             }
         }
@@ -626,11 +654,15 @@ impl<'g, 'a> Judge<'g, 'a> {
 
     /// Writes down that what has one of the reasons `brings` meets what has one of `keeps`.
     fn clash(&mut self, brings: Reasons, keeps: Reasons, at: Span) -> R<()> {
-        if brings.is_empty() || keeps.is_empty() || self.wrong.is_some() {
+        self.clash_if((brings, keeps, always()), at)
+    }
+
+    /// The same for two that only meet if something brings them together, with the reasons for that as the third.
+    fn clash_if(&mut self, clash: Clash, at: Span) -> R<()> {
+        if clash.0.is_empty() || clash.1.is_empty() || clash.2.is_empty() || self.wrong.is_some() {
             return Ok(());
         }
-        self.m.tick((brings.len() + keeps.len()) as u64)?;
-        let clash = (brings, keeps);
+        self.m.tick((clash.0.len() + clash.1.len() + clash.2.len()) as u64)?;
         if self.clashes.contains_key(&clash) {
             return Ok(());
         }
@@ -639,25 +671,6 @@ impl<'g, 'a> Judge<'g, 'a> {
         }
         self.clashes.insert(clash, at);
         Ok(())
-    }
-
-    /// The same for two that are given to `f` for `i` and `j`, and meet only if that one brings them together.
-    fn clash_in(&mut self, f: &Traits, (i, brings): (Nth, Reasons), (j, keeps): (Nth, Reasons), at: Span) -> R<()> {
-        let joins = self.reasons(f, Not { does: Does::Hand, at: i, of: j })?;
-        if joins.contains(&ALWAYS) {
-            return self.clash(brings, keeps, at);
-        }
-        if joins.is_empty() {
-            return Ok(());
-        }
-        // Three things have to come together, and two of them are written down.
-        let (b, b_sure): (Reasons, Reasons) = brings.into_iter().partition(|r| r.of.is_some());
-        let (k, k_sure): (Reasons, Reasons) = keeps.into_iter().partition(|r| r.of.is_some());
-        let for_types = |all: &Reasons, of: &Reasons| all.iter().flat_map(|r| of.iter().map(|o| r.only(*o))).collect::<Reasons>();
-        self.clash(for_types(&b, &k_sure), joins.clone(), at)?;
-        self.clash(for_types(&k, &b_sure), joins.clone(), at)?;
-        self.clash(for_types(&for_types(&joins, &b_sure), &k_sure), always(), at)?;
-        self.clash(b, k, at)
     }
 
     /// Why a function that the variable `l` is could have the trait `t`.
@@ -721,32 +734,35 @@ impl<'g, 'a> Judge<'g, 'a> {
         let later = gives.all.iter().filter(|(t, r)| *t != Trait::Borrows && from_outside(r));
         let mut traits: BTreeSet<(Trait, Reason)> = later.filter_map(|(t, r)| Some((t.moved(n.into())?, *r))).collect();
         let (mut joins, mut left) = (BTreeSet::new(), BTreeMap::new());
-        for ((brings, keeps), at) in std::mem::take(&mut self.clashes) {
+        for ((brings, keeps, why), at) in std::mem::take(&mut self.clashes) {
             self.m.tick((brings.len() + keeps.len()) as u64)?;
             let (b_out, b_own): (Reasons, Reasons) = brings.into_iter().partition(from_outside);
             let (k_out, k_own): (Reasons, Reasons) = keeps.into_iter().partition(from_outside);
             let (b_own, k_own) = (self.by_parameter(own, &b_own)?, self.by_parameter(own, &k_own)?);
-            self.m.tick((b_own.len() * (k_out.len() + k_own.len()) + k_own.len() * b_out.len()) as u64)?;
-            // One of its own with one from around: it has a trait if that one is so.
+            let pairs = b_own.len() * (k_out.len() + k_own.len()) + k_own.len() * b_out.len();
+            self.m.tick((pairs * why.len()) as u64)?;
+            // One of its own with one from around: it has a trait if that one is so, or, if that is so anyway, if the two are brought together.
             for (mine, others) in [(&b_own, &k_out), (&k_own, &b_out)] {
+                let others: Reasons = others.iter().flat_map(|o| why.iter().map(|j| o.with(*j))).collect();
                 for ((_, taken, _), when) in mine {
                     traits.extend(others.iter().flat_map(|o| when.iter().map(|w| (*taken, o.only(*w)))));
                 }
             }
             // Two of its own: whoever calls it must not give it both. That is written down for two parameters of which one brings and the
-            // other one keeps, and otherwise the first one alone is enough.
+            // other one keeps, and otherwise the first one alone is enough. What brings them together is never a parameter of a lambda.
             for ((p, taken, b_brings), when) in &b_own {
                 for ((q, _, k_brings), when_k) in &k_own {
-                    let types = when.iter().map(|w| w.only(when_k.first().copied().unwrap_or(ALWAYS)));
+                    let types = when.iter().flat_map(|w| when_k.iter().map(|k| w.only(*k)));
+                    let reasons = types.flat_map(|t| why.iter().map(move |j| t.with(*j)));
                     match (b_brings, k_brings) {
-                        (true, false) if p != q => joins.extend(types.map(|w| (only(*p), only(*q), w))),
-                        (false, true) if p != q => joins.extend(types.map(|w| (only(*q), only(*p), w))),
-                        _ => traits.extend(types.map(|w| (*taken, w))),
+                        (true, false) if p != q => joins.extend(reasons.map(|r| (only(*p), only(*q), r))),
+                        (false, true) if p != q => joins.extend(reasons.map(|r| (only(*q), only(*p), r))),
+                        _ => traits.extend(reasons.map(|r| (*taken, r))),
                     }
                 }
             }
             if !b_out.is_empty() && !k_out.is_empty() {
-                left.entry((b_out, k_out)).or_insert(at);
+                left.entry((b_out, k_out, why)).or_insert(at);
             }
         }
         self.clashes = left;
@@ -815,8 +831,8 @@ impl<'g, 'a> Judge<'g, 'a> {
         let gives = self.value(body)?;
         let traits = self.traits_of(lvl(own), &gives, used)?;
         self.lambdas -= 1;
-        for ((brings, keeps), at) in std::mem::replace(&mut self.clashes, around) {
-            self.clash(brings, keeps, at)?;
+        for (clash, at) in std::mem::replace(&mut self.clashes, around) {
+            self.clash_if(clash, at)?;
         }
         self.loops = loops;
         self.leave(own);
@@ -1186,7 +1202,8 @@ impl<'g, 'a> Judge<'g, 'a> {
             }
             let brings = given.side(true);
             for (j, keeps) in keeping.iter().enumerate().filter(|(j, k)| *j != i && !k.is_empty() && !brings.is_empty()) {
-                self.clash_in(&f, (own, brings.clone()), (only(lvl(j)), keeps.clone()), at)?;
+                let joins = self.reasons(&f, Not { does: Does::Hand, at: own, of: only(lvl(j)) })?;
+                self.clash_if((brings.clone(), keeps.clone(), joins), at)?;
             }
         }
         if thread {

@@ -128,6 +128,11 @@ impl Why {
     fn and(self, only: Option<u32>) -> Why {
         Why { only: self.only.or(only), ..self }
     }
+
+    /// The same, if `other` is so too. If both are of something that is given, this one is enough.
+    fn or_else(self, other: Why) -> Why {
+        Why { given: self.given.or(other.given), only: self.only.or(other.only) }
+    }
 }
 
 type Reasons = BTreeSet<Why>;
@@ -240,6 +245,8 @@ struct Around {
     known: Known,
     /// Which two of its parameters it brings together.
     pairs: BTreeSet<(Nth, Nth, Why)>,
+    /// What was looked at by [`Walk::meet_if`] in it.
+    met: BTreeSet<(Reasons, Reasons, Reasons)>,
 }
 
 /// What was found in one body.
@@ -509,37 +516,59 @@ impl<'a, 'g> Walk<'a, 'g> {
     /// What brings something for the reasons `bs` could be given to what keeps it for the reasons `ks`. `say` is for the message if that is
     /// so whatever the parameters are.
     fn meet(&mut self, bs: &Reasons, ks: &Reasons, at: Span, say: &dyn Fn() -> Diag) {
-        let (mut bs, mut ks) = (Cow::Borrowed(bs), Cow::Borrowed(ks));
-        for i in (0..self.around.len()).rev() {
-            if bs.is_empty() || ks.is_empty() {
+        self.meet_if(bs, ks, &sure(), at, say);
+    }
+
+    /// The same for two that are given to something that brings them together for the reasons `hs`. Each three of these reasons are looked at
+    /// on their own, and what one says does not depend on what else there is. So the list is the least one in whatever order this is called.
+    fn meet_if(&mut self, bs: &Reasons, ks: &Reasons, hs: &Reasons, at: Span, say: &dyn Fn() -> Diag) {
+        if bs.is_empty() || ks.is_empty() || hs.is_empty() {
+            return;
+        }
+        // The same ones come again and again in a lambda that calls something often.
+        if bs.len() * ks.len() > 16 && !self.around.is_empty() && self.charge(bs.len() + ks.len() + hs.len()) {
+            let all = (bs.clone(), ks.clone(), hs.clone());
+            if !self.around.last_mut().is_some_and(|a| a.met.insert(all)) && ![bs, ks, hs].iter().all(|r| r.contains(&SURE)) {
                 return;
             }
-            // The innermost lambda of which something is a parameter. Those come last.
+        }
+        let (mut bs, mut ks) = (Cow::Borrowed(bs), Cow::Borrowed(ks));
+        for i in (0..self.around.len()).rev() {
+            // The innermost lambda of which something is a parameter. Those come last. What brings two together is never one of these.
             let own = Why::given(self.around[i].base, first_of(Does::Borrow).0);
             let (own_b, own_k) = (bs.range(own..).next().is_some(), ks.range(own..).next().is_some());
             if own_b || own_k {
                 let (mut b, mut k) = (bs.into_owned(), ks.into_owned());
                 let (b_, k_) = (b.split_off(&own), k.split_off(&own));
-                self.meet_inside(i, (&b_, &b), (&k_, &k));
+                self.meet_inside(i, (&b_, &b), (&k_, &k), hs);
+                if b.is_empty() || k.is_empty() {
+                    return;
+                }
                 (bs, ks) = (Cow::Owned(b), Cow::Owned(k));
             }
         }
         let mut wrong = false;
         for b in bs.iter() {
-            for k in ks.iter() {
-                if !self.charge(1) {
-                    return;
-                }
-                let of_type = k.only.or(b.only);
-                match (b.given, k.given, of_type) {
-                    (None, None, None) => wrong = true,
-                    (None, None, Some(t)) => _ = self.found.claims.entry(t).or_insert_with(|| Claim::of_type(t, at)),
-                    (Some(b), Some((k, not)), _) => self.found.limit(b, Some(With::Also(level(k), not)), at),
-                    (Some(one), None, _) | (None, Some(one), _) => self.found.limit(one, of_type.map(With::Type), at),
-                }
-                // Then no other one says more.
-                if b.given.is_some_and(|b| self.found.has(b)) {
-                    break;
+            'keeping: for k in ks.iter() {
+                for h in hs {
+                    if !self.charge(1) {
+                        return;
+                    }
+                    let of_type = k.only.or(b.only).or(h.only);
+                    let mut given = [b.given, k.given, h.given].into_iter().flatten();
+                    let one = given.next();
+                    // The same condition twice is one: something keeps if `f` brings two together, and `f` brings it to another one.
+                    match (one, given.find(|g| Some(*g) != one), of_type) {
+                        (None, _, None) => wrong = true,
+                        (None, _, Some(t)) => _ = self.found.claims.entry(t).or_insert_with(|| Claim::of_type(t, at)),
+                        // An entry has two conditions. Without the third one more is refused, not less.
+                        (Some(one), Some((l, not)), _) => self.found.limit(one, Some(With::Also(level(l), not)), at),
+                        (Some(one), None, _) => self.found.limit(one, of_type.map(With::Type), at),
+                    }
+                    // Then no other one says more.
+                    if b.given.is_some_and(|b| self.found.has(b)) {
+                        break 'keeping;
+                    }
                 }
             }
         }
@@ -550,7 +579,7 @@ impl<'a, 'g> Walk<'a, 'g> {
 
     /// The same where some are so because of a parameter of the lambda `i` around: then the lambda does something with what it is given.
     /// `own` and `rest`: the reasons that are of its parameters, and the others.
-    fn meet_inside(&mut self, i: usize, (own_b, rest_b): (&Reasons, &Reasons), (own_k, rest_k): (&Reasons, &Reasons)) {
+    fn meet_inside(&mut self, i: usize, (own_b, rest_b): (&Reasons, &Reasons), (own_k, rest_k): (&Reasons, &Reasons), hs: &Reasons) {
         let base = self.around[i].base;
         // What counts is only what may not be given for which parameter, and if that is a function of this kind.
         let short = |me: &mut Self, own: &Reasons| {
@@ -563,51 +592,31 @@ impl<'a, 'g> Walk<'a, 'g> {
             });
             with_types.filter(|w| !w.3.is_empty()).collect::<Vec<_>>()
         };
-        let (mut own_b, mut own_k) = (short(self, own_b), short(self, own_k));
-        // If the lambda does so to this parameter whatever else there is, no other reason says more.
-        let known = &self.around[i].known.all;
-        own_b.retain(|w| !known.contains(&(w.1, SURE)));
-        own_k.retain(|w| !known.contains(&(w.1, SURE)));
-        if !self.charge(own_b.len() * (rest_k.len() + own_k.len()) + own_k.len() * rest_b.len()) {
+        let (own_b, own_k) = (short(self, own_b), short(self, own_k));
+        let pairs_of = own_b.len() * (rest_k.len() + own_k.len()) + own_k.len() * rest_b.len();
+        if !self.charge(pairs_of * hs.len()) {
             return;
         }
         let Around { known, pairs, .. } = &mut self.around[i];
         for (own, rest) in [(&own_b, rest_k), (&own_k, rest_b)] {
+            let rest: Reasons = rest.iter().flat_map(|r| hs.iter().map(|h| r.or_else(*h))).collect();
             for (_, does, _, when) in own {
-                let why = rest.iter().flat_map(|r| when.iter().map(|w| Why { given: r.given, only: r.only.or(w.only) }));
-                known.all.extend(why.map(|w| (*does, w)));
+                known.all.extend(rest.iter().flat_map(|r| when.iter().map(|w| (*does, r.and(w.only)))));
             }
         }
         for (l, does, brings_b, when) in &own_b {
             for (m, _, brings_k, when_k) in &own_k {
-                let only = |w: &Why| Why { given: None, only: w.only.or_else(|| when_k.first().and_then(|k| k.only)) };
+                let types = when.iter().flat_map(|w| when_k.iter().map(|k| w.only.or(k.only)));
+                let why = types.flat_map(|t| hs.iter().map(move |h| SURE.and(t).or_else(*h)));
                 let (x, y) = (nth(l - base, false), nth(m - base, false));
                 // Who calls it must not give it both. If one parameter is both, or both are of one kind, the first one is enough.
                 match (brings_b, brings_k) {
-                    (true, false) if l != m => pairs.extend(when.iter().map(|w| (x, y, only(w)))),
-                    (false, true) if l != m => pairs.extend(when.iter().map(|w| (y, x, only(w)))),
-                    _ => known.all.extend(when.iter().map(|w| (*does, only(w)))),
+                    (true, false) if l != m => pairs.extend(why.map(|w| (x, y, w))),
+                    (false, true) if l != m => pairs.extend(why.map(|w| (y, x, w))),
+                    _ => known.all.extend(why.map(|w| (*does, w))),
                 }
             }
         }
-    }
-
-    /// What `bs` and `ks` say could meet if what is called brings together what it is given, and `hands` is why it does.
-    fn meet_if(&mut self, bs: &Reasons, ks: &Reasons, hands: Option<Reasons>, at: Span, say: &dyn Fn() -> Diag) {
-        let Some(hands) = hands.filter(|h| !h.contains(&SURE)) else { return self.meet(bs, ks, at, say) };
-        if hands.is_empty() {
-            return;
-        }
-        // Two conditions are enough.
-        let given = |all: &Reasons| all.iter().filter(|w| w.given.is_some()).copied().collect::<Reasons>();
-        let types = |all: &Reasons| all.iter().filter(|w| w.given.is_none()).map(|w| w.only).collect::<BTreeSet<_>>();
-        let only =
-            |all: &Reasons, types: &BTreeSet<Option<u32>>| all.iter().flat_map(|w| types.iter().map(|t| w.and(*t))).collect::<Reasons>();
-        let (b, k, type_b, type_k) = (given(bs), given(ks), types(bs), types(ks));
-        self.meet(&b, &k, at, say);
-        self.meet(&only(&b, &type_k), &hands, at, say);
-        self.meet(&only(&k, &type_b), &hands, at, say);
-        self.meet(&only(&only(&hands, &type_b), &type_k), &sure(), at, say);
     }
 
     /// Takes steps for going through `n` reasons. False if there are none left.
@@ -744,7 +753,7 @@ impl<'a, 'g> Walk<'a, 'g> {
         'g: 'a,
     {
         let base = self.scope.len();
-        self.around.push(Around { base, known: Known::default(), pairs: BTreeSet::new() });
+        self.around.push(Around { base, known: Known::default(), pairs: BTreeSet::new(), met: BTreeSet::new() });
         let loops = std::mem::take(&mut self.loops);
         let mut body = t;
         while let Term::Lam { mult, name, dom, body: inner, .. } = &**body {
@@ -923,8 +932,8 @@ impl<'a, 'g> Walk<'a, 'g> {
         for (i, k) in given.iter().enumerate().filter(|(_, k)| !k.nothing()) {
             let (bs, at) = (k.any(true), args[i].0.span());
             for (j, ks) in keeping.iter().enumerate().filter(|(j, ks)| *j != i && !ks.is_empty() && !bs.is_empty()) {
-                let hands = f.together(self.ck.params, nth(i, false), nth(j, false));
-                self.meet_if(&bs, ks, hands, at, &|| match k.is(Not::BORROW).is_empty() {
+                let hands = f.together(self.ck.params, nth(i, false), nth(j, false)).unwrap_or_else(sure);
+                self.meet_if(&bs, ks, &hands, at, &|| match k.is(Not::BORROW).is_empty() {
                     false => apart(k.of.as_deref(), at, name),
                     true => lends_to("this function", at).note(PART_THEM),
                 });
@@ -1136,7 +1145,7 @@ fn brought_together(name: &str, at: Span) -> Diag {
         format!("`{name}` gives this function one that borrows and one that keeps, and it could give the first to the second"),
     )
     .note("then what is borrowed would be kept after it is gone")
-    .note("hint: give it a function that is written here or has a name, in which the one that is kept does not use the one that borrows")
+    .note("hint: give it one in which the one that is kept does not use the one that borrows, and which does not give both together to a function that it read from somewhere or got itself")
 }
 
 fn given_on(name: &str, at: Span) -> Diag {
