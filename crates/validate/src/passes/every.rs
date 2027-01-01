@@ -366,7 +366,31 @@ impl World {
         let small = self.by(Whole::And, &a, mask);
         let (coin, few) = (self.d.below(2) == 0, self.d.below(20));
         let question = self.question();
-        match self.d.below(26) {
+        match self.d.below(29) {
+            26 | 27 => {
+                // Two rests that are mended, each some times, and something else.
+                let (one, two) = (self.of(&[3, 7, 60, 1440, 86400]), self.of(&[3, 24, 1440]));
+                let mended = |me: &mut World, a: &Known, d: u64| {
+                    let q = me.div(a, d);
+                    let (whole, zero) = (me.by(Whole::Mul, &q, d), me.constant(0));
+                    let r = me.whole(Whole::Sub, a, &whole);
+                    let less = me.ask(&r, &zero, Is::Less);
+                    // Not always what it takes.
+                    let more = me.by(Whole::Mul, &less, if few == 0 { 2 * d } else { d });
+                    me.whole(Whole::Add, &r, &more)
+                };
+                let (x, y) = (mended(self, &a, one), mended(self, &b, two));
+                let y = self.by(Whole::Mul, &y, if coin { k } else { k.wrapping_neg() });
+                let sum = self.whole(Whole::Add, &x, &y);
+                let sum = self.by(Whole::Add, &sum, few as u64);
+                if few < 10 { sum } else { self.whole(Whole::Add, &sum, &small) }
+            }
+            28 => {
+                // The lowest bits of a quotient.
+                let n = if few < 15 { small } else { a };
+                let q = self.div(&n, [3, 7, 100, 12][few % 4]);
+                self.by(Whole::And, &q, (1 << (k & 15)) - 1)
+            }
             0..=2 => {
                 // A factor that the number and what divides it have both.
                 let (g, d) = (self.of(&[2, 3, 10, 64]), self.of(&[1, 3, 7, 10]));

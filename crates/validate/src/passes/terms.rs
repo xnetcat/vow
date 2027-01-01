@@ -31,6 +31,8 @@ pub(crate) const NONE: T = T(u32::MAX);
 const LOW32: u64 = 0xffff_ffff;
 pub(crate) const HALF: u64 = 1 << 63;
 const NAN: u64 = 0x7ff8 << 48;
+/// Factors below this one are looked for in what a product is divided by.
+const SMALL_FACTOR: u64 = 64;
 
 /// What a term computes from others, where no rule says more of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -604,10 +606,12 @@ impl Terms {
                 let Some((n, up_to)) = self.parted(&s, m, most) else { continue };
                 // Then it is that as whole numbers, too.
                 if up_to.checked_mul(m).is_some() {
-                    // Factors of 2 may belong to what is divided.
-                    let found = (0..=m.trailing_zeros()).find_map(|j| {
-                        let n = self.scale(n, 1 << j);
-                        self.for_most(n, (m >> j).into(), k, up_to << j, most)
+                    // Some of its factors may belong to what is divided: those of 2, and a small one.
+                    let powers = (0..=m.trailing_zeros()).map(|j| 1 << j);
+                    let small = (3..SMALL_FACTOR).filter(|j| !j.is_power_of_two() && m % j == 0);
+                    let found = powers.chain(small).find_map(|j| {
+                        let n = self.scale(n, j);
+                        self.for_most(n, (m / j).into(), k, up_to * j, most)
                     });
                     if found.is_some() {
                         return found;

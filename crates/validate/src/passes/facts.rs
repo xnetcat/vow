@@ -404,27 +404,40 @@ impl Facts {
         })
     }
 
-    /// Of a number to which `by` is added only if it is in some span: `r + d * (r < 0)`.
+    /// Of a sum in which there are numbers to which something is added only if they are in some span, each of them some times:
+    /// `s * (r + d * (r < 0))`, and others.
     fn mended(&self, t: &Terms, x: T, deep: u32) -> Option<Span> {
         let deep = deep.checked_sub(1)?;
         let s = t.sum_of(x);
-        s.parts().iter().find_map(|&(q, by)| {
-            let Node::In(y, lo, len) = t.node(q) else { return None };
-            // What is left without the question is what the question is about.
-            let of_y = t.sum_of(y);
-            if s.parts().len() != of_y.parts().len() + 1 || !of_y.parts().iter().all(|(p, by)| s.factor(*p) == *by) {
-                return None;
+        let mut left = s.parts().to_vec();
+        let mut sum: Option<Span> = None;
+        for &(q, by) in s.parts() {
+            let Node::In(y, lo, len) = t.node(q) else { continue };
+            if !left.contains(&(q, by)) {
+                continue;
             }
+            // What the question is about is there, too, all of it as often.
+            let of_y = t.sum_of(y);
+            let factor = |p: T| left.iter().find(|(x, _)| *x == p).map_or(0, |(_, by)| *by);
+            let Some(times) = of_y.parts().first().and_then(|(p, by)| (factor(*p) as i64).checked_div(*by as i64)) else { continue };
+            let times = times as u64;
+            if times == 0 || !of_y.parts().iter().all(|(p, by)| factor(*p) == by.wrapping_mul(times)) {
+                continue;
+            }
+            left.retain(|(x, _)| *x != q && of_y.parts().iter().all(|(p, _)| p != x));
             let is = self.span_of(t, y, deep);
             let (yes, no) = (Span { lo, more: len - 1 }, Span { lo: lo.wrapping_add(len), more: len.wrapping_neg() - 1 });
-            let k = s.k.wrapping_sub(of_y.k);
-            let yes = is.meet(yes).map(|y| y.plus(Span::one(k.wrapping_add(by))));
-            let no = is.meet(no).map(|n| n.plus(Span::one(k)));
-            match (yes, no) {
-                (Some(yes), Some(no)) => rule!(Some(yes.join(no))),
-                (one, other) => rule!(one.or(other)),
-            }
-        })
+            let without = Span::one(of_y.k.wrapping_neg().wrapping_mul(times));
+            let yes = is.meet(yes).map(|y| y.times(times).plus(without).plus(Span::one(by)));
+            let no = is.meet(no).map(|n| n.times(times).plus(without));
+            let both = match (yes, no) {
+                (Some(yes), Some(no)) => rule!(yes.join(no)),
+                (one, other) => rule!(one.or(other)?),
+            };
+            sum = Some(sum.map_or(both, |s| s.plus(both)));
+        }
+        let first = sum?.plus(Span::one(s.k));
+        rule!(Some(left.iter().fold(first, |s, (p, by)| s.plus(self.span_of(t, *p, deep).times(*by)))))
     }
 
     /// Of `x - y`, which has the numbers that comparisons of both leave.
@@ -735,14 +748,6 @@ impl Facts {
     /// `x`, or if it is a product that is a quotient of the numbers that are possible here, that one.
     pub(crate) fn quotient(&self, t: &mut Terms, x: T) -> T {
         let most = |t: &Terms, x: T| self.span(t, x).unsigned().1;
-        // The sign of one.
-        if let Some(q) = not(t, x) {
-            if let Node::In(q, 0, HALF) = t.node(q) {
-                if matches!(t.node(q), Node::Op(Op::Div | Op::ShrU, _)) && self.span(t, q).not_negative() {
-                    return rule!(ZERO);
-                }
-            }
-        }
         match t.node(x) {
             Node::Op(Op::ShrU | Op::ShrS | Op::HighS, [q, k, _]) => {
                 // `n / d / 2^k`
@@ -761,8 +766,18 @@ impl Facts {
                 None => x,
             },
             // What is left of a division.
-            Node::Plus(..) => {
+            Node::Plus(..) | Node::Off(..) => {
+                // And its sign, which is none here.
                 let sum = t.sum_of(x);
+                let is_sign = |q: T| match t.node(q) {
+                    Node::In(q, 0, HALF) => matches!(t.node(q), Node::Op(Op::Div | Op::ShrU, _)) && self.span(t, q).not_negative(),
+                    _ => false,
+                };
+                if let Some((q, by)) = sum.parts().iter().copied().find(|(q, _)| is_sign(*q)) {
+                    let rest = t.add_times(x, q, by.wrapping_neg());
+                    let rest = t.plus(rest, by);
+                    return rule!(self.quotient(t, rest));
+                }
                 let part = sum.parts().iter().find(|(p, _)| matches!(t.node(*p), Node::Op(Op::Div, _))).copied();
                 match part {
                     Some((p, by)) => match self.quotient(t, p) {
@@ -777,6 +792,20 @@ impl Facts {
             }
             _ => x,
         }
+    }
+
+    /// The lowest bits of a quotient `n / d`, where `m` has them, as a sum: `n / d - 2^k * (n / d / 2^k)`.
+    fn lowest_bits(&self, t: &mut Terms, q: T, m: u64) -> Option<T> {
+        let Node::Op(Op::Div, [n, d, _]) = t.node(q) else { return None };
+        let d = t.is_constant(d).filter(|d| *d > 0 && *d <= 1 << 31 && m & m.wrapping_add(1) == 0 && m < 1 << 31)?;
+        if !self.span(t, n).not_negative() {
+            return None;
+        }
+        let d = t.constant(d * (m + 1));
+        let q = self.quotient(t, q);
+        let next = t.div(n, d);
+        let next = self.quotient(t, next);
+        rule!(Some(t.add_times(q, next, (m + 1).wrapping_neg())))
     }
 
     /// `x` in the form that it has with all that is known here.
@@ -895,7 +924,10 @@ impl Facts {
                 match op {
                     Op::And => match constant {
                         Some(m) if m & m.wrapping_add(1) == 0 && self.span(t, a).within(Span::up_to(m)) => rule!(a),
-                        Some(m) => t.and_const(a, m),
+                        Some(m) => match self.lowest_bits(t, a, m) {
+                            Some(x) => x,
+                            None => t.and_const(a, m),
+                        },
                         None => t.and(a, b),
                     },
                     Op::ShrU | Op::ShrS | Op::HighS => {
