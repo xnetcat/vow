@@ -256,7 +256,7 @@ The comparison with the second checker found four mistakes before anybody used t
 - **A function that comes back.** `fn f(ref s: Str) -> (n: i64) -> i64 { fn(n) => Str.len(s) }`: the `fn` counted as one more parameter of `f`, and a parameter's body may borrow. Now `tt.At.params` counts the parameters that have a name.
 - **A call without all its arguments** kept a function that borrows: the borrow ended with the call, and the result still had it. `tt.whole` asks for all arguments now.
 - **`ref` on a parameter that is copied**, which the language refuses in a declaration (`E2029`): `tt.lends_well`.
-- **Marks at a `match`.** With `(ref x: i64) -> i64` written at the `match`, its value was taken for an `(x: i64) -> i64`. Nothing false follows, since a number is lent as it is given, but the second checker asks for the same type there: `tt.until_case`. Only the third seed of the long run had it.
+- **Marks at a `match`.** With `(ref x: i64) -> i64` written at the `match`, its value was taken for an `(x: i64) -> i64`. Nothing false follows, since a number is lent as it is given, but the second checker asks for the same type there: `tt.until_case`. In proofs the checker took it before it knew ownership, too, and no long run had found it. Only the third seed of this one did.
 
 A fifth was in the file and not in the rules. `vow core` wrote the mark of `ref(b)` over the one that `b` had, so a declaration with an owned `b`, which both checkers in Rust refuse, came out as another one, which is right. The parser makes no such declaration. It is written as one that lends from
 nothing now, and is not judged.
