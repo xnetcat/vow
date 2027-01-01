@@ -1,5 +1,5 @@
 // Written by `vow fetch`. Do not edit.
 lock 1
-path posix "../posix" version 0.4.0 deps
-path vdiff "../vdiff" version 0.4.0 deps posix walk
-path walk "../walk" version 0.4.0 deps
+path posix "../posix" version 0.5.0 deps
+path vdiff "../vdiff" version 0.5.0 deps posix walk
+path walk "../walk" version 0.5.0 deps

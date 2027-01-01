@@ -1,5 +1,59 @@
 # Changelog
 
+## 0.5.0 (2 January 2027)
+
+`vow check` refuses every program we know of that uses a text after it was freed. In 0.4.0 two kinds could pass it and were refused only by `vow build`: a function that borrows and leaves generic code inside another value, and one that is kept in a
+`fun.Proc`, by a thread or in a channel. Both checkers look for them now, each on its own.
+
+`vow build`, `vow run` and `vow test` check what the optimiser did: each function is compared with what it was before, for all native targets. This makes a build about 5 to 10 % slower. Not compared are the first step, which inlines and
+simplifies, and loops that were made to work on several numbers at once (`docs/internals/validate.md`).
+
+Functions that change a vector many times in a row can be checked, and `apps/vcheck`, the checker written in Vow, judges procs and loops.
+
+Programs that `vow build` accepts with 0.4 need no change, but for three rare forms that are listed below.
+
+### What has to be changed in a program from 0.4
+
+- `vow check` asks generic code whether it could keep a function that borrows, or one that waits for more and holds a text, behind its `T`. A declaration that makes such a call is refused with `E2509` where it gets a type
+  with a function in it: `keep((n: i64) -> i64, ..)` for a `keep` that calls its `k: (f: (n: i64) -> i64) -> T` with a lambda that borrows. It could call that after the text was freed. Let the call give a value that is no
+  function, or write the code for the function type. Refused in the generic code itself are such a call inside of a lambda that has the type as its own parameter, in a loop with a type as its variable, and with a type from a
+  field, and the name of such a declaration as an argument. `vec.fold(i64, (n: i64) -> i64, v, ..)`, whose result is called at once, is refused like the same with a `let`.
+  A `compile fn` from a function that takes all types to one that does not is `E2720`. `fun.call` and `fun.run` in generic code ask for a type that is no function, too.
+  Only proofs can meet this: code that runs with such types could not be built before either. Nothing in the library, the examples and the apps had to change.
+- `vow check` refuses a call that gives a function which borrows to a declaration that keeps it (`E2521`): in a `fun.Proc` or `fun.Once`, for a thread, in a channel, behind a lock, or through others that do. Before, only
+  `vow build` and `vow run` did. Three things that could be built are refused now. No program of ours has one:
+  - Inside a lambda, a call of a parameter of that lambda with both a function that borrows and one that keeps: `fn(h) => h(fn(n) => n + Str.len(s), keep)`. Call the two apart, or offer both with a `service` and `provide`.
+    A parameter of a declaration can be called so, but then the declaration can't be given on as a value.
+  - A declaration that is wrong in this way and that nothing calls. `vow build` left it out.
+  - A declaration with a parameter that gets two others, `proc h(x: .., body: .., k: ..) -> i64 { body(x, k) }`, called with an `x` that borrows and a `k` that keeps, also if this `body` does not give the one to the other.
+  In all other cases give what is kept its own copy, or let it take what it needs as its environment (`docs/LANGUAGE.md` 5.7).
+- A function in a data value, a vector or the variable of a loop may not be one that borrows or keeps, also where the program puts it there by way of another function. Such programs could not be built either (`E3003`).
+- `compile fn g = f` is `E2720` if `g` keeps a function that `f` only calls.
+
+### The language and its checkers
+
+- The known gap of 0.4.0 is closed, as far as we know: a function that borrows does not get out of a call behind a type that the code does not see, in `vow check` too. This holds for a field of a data type, for a type that is
+  computed, given in part or an axiom, for functions that hand it on, for `fun.call` and `fun.run`, and for a `compile fn`. Both checkers ask for it, each on its own. A generic function that cannot do this harm takes a function type as
+  before. `docs/internals/hidden.md` has the rule and why it is enough.
+- A lambda with a name that borrows a text can give a value with a function in it that borrows nothing. It was `E4107`, a disagreement of the two checkers.
+- A lambda that mentions a borrowed text only in a `ghost let` or a ghost argument does not borrow it.
+- `k((n: i64) -> i64, s)` with a `k: (ghost R: Type, a: Str) -> R` is `E2509`. Only the second checker saw this, and the message said that the two disagree.
+- `a + b` with two `f32` says that the operators on them end with a dot, `+.`, as it does for `f64`. It advised to write an instance of `std.Add`, which does not help.
+- `vow check` finds a function that is kept longer than what it borrows. Nothing has to be written for it: both checkers find for each declaration which functions it may not be given, each on its own, and the second one believes nothing of
+  what the first one found. Before, a program could pass `vow check` and be refused by `vow build`. `docs/internals/hidden.md` has the rule, why it is enough, and which right programs it refuses.
+- `k((n: i64) -> i64, fn(n) => n, 1)` with a `k: (ghost R: Type, a: R) -> R` is right, and no internal error `E2549` any more. The same for a `T` that is a function which takes an owned text, and for a type that is computed.
+- A function that changes records in a vector several times in a row, each from what the change before left, is checked. After four changes or so it was `E2038: gave up after 20000000 steps`. Sixteen changes of
+  records with 8 fields take 217,000 steps in the kernel and 122,000 in the second checker.
+- The checker in Vow, `apps/vcheck`, judges procs and loops. It is proved to follow written rules for statements, tests, loop variables and their conditions, `continue` and `break`, and what a loop takes from outside. Of the 11,917 procs with a body in `examples/` it proves 6,390.
+  2,661 more have types and ownership that follow the rules, and say that they end for a reason that the file does not have: they are `not judged`. `vow check` does not use this checker.
+- The checker in Vow takes a data type whose argument is a name with a computed type, such as `Box(T())` after `fn K() -> Type(1) { Type }` and `fn T() -> K() { i64 }`. It was refused.
+
+### The compiler and the tools
+
+- `vow build`, `vow run` and `vow test` compare each function in front of the passes of the optimiser with what goes to the register allocator, for all native targets. A function that the check cannot follow is made again with
+  fewer passes; one where something is not the same after that ends the build with `E4120` (`docs/internals/validate.md`). A function that is too large for the comparison is built with the fewest passes, and a note of `vow build` and `vow run` on stderr says so
+  (`not_compared` in `--json`). `vow build --counts` says how many functions were compared and which have fewer passes, and why; `--no-validate` turns it off.
+
 ## 0.4.0 (1 January 2027)
 
 Vow makes programs for two more systems, FreeBSD and Windows on ARM64, and whole programs as components of WASI 0.2. On Windows a program can call C and be called from C. `sort.vec(v)` and `ordmap.new(Str, i64)` find the
