@@ -336,6 +336,7 @@ fn fn_decl(kind: FnKind, name: &str, ps: Vec<P>, ret: N, body: N) -> Decl {
     let body = body.core(&mut scope);
     Decl::Fn(FnDecl {
         assumes: Vec::new(),
+        limits: Vec::new(),
         kind,
         name: name.into(),
         params,
@@ -361,6 +362,7 @@ pub fn func_dec(name: &str, ps: Vec<P>, ret: N, measure: N, body: N) -> Decl {
     let body = body.core(&mut scope);
     Decl::Fn(FnDecl {
         assumes: Vec::new(),
+        limits: Vec::new(),
         kind: FnKind::Total,
         name: name.into(),
         params,

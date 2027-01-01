@@ -1,4 +1,4 @@
-# Functions behind type variables
+# Functions that could outlive what they borrow
 
 A lambda may borrow a text, and nobody may call it after the text was freed (rule 9 of [`LANGUAGE.md`](../LANGUAGE.md#72-the-rules), 7.2).
 Where the result of a call is a function one sees it. In generic code it may be a `T`:
@@ -13,9 +13,12 @@ fn keep(ghost T: Type, k: (f: (n: i64) -> i64) -> T, use: (x: T) -> i64) -> i64 
 proc main() -> i64 { keep(i64, fn(f) => f(1), fn(x) => x) - 2 }
 ```
 
-With `(n: i64) -> i64` for `T` and `fn(f) => f` for `k`, `r` is the lambda, and `use` reads `s` after it was freed. This page says what the
-checkers do about that, and why it is enough. The code is `crates/kernel/src/hidden.rs` and `returned.rs`, and, written on its own,
+With `(n: i64) -> i64` for `T` and `fn(f) => f` for `k`, `r` is the lambda, and `use` reads `s` after it was freed. The first half of this page
+says what the checkers do about that, and why it is enough. The code is `crates/kernel/src/hidden.rs` and `returned.rs`, and, written on its own,
 `crates/recheck/src/hidden.rs` and `own.rs`.
+
+The function that is called can also keep the lambda without giving it back, in a `fun.Proc` or for a thread. That is the second half,
+[What a function keeps](#what-a-function-keeps). The code is `kept.rs` in both crates.
 
 ## The rule
 
@@ -127,25 +130,129 @@ Rule 2 trusts a declaration because its own body went through the rules. This is
   no function. `what_is_known_of_each_builtin` in `crates/recheck/tests/hidden.rs` calls each of the library with a `T`, and fails when one is new
   that gives a `T` or is given a function.
 - **Builtins that are given a function**: `fun.new` and `fun.once` keep it, and give a `fun.Proc` or a `fun.Once`. `task.threads` gives `Unit`. A function
-  that borrows is refused as their argument. A declaration around them can hand it on, and the build looks at that.
+  that borrows is refused as their argument. For a declaration around them that hands it on see below.
 - **Externs** are never trusted. Programs with one that gives a function or a `T` are not built (`E3014`), so nothing is lost.
 - **Axioms** are never trusted, as a function or as a type. A call of one has the number of arguments that its type shows. No program runs one (`E3008`).
 - **Constructors** keep all that they are given. Their value is of a data type and no function itself, which is enough for 2. A function that borrows
   is refused as their argument.
 - **`compile fn`** lets `g` run where a program says `f`, and callers were asked for what `f` assumes. So each assumption of `g` has to be one of `f`
-  (`E2720`, `E2721`), for the same parameter and at least as strong. With a second lemma about `g` the same holds once more.
+  (`E2720`, `E2721`), for the same parameter and at least as strong, and so has each entry of the list of what it may not be given (below). With a second lemma about `g` the same holds once more.
 - **What the compiler writes** has a body, and it is checked like one that somebody wrote: what a `derive` makes and the members of an instance.
 - **`provide`** gives lambdas names with `let`, and the procs in it are given these as arguments. So 1 and 2 are asked as everywhere.
 - **`spawn`** starts a call, of which 1, 2 and 4 are asked. Its result is `Unit`.
 - **Lemmas** that the kernel makes (`f.unfold`) are proofs, and do not run.
 - **A member of a group** that is not checked yet is trusted while the others are checked. If its own body is wrong the whole group is refused.
 
-## What stays with the build
+## What a function keeps
 
-The function that is called can keep what it is given without giving it back: in a `fun.Proc`, for a thread, in a channel, behind a lock. Its type
-does not say so. `vow check` accepts that. A program is only built with every function argument known
-([`kept.rs`](../../crates/lower/src/kept.rs)): one that borrows and is kept is `E2521`, and functions in a channel or behind a type that is not
-known are `E3003`.
+```vow
+import "std/fun.vow";
+
+proc nothing(u: Unit) -> Unit { Unit.unit }
+proc keep(f: proc(n: i64) -> i64) -> fun.Proc(i64, i64) {
+  fun.new(Unit, i64, i64, Unit.unit, proc(ref e: Unit, n: i64) => f(n), nothing)
+}
+```
+
+`keep(proc(n: i64) => n + Str.len(s))` is wrong, and nothing in the type of `keep` says so. So a declaration has a second list,
+`FnDecl::limits`: which functions may not be given for its parameters. For `keep` that is one that borrows, for `f`.
+
+### What counts about a function
+
+A function value *borrows* as above. Four more things count for a function that takes functions. The first three are each for one of its parameters:
+
+- It *keeps* what it is given there: it stores it, lets a thread have it, or gives it to another function that keeps it.
+- It *lends* there: it gives a function that borrows to the one that it is given, as `lent` does, or to that one a function that lends to it.
+- It *gives a keeper* there: it gives a function that keeps to the one that it is given, as `proc(body) => body(keep)` does.
+- It *brings together* what it is given at two places: `fn(f, k) => k(f)`. It may not get one that borrows or lends at the one and one that keeps or gives a keeper at the other.
+
+`fn lent(k: (f: (n: i64) -> i64) -> i64) -> i64 { let s = Str.from_i64(3); let r = k(fn(n) => Str.len(s) + n); Str.drop(s); r }`
+
+This is what can go wrong, and we say that two such things *meet*:
+
+| What is given | To what |
+|---|---|
+| a function that borrows | one that keeps what it gets there |
+| a function that keeps what it gets at `q` | one that lends there, in the place `q` |
+| a function that lends at `q` | one that gives a keeper there, in the place `q` |
+
+Parameters are counted over all arrows: of `(a: A) -> (b: B) -> C` `b` is the second. A function with three parameters that was given
+one has what is left. Those from number 64 on are not told apart. A place inside a place inside a place is not told apart either.
+
+### The rules
+
+Both checkers walk through each body and know of each function in it a set of reasons for which it does one of these: in any case; if what is
+given for the parameter `p` of the declaration, or of a lambda around, does; and only if the type given for `T` is that of a function.
+
+1. **A parameter** does what is given for it, as far as its type allows. One that takes no function keeps nothing. Behind a `T` there may be more parameters.
+2. **Stored** is what is a field of a value, an argument of a builtin or an extern, a variable of a loop, or what is matched. A function there may
+   do none of these. So one that is read from somewhere does none.
+3. **A lambda** borrows what it mentions. If in its body two things meet, of which one depends on its own parameter, then it keeps, lends or gives a keeper there. If both do,
+   on two parameters, it brings these together.
+4. **A call of a function that is not known** (a parameter, a field, what another call gave): what it is given for a parameter may not meet what it does
+   there. If it is given one that borrows or lends, and another one that keeps or gives a keeper, it could bring the two together. This is refused, but for two cases.
+   A parameter of the declaration itself: then the list says that what is given for it may not do so. And a lambda or a declaration of which the walk has seen that it does not.
+5. **A call of a declaration**: what its list says. An entry names a parameter, what may not be given for it, and can have a
+   condition: only if a type is that of a function, or only if what is given for another parameter does something, too.
+6. **A result** has what the function and all arguments of the call have, as far as its type allows, and at any place, for an argument can come back within another function.
+   An entry for one parameter more than there are says what the result does on its own.
+7. **A thread** is given nothing that borrows, neither as what it calls nor as an argument.
+
+Whether something brings two together is looked up only where it is called or given to a declaration. It is not followed through results, data or the parameters of a lambda: there the answer is that it could.
+
+### The least list
+
+A *way* in which two things meet is three reasons: one for which the first brings something, one for which the second keeps it, and one for which the two are brought together, which
+mostly is so in any case. Where there are several reasons for one of the three, there is a way for each. In `body(x, proc(f) => { keep(f); k(f) })` the lambda keeps `f` in any case and if `k` keeps. So there are two
+ways: `x` borrows and `body` brings the two together, and `x` borrows, `k` keeps and `body` brings the two together.
+
+Each way says one thing, and it does not matter which other ways there are:
+
+- **In a lambda with one of its parameters** in it: what the lambda does (3). The reason for that is what is left of the way. With two of its parameters that is why the two are brought
+  together. So `proc(exec, later) => body(exec, later)` brings together what `body` does, and a wrapper around `with_tx` asks the same of its own `body`.
+- **Without a condition**: the program is wrong (`E2521`).
+- **With one that is a type**: the declaration assumes that it is no function.
+- **With one that is of a parameter**: an entry for it, with the type as its condition, if there is one. The same condition twice is one: in `b(fn(n) => Str.len(s) + n, proc(f) => b(f, keep))` the second function keeps if `b` brings two together, and `b` gets it with one that borrows.
+- **With more of parameters**: an entry for the first two, in the order *brings*, *keeps*, *brings together*. Where only one can be written down, as in a lambda, it is the first one. What is left
+  out makes that more is refused, not less.
+
+The least list has all that the ways say and nothing else, but for entries that follow from another one. A declaration in a group uses the lists of the others, and its own. More entries there
+make more ways, and never fewer, for no rule says *unless*. So there is one least list for each of them, in whatever order bodies, branches and members are looked at, and the kernel finds it by going
+around until no list gets longer. An entry with 64 conditions of one kind or more has none.
+
+The second checker makes the same ways with its own code. It asks of a list that for each way there is an entry with no more conditions than this way has. That is enough, and it is so for the least list, and for each that forbids more.
+
+A checker may skip a way only if it says what another one says. It was a mistake to skip "if `k` keeps" because the lambda keeps in any case: with a third reason the two say different entries.
+
+Each way is a step, in both checkers, and there are at most as many as for everything else (`E2038`). Both keep sets of reasons, and look at the same three sets once in each lambda.
+
+The second checker takes the list for a claim. If a way is not in it, that is `E4107`. It first takes the
+types of parameters as they are written. If the list falls short by these, it computes them and judges the body once more: `n: Number` with
+`fn Number() -> Type { i64 }` is no function, and nothing is asked of it.
+
+### Why this is enough
+
+Look at a run of a program, and at what each function value really does, in the sense above, with what the variables that it mentions really
+are. We claim: nothing ever meets. Then no function that borrows is stored, or given to a thread. So it is there only as an argument or the value
+of a `let`, and the first half says that it is gone with the call.
+
+Take the first step at which two things meet. It is in the body of a declaration or of a lambda, at a call or where something is stored.
+
+- What the walk knew of both is true of them, or more than what is true: a parameter is what was given for it (1), what was read has nothing, because
+  storing it was an earlier step (2), what a call gave is made of what went into it (6), and the rest was written there.
+- So the walk saw that the two can meet, and for which parameters. If for none, the declaration was refused. If for a parameter of a declaration, the
+  list says it, and whoever called it was asked (5). If for one of a lambda, the lambda has this property (3), and whoever called it was asked (4), or it was called by the one who
+  wrote it, which is the same. If for two different parameters of a lambda, the lambda brings them together (3). Whoever called it gave it both, and this is refused (4), unless he saw
+  the lambda, which then says so, or it is a parameter of his declaration. Then his list says so, and whoever gave the lambda for it was asked (5).
+- Whoever called had then two things that meet already at the call, and the call was an earlier step. There is no such step.
+
+What has no body is a step that nobody walks through. Therefore builtins keep everything that could be a function. Only three do not, and each
+checker has its own list of these: `fun.call` and `fun.run` give their argument to a function that was stored, which does nothing of the three (2), and
+`task.threads` waits until its threads have ended. `what_is_known_of_each_builtin` fails when a new builtin takes a function. Until somebody has looked at it, both checkers refuse what borrows there.
+
+Types are only used to leave something out: a number keeps nothing. That is right for the reasons of the first half, and where a type is open, there is a condition on it.
+
+The build still looks on its own ([`kept.rs`](../../crates/lower/src/kept.rs)). It knows every function argument, and refuses with the same `E2521`.
 
 ## Right programs that are refused
 
@@ -158,10 +265,32 @@ known are `E3003`.
 - An axiom as such a type, also if it is equal to `i64`, and `D(a)` where another argument would bring a function.
 - A `compile fn` from a function that assumes nothing to one that does, also if all its callers use numbers.
 - A type with more than 10,000 parts. The message says so.
+- A function in a data value, a loop or a vector that borrows, keeps or lends, also if nothing bad comes of it: `k(Hold.hold(f))` with a `k` that only calls it. These are not built
+  (`E3003`).
+- A call of a parameter **of a lambda** with one function that borrows and another one that keeps, if what is given for it does not bring them together:
+  `outer(fn(h) => h(fn(n) => Str.len(s) + n, keep))`. The same for a function that was read from somewhere or that a call gave. Call them
+  apart, or offer both with a `service` and `provide`. A parameter of a declaration is accepted, as in `proc with_tx(f: .., body: proc(exec: .., later: ..) -> i64) -> i64 { body(f, keep) }`.
+- Such a `with_tx` as a value, `outer(with_tx)`: who gets it could give it any `body`.
+- What three conditions together would allow and two do not: `proc h(x: .., body: .., k: ..) -> i64 { body(x, k) }` may not be given an `x` that borrows together with a `k` that keeps, also if this `body` does not
+  bring them together.
+- Code that is never reached, such as a proc that nothing calls. The build leaves it out. Both checkers judge every declaration.
 
 ## How it was tried
 
-`crates/recheck/tests/hidden.rs` makes random generic programs, all well typed, in which functions that borrow are handed on behind types that the
-code between does not know. Each is run by a small interpreter that knows which texts were freed. In 90,000 of them none that
-reads or frees such a text was accepted by either checker; 26,000 were of this kind. `hidden.txt` has 266 programs by hand. Those that are
+`crates/recheck/tests/hidden.rs` makes random programs, all well typed, in which functions that borrow are handed on behind types that the
+code between does not know. In half of them there are also things that keep a function, functions of their own that hand on, wrap and keep, and
+loops. Each is run by a small interpreter that knows which texts were freed, and calls in the end what was kept. In 900,000 none that reads or frees such a text
+was accepted by either checker; 263,000 were of this kind. Those were made before *gives a keeper* and *brings together* were told apart; 200,000 after that gave the same result.
+
+These did not often have a function that does something in any case and also if another one does, and in that the two checkers said different things (`E4107`), which was found by reading. A third kind of
+programs is made of such bodies, in both orders and in groups, and of functions like `with_tx` and wrappers around them. They are compared for each declaration. Before the repair one of 30 showed the mistake. In 225,000 none did
+after it, and none that reads or frees what is gone was accepted. `hidden.txt` has 406 programs by hand. Those that are
 refused are accepted when the function borrows nothing, where there is such a form.
+
+`crates/lower/tests/kept.rs` makes programs that can be built, and compares the checker with the build, which follows each function to where it is used. In 40,000 the checker
+accepted none that the build refuses. It refused 234 of 18,028 that could be built (1.3 %). Of those in which functions take functions that take functions it is 2 %, and nine of ten of these are
+a call of a parameter of a lambda, as above.
+
+One mistake no random program found, for none has two types: if something is so for either of two types, a pair in a lambda had only the first one as its condition, in both checkers. `hidden.txt` has the program ("if the second of two types is that of a function").
+
+These tests found a mistake in an earlier version of rule 6: the result of `ap(f, x)` kept its second argument where it keeps the first one.

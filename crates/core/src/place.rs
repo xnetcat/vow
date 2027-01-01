@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use crate::decl::{Assumed, AxiomDecl, CtorDecl, DataDecl, Decl, ExternDecl, FnDecl, Param, RecDecl, TypeConstDecl};
+use crate::decl::{Assumed, AxiomDecl, CtorDecl, DataDecl, Decl, ExternDecl, FnDecl, Limit, Param, RecDecl, TypeConstDecl};
 use crate::diag::Span;
 use crate::term::{Arm, LoopVar, Motive, Rounds, Term, TermRef};
 
@@ -68,6 +68,7 @@ fn function(f: &FnDecl, to: To) -> FnDecl {
         decreases: f.decreases.as_ref().map(|t| term(t, to)),
         span: to.of(f.span),
         assumes: f.assumes.iter().map(|a| Assumed { at: to.of(a.at), ..*a }).collect(),
+        limits: f.limits.iter().map(|l| Limit { at: to.of(l.at), ..*l }).collect(),
         ..f.clone()
     }
 }

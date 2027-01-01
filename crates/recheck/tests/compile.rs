@@ -31,6 +31,14 @@ fn eight.other() -> i64 { 4 + 4 }
 const KEEPS_FOR_CALLS: &str = "fn t(ghost T: Type, k: (f: (n: i64) -> i64) -> T, use: (x: T) -> i64) -> Eq(i64, calls(T, k, use), keeps(T, k, use)) { refl(i64, calls(T, k, use)) }";
 const CALLS_FOR_KEEPS: &str = "fn t(ghost T: Type, k: (f: (n: i64) -> i64) -> T, use: (x: T) -> i64) -> Eq(i64, keeps(T, k, use), calls(T, k, use)) { refl(i64, calls(T, k, use)) }";
 
+/// `stores` may not be given a function that borrows, and callers of `asks` are not asked for that.
+const STORES_FOR_ASKS: &str =
+    "type Box { box(f: (n: i64) -> i64) } fn stores(f: (n: i64) -> i64) -> i64 { match Box.box(f) { box(g) => g(1) } } \
+    fn asks(f: (n: i64) -> i64) -> i64 { f(1) } fn t(f: (n: i64) -> i64) -> Eq(i64, asks(f), stores(f)) { refl(i64, asks(f)) }";
+const ASKS_FOR_STORES: &str =
+    "type Box { box(f: (n: i64) -> i64) } fn stores(f: (n: i64) -> i64) -> i64 { match Box.box(f) { box(g) => g(1) } } \
+    fn asks(f: (n: i64) -> i64) -> i64 { f(1) } fn t(f: (n: i64) -> i64) -> Eq(i64, stores(f), asks(f)) { refl(i64, asks(f)) }";
+
 /// Whether the second checker takes the last declaration of `src` when it says `compile`.
 fn takes(lemma: &str) -> Result<(), &'static str> {
     let (mut g, mut env, mut rc) = (Globals::with_builtins(), Env::new(), Rechecker::new());
@@ -57,6 +65,7 @@ fn only_one_function_for_another() {
     assert_eq!(takes("fn t(a: i64, b: i64) -> Eq(i64, two(a, b), owt(a, b)) { auto }"), Ok(()));
     assert_eq!(takes("fn t() -> Eq(i64, eight(), eight.other()) { auto }"), Ok(()));
     assert_eq!(takes(CALLS_FOR_KEEPS), Ok(()));
+    assert_eq!(takes(ASKS_FOR_STORES), Ok(()));
     for lemma in [
         "fn t(n: i64) -> i64 { n }",
         "fn t(n: i64) -> Eq(i64, n, n) { auto }",
@@ -73,6 +82,7 @@ fn only_one_function_for_another() {
         "fn t(ghost s: Str) -> Eq(i64, given(s), lent(s)) { auto }",
         "fn t() -> Eq(i64, EIGHT, eight()) { auto }",
         KEEPS_FOR_CALLS,
+        STORES_FOR_ASKS,
     ] {
         assert_eq!(takes(lemma), Err("E2721"), "{lemma}");
     }

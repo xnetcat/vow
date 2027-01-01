@@ -738,6 +738,7 @@ mod tests {
             kind: Kind::BuiltinFn { arity: 1 },
             lends: None,
             assumes: Vec::new(),
+            limits: Vec::new(),
         };
         let mut g = Globals::default();
         g.insert("pure".into(), one());

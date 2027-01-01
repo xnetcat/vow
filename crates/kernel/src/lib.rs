@@ -30,6 +30,7 @@ mod globals;
 mod hash;
 mod hidden;
 mod instances;
+mod kept;
 mod laws;
 mod look;
 mod narrow;
@@ -50,6 +51,7 @@ mod rest;
 mod returned;
 mod said;
 mod same;
+mod scope;
 mod search;
 mod short;
 mod signature;
@@ -287,6 +289,7 @@ fn pi_mults(ev: &Ev, ty: &V, n: usize) -> Option<Vec<Mult>> {
 struct Sigs<'a> {
     env: &'a Env,
     current: &'a FnDecl,
+    seen: scope::Seen,
 }
 
 impl vow_linear::Signatures for Sigs<'_> {
@@ -336,6 +339,11 @@ impl vow_linear::Signatures for Sigs<'_> {
         let c = d.ctors.iter().find(|c| c.name == *bare)?;
         let inside = c.fields.iter().any(|f| f.mult != Mult::Ghost && term_util::mentions_global(&f.ty, &d.name));
         Some(if inside { vow_linear::Built::InBlocks } else { vow_linear::Built::InPlace })
+    }
+
+    fn passed(&self, scope: &dyn vow_linear::Scope, head: &Term, args: &[&Term]) -> Option<Vec<Mult>> {
+        let ck = Checker::with_budget(&self.env.globals, false, self.env.budget.clone());
+        self.seen.passed(&ck, scope, head, args)
     }
 
     fn runs(&self, global: &str) -> Option<FnKind> {
@@ -883,7 +891,7 @@ impl Env {
     fn alive(&self, elab: &FnDecl, taken: &Alive) -> Alive {
         let places: HashSet<Span> = taken.keys().map(|k| k.0).collect();
         let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            vow_linear::alive_at(elab, &Sigs { env: self, current: elab }, &places)
+            vow_linear::alive_at(elab, &Sigs { env: self, current: elab, seen: scope::Seen::default() }, &places)
         }));
         // `check_ownership`, which walks the same way, reports a failure.
         found.unwrap_or_default().into_iter().map(|a| ((a.span, a.names), a.levels)).collect()
@@ -958,7 +966,9 @@ impl Env {
 
     /// Ownership (LANGUAGE.md 7.2).
     fn check_ownership(&self, elab: &FnDecl) -> Result<(), Vec<Diag>> {
-        let own = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| vow_linear::check_fn(elab, &Sigs { env: self, current: elab })));
+        let own = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            vow_linear::check_fn(elab, &Sigs { env: self, current: elab, seen: scope::Seen::default() })
+        }));
         match own {
             Ok(diags) if diags.is_empty() => Ok(()),
             Ok(diags) => match &self.ownership {
@@ -1058,6 +1068,7 @@ impl Env {
         self.check_ownership(&elab)?;
         self.check_compile(&elab)?;
         let mut elab = self.settled(elab, &ends::Group::default())?;
+        self.settle_limits(std::slice::from_mut(&mut elab))?;
         self.settle_assumed(std::slice::from_mut(&mut elab))?;
         let rc = Rc::new(Decl::Fn(elab.clone()));
         self.within_budget(f.span)?;
@@ -1222,6 +1233,7 @@ impl Env {
         if !diags.is_empty() {
             return Err(known_after(r, once(diags)));
         }
+        self.settle_limits(&mut members).map_err(|ds| known_after(r, once(ds)))?;
         self.settle_assumed(&mut members).map_err(|ds| known_after(r, once(ds)))?;
         let mut lemmas = Vec::new();
         for elab in members.iter().filter(|f| f.has_unfold()) {

@@ -330,6 +330,7 @@ pub fn hole() -> TermRef {
 pub fn fn_decl(params: &[(&'static str, Mult)], body: TermRef) -> Decl {
     Decl::Fn(FnDecl {
         assumes: Vec::new(),
+        limits: Vec::new(),
         kind: FnKind::Proc,
         name: Rc::from("test"),
         params: params

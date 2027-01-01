@@ -56,7 +56,7 @@ READER = ("numbers.rs", "certificate.rs", "certificate/form.rs", "certificate/po
 PLANS = ("question.rs", "certificate/plan.rs")
 
 # Files of `crates/recheck/src` that check ownership a second time.
-OWNERSHIP = ("own.rs", "hidden.rs")
+OWNERSHIP = ("own.rs", "hidden.rs", "kept.rs")
 
 # The modules that docs/IO.md is about. `crates/cli/tests/guide.rs` counts them, too.
 OUTSIDE = ("io", "fs", "env", "time", "random", "net", "http", "text")

@@ -8,8 +8,8 @@ use std::rc::Rc;
 
 use vow_cache::{testing, CachedEnv};
 use vow_core::{
-    Arm, AxiomDecl, Between, CtorDecl, DataDecl, Decl, Ends, ExternDecl, FnDecl, FnKind, Link, LoopVar, Motive, Mult, Name, Param, RecDecl,
-    Rounds, Run, Sort, Span, Term, TermRef, TypeConstDecl,
+    Arm, AxiomDecl, Between, CtorDecl, DataDecl, Decl, Does, Ends, ExternDecl, FnDecl, FnKind, Link, LoopVar, Motive, Mult, Name, Not,
+    Param, RecDecl, Rounds, Run, Sort, Span, Term, TermRef, TypeConstDecl, With,
 };
 
 fn mk(t: Term) -> TermRef {
@@ -157,6 +157,7 @@ fn every_decl_and_term_shape_by_hand() {
     let f = |kind, name: &str, export, decreases: Option<TermRef>| {
         Decl::Fn(FnDecl {
             assumes: Vec::new(),
+            limits: Vec::new(),
             kind,
             name: name.into(),
             params: ps.clone(),
@@ -210,6 +211,7 @@ fn every_decl_and_term_shape_by_hand() {
         f(FnKind::Proc, "p", true, None),
         Decl::Fn(FnDecl {
             assumes: Vec::new(),
+            limits: Vec::new(),
             kind: FnKind::Proc,
             name: "q".into(),
             params: vec![],
@@ -425,8 +427,23 @@ impl Rng {
             at: self.span(),
         });
         let assumes = assumes.collect();
+        let mut limits = std::collections::BTreeSet::new();
+        for param in (0..=lent.unwrap_or(0)).filter(|_| lent.is_some()) {
+            for _ in 0..self.below(3) {
+                let mut nth = || vow_core::Nth { n: u32::try_from(self.below(5)).unwrap(), on: self.below(2) == 0 };
+                let (a, b) = (nth(), nth());
+                let of = u32::try_from(self.below(lent.unwrap_or(0).max(1).into())).unwrap();
+                let does = [Does::Borrow, Does::Keep, Does::Lend, Does::Give, Does::Hand];
+                let mut not = || Not { does: does[self.below(5) as usize], at: a, of: b };
+                let (not, other) = (not(), not());
+                let with = [None, Some(With::Type(of)), Some(With::Also(of, other))][self.below(3) as usize];
+                limits.insert((param, not, with.filter(|_| lent.unwrap_or(0) > 0)));
+            }
+        }
+        let limits = limits.into_iter().map(|(param, not, with)| vow_core::Limit { param, not, with, at: self.span() }).collect();
         FnDecl {
             assumes,
+            limits,
             kind,
             name,
             params,
@@ -563,6 +580,7 @@ fn deep_fn(n: usize) -> Decl {
     let i64t = mk(Term::Global { name: "i64".into(), span: Span::NONE });
     Decl::Fn(FnDecl {
         assumes: Vec::new(),
+        limits: Vec::new(),
         kind: FnKind::Total,
         name: "deep".into(),
         params: vec![],

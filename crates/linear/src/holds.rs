@@ -13,7 +13,8 @@
 //!
 //! Everywhere else a lambda holds nothing. What the function that is called does with its
 //! parameter is not seen here: one that would keep it (in a `fun.Proc`, or for a thread that it
-//! starts) is refused where its instance for this lambda is made (`vow-lower`, `kept`).
+//! starts) is refused by the kernel, which knows of each declaration what it keeps (`kept.rs`
+//! there).
 
 use vow_core::{Mult, Span, Term};
 

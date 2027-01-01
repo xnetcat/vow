@@ -284,6 +284,7 @@ fn data(name: &str, params: Vec<Param>, sort: Sort, ctors: Vec<(&str, Vec<Param>
 fn function(name: &str, params: Vec<Param>, ret: TermRef, body: TermRef) -> Decl {
     Decl::Fn(FnDecl {
         assumes: Vec::new(),
+        limits: Vec::new(),
         member: None,
         kind: FnKind::Total,
         name: name.into(),
