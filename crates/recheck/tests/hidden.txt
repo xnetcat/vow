@@ -996,3 +996,54 @@ type Code { num, fn1 }
 fn El(c: Code) -> Type { match c { num => i64, fn1 => $F } }
 fn keep(ghost D: (c: Code) -> Type, ghost c: Code, k: (f: $F) -> D(c), use: (x: D(c)) -> i64) -> i64 { let s = Str.from_i64(1); let r = k($L); Str.drop(s); use(r) }
 fn bad() -> i64 { keep(El, Code.fn1, fn(f: $F) => f, fn(f: $F) => f(1)) }
+
+#### Interfaces, and functions that are chosen
+//// refused a member with a type parameter of its own
+interface Go(T: Type) { fn go(ghost R: Type, x: T, k: (f: $F) -> R, use: (r: R) -> i64) -> i64; }
+instance Go(i64) { fn go(R, x, k, use) { let s = Str.from_i64(1); let r = k($L); Str.drop(s); use(r) } }
+fn bad() -> i64 { Go.go(i64, $F, 1, fn(f) => f, fn(f) => f(1)) }
+//// refused the same by way of code for all types with the interface
+interface Go(T: Type) { fn go(ghost R: Type, x: T, k: (f: $F) -> R, use: (r: R) -> i64) -> i64; }
+instance Go(i64) { fn go(R, x, k, use) { let s = Str.from_i64(1); let r = k($L); Str.drop(s); use(r) } }
+fn all(ghost T: Type, x: T) -> i64 where T: Go { Go.go(T, $F, x, fn(f) => f, fn(f) => f(1)) }
+fn bad() -> i64 { all(1) }
+//// refused an instance for a type with a parameter
+type Box(T: Type) { box(x: T) }
+interface Go(T: Type) { fn go(k: (f: $F) -> T, use: (r: T) -> i64) -> i64; }
+instance Go(Box(A: Type)) { fn go(k, use) { let s = Str.from_i64(1); let r = k($L); Str.drop(s); use(r) } }
+fn bad() -> i64 { Go.go(fn(f: $F) => Box.box($F, f), fn(h: Box($F)) => match h { box(f) => f(1) }) }
+//// refused an instance for a type with a function in it
+interface Go(T: Type) { fn go(k: (f: $F) -> T, use: (r: T) -> i64) -> i64; }
+type Hold { hold(f: $F) }
+instance Go(Hold) { fn go(k, use) { let s = Str.from_i64(1); let r = k($L); Str.drop(s); use(r) } }
+fn bad() -> i64 { Go.go(fn(f: $F) => Hold.hold(f), fn(h: Hold) => match h { hold(f) => f(1) }) }
+//// refused: alone one of two functions for all types
+fn keep(ghost T: Type, k: (f: $F) -> T, use: (r: T) -> i64) -> i64 { let s = Str.from_i64(1); let r = k($L); Str.drop(s); use(r) }
+fn no(ghost T: Type, k: (f: $F) -> T, use: (r: T) -> i64) -> i64 { 0 }
+fn bad(b: Bool) -> i64 { (match b { true => keep, false => no })($F, fn(f) => f, fn(f) => f(1)) }
+//// refused a function that two names hold
+fn keep(ghost T: Type, k: (f: $F) -> T, use: (r: T) -> i64) -> i64 { let s = Str.from_i64(1); let h = $L; let g = h; let r = k(g); Str.drop(s); use(r) }
+fn bad() -> i64 { keep($F, fn(f) => f, fn(f) => f(1)) }
+//// refused a result out of a block in an arm
+fn keep(ghost T: Type, k: (f: $F) -> T, use: (r: T) -> i64) -> i64 { let s = Str.from_i64(1); let r = match i64.lt(1, 2) { true => { let q = k($L); q }, false => k(fn(n) => n) }; Str.drop(s); use(r) }
+fn bad() -> i64 { keep($F, fn(f) => f, fn(f) => f(1)) }
+//// refused a lambda around all of it
+fn keep(ghost T: Type, k: (f: $F) -> T, use: (r: T) -> i64) -> i64 { let w = fn(u: i64) => { let s = Str.from_i64(1); let r = k($L); Str.drop(s); use(r) }; w(1) }
+fn bad() -> i64 { keep($F, fn(f) => f, fn(f) => f(1)) }
+//// refused a type that is owned
+type Row(T: Own) : Own { row(x: T, n: i64) }
+fn keep(ghost T: Own, k: (f: $F) -> T, use: (r: T) -> i64) -> i64 { let s = Str.from_i64(1); let r = k($L); Str.drop(s); use(r) }
+fn bad() -> i64 { keep(Row($F), fn(f) => Row.row($F, f, 1), fn(r) => match r { row(f, n) => f(n) }) }
+//// ok the same member with a number
+interface Go(T: Type) { fn go(ghost R: Type, x: T, k: (f: $F) -> R, use: (r: R) -> i64) -> i64; }
+instance Go(i64) { fn go(R, x, k, use) { let s = Str.from_i64(1); let r = k($L); Str.drop(s); use(r) } }
+fn good() -> i64 { Go.go(i64, i64, 1, fn(f) => f(1), fn(r) => r) }
+//// ok the same instance with a number
+type Box(T: Type) { box(x: T) }
+interface Go(T: Type) { fn go(k: (f: $F) -> T, use: (r: T) -> i64) -> i64; }
+instance Go(Box(A: Type)) { fn go(k, use) { let s = Str.from_i64(1); let r = k($L); Str.drop(s); use(r) } }
+fn good() -> i64 { Go.go(fn(f: $F) => Box.box(i64, f(1)), fn(h: Box(i64)) => match h { box(f) => f }) }
+//// ok one of two functions for one type
+fn keep(ghost T: Type, k: (f: $F) -> T, use: (r: T) -> i64) -> i64 { let s = Str.from_i64(1); let r = k($L); Str.drop(s); use(r) }
+fn no(ghost T: Type, k: (f: $F) -> T, use: (r: T) -> i64) -> i64 { 0 }
+fn good(b: Bool) -> i64 { (match b { true => keep(i64), false => no(i64) })(fn(f) => f(1), fn(r) => r) }

@@ -876,7 +876,7 @@ fn a_type_is_another_one_with_other_arguments() {
         type In(T: Type) : Type { in(x: T, n: i64) }
         type Of(n: i64) : Type { end, of(a: A(n), next: Of(n)) }
         type Next(n: i64) : Type { next(a: A(1), b: Of(n + 1)) }
-        type Grow(n: i64) : Type { end, grow(a: A(n), next: Grow(n + 1)) }
+        type Beside(n: i64, T: Type) : Type { beside(a: A(n), x: T) }
         type Two : Type { two(p: A(1), q: A(0)) }
         type Same : Type { same(p: A(1), q: A(1), r: A(2 - 1)) }
         type Far : Type { far(p: A(1), q: In(In(A(0)))) }
@@ -904,9 +904,11 @@ fn a_type_is_another_one_with_other_arguments() {
         ("ok", call("Of(1)")),
         ("E4107", call("Of(0)")),
         ("E4107", call("Next(-1)")),
-        ("E4107", call("Next(1)")),
-        // Another one in each, without an end.
-        ("E4107", call("Grow(1)")),
+        ("ok", call("Next(1)")),
+        // One in another one of the same name.
+        ("ok", call("Beside(1, Beside(2, i64))")),
+        ("E4107", call("Beside(1, Beside(0, i64))")),
+        ("E4107", call("Beside(1, Beside(2, (a: i64) -> i64))")),
     ];
     all(&cases.iter().map(|(c, s)| (*c, s.as_str())).collect::<Vec<_>>());
 }

@@ -238,9 +238,9 @@ impl<'a, 'g> Look<'a, 'g> {
     /// Whether the fields that are not ghost of the data type `name` are without a function, its `args` being so.
     fn fields(&mut self, name: &Name, args: &[V]) -> bool {
         let d = self.depth();
-        if let Some((_, before)) = self.open.iter().find(|o| o.0 == *name) {
-            // With other arguments it may have in it what it has not with these, as `A(0)` and `A(1)`.
-            return args.iter().zip(before).all(|(a, b)| self.ck.ev.conv(d, a, b));
+        // With other arguments it may have in it what it has not with these, as `A(0)` and `A(1)`.
+        if self.open.iter().any(|(n, before)| n == name && args.iter().zip(before).all(|(a, b)| self.ck.ev.conv(d, a, b))) {
+            return true;
         }
         let Some(Decl::Data(data)) = self.ck.ev.g.get(name).and_then(|g| g.decl.as_deref()) else { return false };
         // What is so for all arguments is found once.
@@ -332,7 +332,7 @@ impl Checker<'_> {
         for (param, a) in assumed {
             let given = vals.get(*param as usize);
             let needs = |what| given.and_then(|(v, _)| self.needs(ctx, v, what));
-            let span = given.map_or(at, |g| g.1);
+            let span = given.map(|g| g.1).filter(|s| *s != Span::NONE).unwrap_or(at);
             let Some(a) = a else {
                 let (itself, inside) = (needs(NoFunction::Itself), needs(NoFunction::Inside));
                 // `T` for the `T` of the same function.

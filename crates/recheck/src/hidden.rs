@@ -241,12 +241,15 @@ impl<'m, 'g> Search<'m, 'g> {
 
     /// Whether values of the data type `decl` have no function in a field that is not ghost, its arguments `args` being clean.
     fn data(&mut self, decl: &Rc<DataDecl>, args: &[TermRef]) -> R<bool> {
-        if let Some(o) = self.opened.iter().find(|o| o.name == decl.name) {
-            return match &o.args {
-                None => Ok(true),
-                // `A(1)` may hold what `A(0)` does not.
-                Some((before, under)) => same(self.m, &mut self.ctx, (before, *under), args),
+        for o in self.opened.iter().filter(|o| o.name == decl.name) {
+            // `A(1)` may hold what `A(0)` does not.
+            let known = match &o.args {
+                None => true,
+                Some((before, under)) => same(self.m, &mut self.ctx, (before, *under), args)?,
             };
+            if known {
+                return Ok(true);
+            }
         }
         let m = self.m;
         let for_all = m.g.constants.clean(&decl.name, self.what, || {
