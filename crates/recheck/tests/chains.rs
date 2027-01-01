@@ -237,10 +237,13 @@ fn is_aa(x: Ab) -> i64 { match x { aa => 1, _ => 2 } }
 fn is_bb(x: Ab) -> i64 { match x { bb => 1, _ => 2 } }
 ";
 
+/// Of a pair: the parameters, what stands before the proof, and the two values that are compared.
+type Parts = (&'static str, &'static str, &'static str, &'static str);
+
 /// A function with the last of `{}` in the text, and the two others, filled in differently: with `this` everywhere, and with `this` and then `other`.
 /// Both checkers accept the first. The kernel refuses the second. The second checker refuses the term of the first with the last place as it
 /// is in the term of the function that has `other` everywhere. The two have the same length, so places in the text are the same.
-fn twins(both: &mut Both, name: &str, (params, lets, fact, goal): (&str, &str, &str, &str), [this, other]: [&str; 2]) {
+fn twins(both: &mut Both, name: &str, (params, lets, fact, goal): Parts, [this, other]: [&str; 2]) {
     assert_eq!(this.len(), other.len());
     let text = |name: &str, early: &str, late: &str| {
         let (lets, fact, goal) = (lets.replace("{}", early), fact.replace("{}", early), goal.replace("{}", late));
@@ -297,7 +300,7 @@ fn what_differs_has_another_number() {
         let f = "b: Bool, c: Bool, k: i64, m: i64, f: (p: P) -> i64";
         let elim = "a: P, b: P, h: Eq(P, a, b), f: (p: P) -> i64, k: i64, m: i64";
         let elims = "f(Eq.elim(P, a, b, fn(x: P, e: Eq(P, a, x)) => P, h, P.p({}, 1)))";
-        let all: &[((&str, &str, &str, &str), [&str; 2])] = &[
+        let all: &[(Parts, [&str; 2])] = &[
             // The domain of a function type, and its result.
             (("k: i64, s: (ghost T: Type, n: i64) -> i64", "", "s((x: {}) -> i64, k)", "s((x: {}) -> i64, k)"), ["i64 ", "Bool"]),
             (("k: i64, s: (ghost T: Type, n: i64) -> i64", "", "s((x: i64) -> {}, k)", "s((x: i64) -> {}, k)"), ["i64 ", "Bool"]),
