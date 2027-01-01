@@ -14,6 +14,8 @@ mod procs;
 mod real;
 #[path = "vcheck/rounds.rs"]
 mod rounds;
+#[path = "vcheck/shares.rs"]
+mod shares;
 #[path = "vcheck/texts.rs"]
 mod texts;
 
@@ -627,11 +629,16 @@ fn every_auto_has_its_reason() {
 
 /// What `vow check` refuses in `text`, a program beside rules.vow: the `fn`s in which it finds errors.
 fn refused_with(text: &str, rules: &str) -> BTreeSet<String> {
+    refused_beside(text, "rules.vow", rules)
+}
+
+/// The same with `rules` in place of this file of `apps/vcheck`.
+fn refused_beside(text: &str, of: &str, rules: &str) -> BTreeSet<String> {
     let dir = TempDir::new("forged");
     for f in common::vow_files(&repo("apps/vcheck")) {
         std::fs::copy(&f, dir.path(s(Path::new(f.file_name().expect("a name"))))).expect("copy");
     }
-    std::fs::write(dir.path("rules.vow"), rules).expect("write");
+    std::fs::write(dir.path(of), rules).expect("write");
     let file = dir.path("forged.vow");
     std::fs::write(&file, text).expect("write");
     let r = vow(&["check", s(&file)]);
@@ -753,13 +760,16 @@ fn each_condition_on_a_statement_is_needed() {
 
 /// Each of `cases` is a condition in the rules, what is put in its place, and those of the `bad` derivations that are right then.
 fn weakened(text: &str, rules: &str, bad: &BTreeSet<String>, cases: &[(&str, &str, &[&str])]) {
+    weakened_in("rules.vow", text, rules, bad, cases);
+}
+fn weakened_in(of: &str, text: &str, rules: &str, bad: &BTreeSet<String>, cases: &[(&str, &str, &[&str])]) {
     let jobs = std::sync::Mutex::new(cases.iter());
     std::thread::scope(|scope| {
         for _ in 0..3 {
             scope.spawn(|| loop {
                 let Some((condition, without, right)) = jobs.lock().expect("jobs").next() else { return };
                 assert_eq!(rules.matches(condition).count(), 1, "{condition}");
-                let weak = refused_with(text, &rules.replace(condition, without));
+                let weak = refused_beside(text, of, &rules.replace(condition, without));
                 let gone: Vec<&str> = bad.difference(&weak).map(String::as_str).collect();
                 assert_eq!(gone, *right, "{condition}");
             });
@@ -1308,7 +1318,7 @@ fn bounds_of_bits_and_quotients_are_true() {
     assert!(own > 100 && no > 500, "{own} {no}");
 }
 
-/// Plans in plans: up to 64 the checker follows them, and beyond it says that it does not judge them, however many there are.
+/// Plans in plans: up to 96 the checker follows them, and beyond it says that it does not judge them, however many there are.
 #[test]
 fn plans_in_plans_end() {
     let decls = declarations("crates/cli/tests/vcheck/plans.vow");
@@ -1327,10 +1337,10 @@ fn plans_in_plans_end() {
     let first = |n: usize| [CUT.repeat(n), steps.to_vec(), WRONG.repeat(n)].concat();
     let second = |n: usize| [[&CUT, steps].concat().repeat(n), WRONG.to_vec()].concat();
     let plans = [
-        ("first64", first(64), true),
-        ("second64", second(64), true),
-        ("first65", first(65), false),
-        ("second65", second(65), false),
+        ("first96", first(96), true),
+        ("second96", second(96), true),
+        ("first97", first(97), false),
+        ("second97", second(97), false),
         ("first2000", first(2000), false),
         ("second2000", second(2000), false),
         ("cut50000", CUT.repeat(50_000), false),
@@ -1339,7 +1349,7 @@ fn plans_in_plans_end() {
         // Many steps one after the other: `1 <= 0` is not among them.
         ("steps1900", [[4u8].repeat(1900), steps.to_vec()].concat(), true),
         ("steps50000", [4u8].repeat(50_000), false),
-        ("steps_in_cuts", [[4u8].repeat(1500), CUT.repeat(64), [4u8].repeat(3000)].concat(), false),
+        ("steps_in_cuts", [[4u8].repeat(1500), CUT.repeat(96), [4u8].repeat(3000)].concat(), false),
     ];
     // Each in a file of its own: one that ends the program would hide what the others do.
     for (name, steps, proved) in plans {
@@ -1364,7 +1374,7 @@ fn long_plans_in_deep_terms_end() {
     let run = || {
         let (mut all, mut said) = (Vec::new(), Reasons::new());
         for lets in [0, 500, 1000, 1500, 2000, 2500, 3000, 4000, 5000] {
-            for (i, steps) in [vec![4u8; 50_000], [14u8, 0].repeat(64).into_iter().chain([4; 50_000]).collect()].into_iter().enumerate() {
+            for (i, steps) in [vec![4u8; 50_000], [14u8, 0].repeat(96).into_iter().chain([4; 50_000]).collect()].into_iter().enumerate() {
                 let auto = mk(Term::Auto { span: Span::NONE });
                 said.insert(
                     (vow_core::written::address(&auto), lets),

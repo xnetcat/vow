@@ -55,40 +55,40 @@ A `proc` is `proved` only if all that it says is judged, and why it ends is part
 
 On the 61 programs of `examples/`, each with all that it imports, together:
 
-| | Before procs | Before measures | Before texts | Now | Of these procs |
-|---|---:|---:|---:|---:|---:|
-| proved | 16,639 | 16,978 | 17,001 | 20,224 | 777 |
-| proved, using axioms and functions without a body | 11,646 | 13,537 | 16,805 | 15,254 | 5,574 |
-| proved, using what was not judged | 2,950 | 7,110 | 6,475 | 8,023 | 4,622 |
-| believed | 9,418 | 10,735 | 10,735 | 10,735 | 1,317 |
-| not judged beyond their types | 5,424 | 10,881 | 8,225 | 5,005 | 874 |
-| not judged at all | 13,363 | 199 | 199 | 199 | 70 |
-| refused | 0 | 0 | 0 | 0 | 0 |
+| | Before procs | Before measures | Before texts | Before step 20 of a plan | Now | Of these procs |
+|---|---:|---:|---:|---:|---:|---:|
+| proved | 16,639 | 16,978 | 17,001 | 20,224 | 20,304 | 778 |
+| proved, using axioms and functions without a body | 11,646 | 13,537 | 16,805 | 15,254 | 17,028 | 6,282 |
+| proved, using what was not judged | 2,950 | 7,110 | 6,475 | 8,023 | 6,716 | 4,050 |
+| believed | 9,418 | 10,735 | 10,735 | 10,735 | 10,735 | 1,317 |
+| not judged beyond their types | 5,424 | 10,881 | 8,225 | 5,005 | 4,458 | 737 |
+| not judged at all | 13,363 | 199 | 199 | 199 | 199 | 70 |
+| refused | 0 | 0 | 0 | 0 | 0 | 0 |
 
-Of the 13,234 procs, 1,317 have no body. Of the other 11,917 the checker proves 10,973. Before it knew texts it proved 9,046, and before it knew why the measure of a loop or of a proc falls 6,390. 874 have a body that is not judged:
+Of the 13,234 procs, 1,317 have no body. Of the other 11,917 the checker proves 11,110. Before [step 20](#plans) it proved 10,973, before it knew texts 9,046, and before it knew why the measure of a loop or of a proc falls 6,390. 737 have a body that is not judged:
 
 | Why not | Procs |
 |---|---:|
-| an `auto` without a plan | 561 |
+| an `auto` without a plan | 422 |
 | it uses something that is not judged at all, or whose type is a name for one that is not | 177 |
 | linear values: the rules of ownership do not say. Most of these procs hand a `proc(..) => ..` to another one | 79 |
-| threads | 28 |
+| threads | 30 |
 | `forever` | 10 |
 | a group | 9 |
 | floating-point numbers | 9 |
 | `ends`, for a measure that it shares with others | 1 |
 
-The library counts once for each program that imports it. Of the 5,005 in the table above there are 2,327 with `auto` and 2,099 that use something which was not judged. A declaration has only the first reason that is met.
-Over `examples/`, 233 files of `std/` and 94 of `apps/` there are 84,709 procs: 67,794 are proved, 8,830 have no body, 7,635 are not judged beyond their types, and 450 are not judged at all. None is refused, and nothing that was proved before is lost.
-390 of the 7,635 are procs of a group that ends for a measure, 354 of them in `std.sqlite`: `that it ends`.
+The library counts once for each program that imports it. Of the 4,458 in the table above there are 1,770 with `auto` and 2,106 that use something which was not judged. A declaration has only the first reason that is met.
+Over `examples/`, 233 files of `std/` and 94 of `apps/` there are 84,709 procs: 68,534 are proved, 8,830 have no body, 6,895 are not judged beyond their types, and 450 are not judged at all. None is refused. Of what was proved before procs, `tt.size_right` of this checker is lost: it is about `tt.right`, which says more now and is too large for a plan.
+390 of the 6,895 are procs of a group that ends for a measure, 354 of them in `std.sqlite`: `that it ends`.
 
 `std.mem.load` and `std.mem.store` are not judged, once for each program: they have a type under `ref` that has to be computed first.
 `io.print_i64` is a builtin that the compiler knows and no file declares, so the 14 declarations that use it are not judged.
 
 A function that is not judged has its `f.unfold` left out, and what uses that is not judged either.
 
-The file with the checker itself has 2,613 declarations, which are 3,138 with each constructor and each `f.unfold` counted. It proves 2,761 of them: 1,884 outright, 532 with axioms and 345 with something that was not judged. 156 are believed,
-215 are not judged beyond their types, 128 of these for `auto`, and 6 are not judged at all.
+The file with the checker itself has 2,661 declarations, which are 3,190 with each constructor and each `f.unfold` counted. It proves 2,815 of them: 1,929 outright, 591 with axioms and 295 with something that was not judged. 156 are believed,
+213 are not judged beyond their types, 124 of these for `auto`, and 6 are not judged at all.
 
 ## What is proved
 
@@ -105,9 +105,10 @@ The file with the checker itself has 2,613 declarations, which are 3,138 with ea
 | `facts.vow`, `defs.vow` | what a type says about numbers: a comparison, or an equation of numbers |
 | `number.vow`, `row.vow`, `steps.vow` | sums of natural numbers, and what follows from them |
 | `bits.vow` | how large `&`, shifts, quotients and remainders by a constant get |
+| `share.vow` | what follows for quotients, shifts to the right and `&` from a number that is not below 0 |
 | `certain.vow`, `plan.vow`, `follow.vow` | what a plan is, and that a goal with a plan holds |
 | `again.vow` | the types that a function with a measure has in its own body, as the program has them in memory |
-| `bytes.vow`, `certify.vow`, `learn.vow`, `obey.vow` | the program that follows a plan from the bytes in the file |
+| `bytes.vow`, `certify.vow`, `learn.vow`, `grant.vow`, `obey.vow` | the program that follows a plan from the bytes in the file |
 | `laws.vow` | laws about the rules |
 | `read.vow`, `run.vow` | the reader of the format and the program |
 
@@ -144,7 +145,7 @@ Proved, without an axiom of its own:
 - **Laws of shifting and substitution**: shifting by nothing changes nothing, two shifts are one, a substitution undoes a shift, and a
   shift keeps a term in its scope.
 - **The reader and the checker end on every input** and touch no memory that is not theirs, like each `fn` in Vow. The reader takes any bytes. `main`, which gets the file and prints, is a `proc`.
-  How much stack and memory they take is not proved. Limits keep the stack small: terms are at most 6,000 deep, a plan has at most 2,000 steps in a row and fewer far down in a term, and at most 64 plans stand in one another.
+  How much stack and memory they take is not proved. Limits keep the stack small: terms are at most 6,000 deep, a plan has at most 2,000 steps in a row and fewer far down in a term, and at most 96 plans stand in one another.
   Tests try each limit. A file can still name facts and terms that need more memory than there is, and then the program ends with an error and no verdict.
   A step of a plan can take as long as its terms are large, and the limits do not count that: 1,000 steps over a goal of 1.6 MB took 27 s.
 
@@ -484,7 +485,7 @@ They make the third checker refuse what the second takes: 23 of the damaged decl
 
 The comparison found one mistake in the rules of typing: they allowed `let ref` for a value that is copied, and `ref` parameters of data types, which are `E2625` in the language. Nothing false followed from it. The rules say so now.
 
-The 61 programs of `examples/` take 17.1 s of processor time, one after the other. Before texts it was 15.4 s, and 10.3 s before procs and loops: now it is 1.66 times as much as that. The three versions were run in turn, five times each, on a machine that was doing other work too. The time goes into 15,000 bodies that were skipped before.
+The 61 programs of `examples/` take 19.4 s of processor time, one after the other. Before measures and texts it was 17.2 s, and 11.4 s before procs and loops: now it is 1.13 and 1.70 times as much. The versions were run in turn, three times each, on a machine that was doing other work too. The time goes into 15,000 bodies that were skipped before.
 Three changes saved 7 % of it: the type of a call is filled in without a copy, of a list of facts only the one that is asked for is read, and the second half of a case split takes the list of the first one.
 
 Before procs they took the third checker 7.3 s together, from the file to the verdicts, and 2.1 s before it knew ownership, one after the other on the same machine with nothing else running. That is 3.5 times as much. Of the 7.3 s, 1.0 s go into the declarations that it proved before, and 4.7 s into
@@ -587,6 +588,7 @@ multiple of 2^64. Each side has natural numbers for up to 11 terms, for 2^62, an
 | 17 | a term is an `if`: its condition holds and it is the first arm, or not and it is the second | `u32` term, two plans |
 | 18 | a fact says that a sum, difference or product does not fit: it is too small, or too large | `u32`, two plans |
 | 19 | a term is `x & k`, a shift of `x` by `k`, or its quotient or remainder by `k`, for a number `k`; this follows: 0 the least number that it can be, 1 the largest one, 2 it is at least 0, since `x` is, 3 it is `x`, 4 `x / k` is less than `x` | `u8` term, `u8` which, and `u32`, `u32`, the facts that say what `x` is |
+| 20 | `x` is not below 0, as a row says. This follows for `q = x / k`, or `x >> k` for `2^k`, signed or not: 0 `k q <= x`, 1 `x <= k q + (k - 1)`. This follows for `x & y`: 2 it is not below 0, 3 it is at most `x`; 4 and 5 are the same by `y`, which is not below 0 | `u8` term, `u8` which, `u32` the row |
 
 A row is `u8 n`, and for each number `u8` place (0 for 2^62, 1 to 11 for a term, 12 for the number alone), `u8` side and `i64`. Rows are counted from the last one, which is 0.
 
@@ -594,12 +596,22 @@ In steps 16 and 18 the sum is the one without a wrap. A constant at the end of `
 
 Step 19 gives a new fact, which counts among the facts from there on. For `x & 255`, `x & 65535`, `x & 4294967295`, `x & 9223372036854775807` and `i64.shr_s(i64.shl(x, k), k)` with `k` 32, 48 or 56 it says that they are `x` if `x` is in the range.
 
-There is no plan yet, and `not judged` is what the checker says, for
+Step 20 believes nothing of a name or of a number in the file. Its row has to be `0 <= x`, number by number, for the `x` of the term, and `tt.Share.fact_holds` in `share.vow` says that the new row holds then.
+The row does not have to be a fact of the program: the writer splits on `0 <= x` with step 14 first, and ends the other side. `k` is a number in the program from 1 to 2^60, and a shift is one by 1 to 60. What is larger is not read.
 
-- what needs `k * (x / k) <= x`, or the same of a shift: an index in the upper half of a heap;
-- products of two unknown numbers, `|`, `^`, bounds of `shl` alone, and quotients by a number below 0;
-- numbers that are equal only because a call has another proof as an argument: `Bytes.to_str_byte` and `Str.to_bytes_get`, 122 of the 306 in `examples/`. The solver takes such numbers as one, and these rules do not;
-- more than 11 terms, more than 1,500 steps, or more than 64 plans in one another.
+There is no plan yet, and `not judged` is what the checker says, for 1,247 goals in `examples/`, 312 of them different:
+
+| What is missing | Goals | Different ones |
+|---|---:|---:|
+| sums and comparisons alone. One that was looked at, the measure of the merge in `sort`, takes the writer more than the 1,500 steps that it has. A row has room for 11 terms | 430 | 122 |
+| two numbers that are equal only because a call has another proof as an argument, as in `Bytes.to_str_byte`, `Str.to_bytes_get` and `vec.pop`. The solver takes such numbers as one, and these rules do not | 221 | 9 |
+| sums with several `&`, shifts and quotients by a number | 248 | 85 |
+| products of two unknown numbers | 164 | 54 |
+| quotients by an unknown number | 76 | 23 |
+| `i64.or` and `i64.xor` | 62 | 12 |
+| a signed shift of a number that may be below 0, such as `(q - 1) >> 1 < m` for `0 <= q` | 46 | 7 |
+
+They were sorted by what the goal looks like, and each is counted once. A plan also may not have more than 96 plans in one another.
 
 ## Where the language stood in the way
 
@@ -650,10 +662,10 @@ The sizes of today's parts are lines of Rust without comments and tests. The siz
 
 Most to gain from Vow have the parts that decide: checkers, and the program that follows a certificate. Parts that only search or make things faster can stay as they are if something small checks what they make.
 
-Arithmetic, `decreases`, ownership, procs and loops are there for most of what `examples/` and `std/` ask for. By count, what comes next in `examples/` is an `auto` that has no plan, in 2,327 declarations. 2,099 use
+Arithmetic, `decreases`, ownership, procs and loops are there for most of what `examples/` and `std/` ask for. By count, what comes next in `examples/` is an `auto` that has no plan, in 1,770 declarations. 2,106 use
 one of these.
 
-- **`auto` without a plan**: mostly declarations of `vec`, `text` and `table`, about places in a part of a vector or in a hash table.
+- **`auto` without a plan**: [sorted above](#plans). Two calls that differ only in a proof need a rule. The sums need a better writer, which nobody has to trust.
 - **`par let` and `spawn`** are marks on a `let`: two branches are joined like the arguments of one call, with `held` for all that they borrow.
 - **A `proc(..) => ..` as an argument**: for 41 or more of the 79 procs with linear values in `examples/`, such as `chan.drop` and `net.lookup_until`, `tt.owns` ends in `unknown`. Why has not been looked at.
 - **A loop that gives a view** needs a rule for what its `break` lends: what `tt.comes` says of each `break`, with the `ref` variables standing for their first values.

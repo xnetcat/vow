@@ -1,0 +1,44 @@
+// What `tt.Share.ok` in share.vow takes as true, and what it does not: each `fn` that begins with `bad` says something that is false for some numbers.
+// 4 is `and`, 5 `or`, 7 `shl`, 8 `shr_u`, 9 `shr_s` and 20 `div`.
+import "share.vow";
+
+fn y.x() -> tt.Term { tt.Term.var(0) }
+fn y.t() -> tt.Term { tt.Term.var(1) }
+fn y.only_x() -> tt.Terms { tt.Terms.more(y.x(), tt.Terms.none) }
+fn y.both() -> tt.Terms { tt.Terms.more(y.x(), tt.Terms.more(y.t(), tt.Terms.none)) }
+fn y.least(n: i64, ts: tt.Terms) -> tt.num.Fact { tt.Told.fact(tt.Told.most(tt.Term.int(n), y.x()), ts) }
+// That what `how` says follows for `t`, which is `x op k`, from `g`.
+fn y.by(op: i64, k: i64, how: i64, ts: tt.Terms, g: tt.num.Fact) -> Bool {
+  tt.Share.ok(tt.share_of(op, y.x(), tt.Term.int(k), y.t(), how), ts, y.t(), g)
+}
+fn y.says(op: i64, k: i64, how: i64) -> Bool { y.by(op, k, how, y.both(), y.least(0, y.both())) }
+
+fn div_low() -> y.says(20, 10, 0) { auto }
+fn div_high() -> y.says(20, 10, 1) { auto }
+fn div_large() -> y.says(20, 1152921504606846976, 1) { auto }
+fn shift_low() -> y.says(8, 4, 0) { auto }
+fn shift_high() -> y.says(9, 60, 1) { auto }
+fn and_least() -> y.says(4, 7, 2) { auto }
+fn and_most() -> y.says(4, 7, 3) { auto }
+// `0 <= 7`, and what `x & 7` is by that.
+fn y.seven() -> tt.num.Fact { tt.Told.fact(tt.Told.most(tt.Term.int(0), tt.Term.int(7)), y.both()) }
+fn and_by_least() -> y.by(4, 7, 4, y.both(), y.seven()) { auto }
+fn and_by_most() -> y.by(4, 7, 5, y.both(), y.seven()) { auto }
+
+// `x <= 0 t - 1`.
+fn bad_share_by_0() -> y.says(20, 0, 1) { auto }
+fn bad_share_by_less() -> y.says(20, -3, 1) { auto }
+// `2 (2 x) <= x`.
+fn bad_share_other_way() -> y.says(7, 1, 0) { auto }
+fn bad_share_other_number() -> y.says(5, 7, 3) { auto }
+fn bad_share_or_by() -> y.by(5, 7, 5, y.both(), y.seven()) { auto }
+// Of a number from -1 on.
+fn bad_share_ground() -> y.by(20, 2, 0, y.both(), y.least(-1, y.both())) { auto }
+fn bad_share_and_ground() -> y.by(4, 7, 3, y.both(), y.least(-1, y.both())) { auto }
+// `t` has no place in the rows, where it would count as nothing.
+fn bad_share_no_place() -> y.by(20, 2, 1, y.only_x(), y.least(0, y.only_x())) { auto }
+fn bad_share_and_no_place() -> y.by(4, 7, 3, y.only_x(), y.least(0, y.only_x())) { auto }
+// Nor has `x`.
+fn y.only_t() -> tt.Terms { tt.Terms.more(y.t(), tt.Terms.none) }
+fn bad_share_ground_no_place() -> y.by(4, 7, 2, y.only_t(), y.least(0, y.only_t())) { auto }
+proc main() -> i64 { 0 }
