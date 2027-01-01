@@ -105,9 +105,7 @@ fn tt.Entry.only_type(d: tt.Entry) -> tt.Entry {
 // ----- What is said -----
 
 fn tt.how(k: i64) -> Str {
-  if k == 13 {
-    "text"
-  } else if k == 14 {
+  if k == 14 {
     "floating-point numbers"
   } else if k == 15 {
     "`auto`"
@@ -225,7 +223,8 @@ fn tt.said(i: i64) -> Str {
     "proved"
   }
 }
-fn tt.Run.note(r: tt.Run, name: i64, kind: i64, level: i64, why: Str) -> tt.Run {
+// A line of the report, for a declaration that has its number already.
+fn tt.Run.line(r: tt.Run, name: i64, kind: i64, why: Str) -> tt.Run {
   match r {
     run(e, n, who, levels, counts, out) => {
       let said = tt.said(kind);
@@ -239,11 +238,30 @@ fn tt.Run.note(r: tt.Run, name: i64, kind: i64, level: i64, why: Str) -> tt.Run 
       };
       let out = if Str.len(why) == 0 { out } else { Str.concat(Str.concat(out, ": "), why) };
       Str.drop(why);
-      tt.Run.run(
-        e, n, vec.push(who, name), vec.push(levels, if kind == 0 { 3 } else { level }),
-        tt.add_one(counts, kind), Str.concat(out, "\n")
-      )
+      tt.Run.run(e, n, who, levels, tt.add_one(counts, kind), Str.concat(out, "\n"))
     },
+  }
+}
+fn tt.Run.note(r: tt.Run, name: i64, kind: i64, level: i64, why: Str) -> tt.Run {
+  match r {
+    run(e, n, who, levels, counts, out) => tt.Run.line(
+      tt.Run.run(
+        e, n, vec.push(who, name), vec.push(levels, if kind == 0 { 3 } else { level }), counts, out
+      ),
+      name, kind, why
+    ),
+  }
+}
+
+// Whether `d`, which is builtin, is the declaration that every program has with the number of the name `name`.
+fn tt.Names.stays(ref n: tt.Names, name: i64, ref d: tt.Entry) -> Bool {
+  if 0 <= name && name < vec.len(n.number) {
+    let f = tt.Entry.first(n.number[name]);
+    let r = tt.Tree.eq(tt.Entry.says(d), tt.Entry.says(f));
+    tt.Entry.free(f);
+    r
+  } else {
+    false
   }
 }
 
@@ -267,7 +285,14 @@ fn tt.Run.judge(r: tt.Run, i: tt.Item) -> tt.Run {
       let how = tt.Env.how(e, d, how);
       let off = off || how == 48;
       let named = name < 0;
-      if vec.len(e.v) < 31 || 1000000000 <= vec.len(e.v) {
+      if name < -1 {
+        let same = !off && tt.Names.stays(n, -2 - name, d);
+        tt.Entry.free(d);
+        tt.Run.line(
+          tt.Run.run(e, n, who, levels, counts, out), -2 - name, if same { 3 } else { 0 },
+          if same { tt.how(how) } else { "every program has another one with this name" }
+        )
+      } else if vec.len(e.v) < 34 || 1000000000 <= vec.len(e.v) {
         tt.Entry.free(d);
         tt.Run.note(tt.Run.run(e, n, who, levels, counts, out), name, 0, 2, "too many declarations")
       } else if named || off {
@@ -380,7 +405,7 @@ fn tt.Run.unread(r: tt.Run) -> tt.Run {
   match r {
     run(e, n, who, levels, counts, out) => {
       let k = vec.len(e.v);
-      let e = if k < 31 || 1000000000 <= k {
+      let e = if k < 34 || 1000000000 <= k {
         e
       } else {
         match tt.Env.leave_out(e, tt.Entry.missing, tt.No.wrong) {
@@ -439,9 +464,9 @@ type tt.Report : Own { report(out: Str, counts: vec.Vec(i64), ok: Bool) }
 // What is to be said of these bytes, whatever they are.
 fn tt.report(ref s: Str) -> tt.Report {
   let header(n, at) = tt.header(s);
-  let who = tt.fill_who(n, vec.new(i64), 31);
+  let who = tt.fill_who(n, vec.new(i64), 34);
   let r = tt.Run.run(
-    tt.Env.start(Str.clone(s)), n, who, tt.zeros(vec.new(i64), 31), tt.zeros(vec.new(i64), 7), ""
+    tt.Env.start(Str.clone(s)), n, who, tt.zeros(vec.new(i64), 34), tt.zeros(vec.new(i64), 7), ""
   );
   let left = tt.u32(s, at);
   let ran(r, ok) = if at < 0 || left < 0 {

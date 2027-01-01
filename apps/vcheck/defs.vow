@@ -103,6 +103,7 @@ fn tt.Def.body(d: tt.Def) -> tt.Body {
 // The first declarations of every program (5.2).
 fn tt.i64() -> tt.Term { tt.Term.glob(0) }
 fn tt.bool() -> tt.Term { tt.Term.glob(1) }
+fn tt.str() -> tt.Term { tt.Term.glob(31) }
 fn tt.truth(b: Bool) -> tt.Term { if b { tt.Term.glob(2) } else { tt.Term.glob(3) } }
 // `proc(a)`, the type of a call that has effects and gives an `a` (5.5).
 fn tt.effect(a: tt.Term) -> tt.Term { tt.Term.app(tt.Term.glob(30), a) }

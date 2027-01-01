@@ -136,7 +136,9 @@ fn tt.prim.defined(op: i64, x: i64, y: i64) -> Bool {
     _ => true,
   }
 }
-fn tt.prim.count(op: i64) -> i64 { if op < 20 { 2 } else { 3 } }
+fn tt.prim.count(op: i64) -> i64 {
+  if op < 20 { 2 } else if op == 27 { 1 } else if op == 28 { 4 } else { 3 }
+}
 // `i64.add_or_stop(a, b)` and `i64.add_exact(a, b, h)` are `i64.add(a, b)`, whatever `a` and `b` are, and so on for `sub` and `mul`: the
 // number of that function, or 0.
 fn tt.prim.plain(op: i64) -> i64 {
@@ -157,6 +159,33 @@ fn tt.prim.value(op: i64, x: i64, y: i64) -> tt.Term {
   }
 }
 
+// What `Str.len(x)` is, if `x` is a text, and `Str.byte(x, i)`, if `i` is the number of a byte of it. Nobody has to look at its proofs for that.
+fn tt.len_of(x: tt.Term) -> tt.Value {
+  match x {
+    text(b) => tt.Value.int(tt.Letters.len(b)),
+    _ => tt.Value.none,
+  }
+}
+fn tt.byte_of(x: tt.Term, i: tt.Term) -> tt.Value {
+  match x {
+    text(b) => match i {
+      int(k) => if 0 <= k && k < tt.Letters.len(b) {
+        tt.Value.int(tt.Letters.at(b, k))
+      } else {
+        tt.Value.none
+      },
+      _ => tt.Value.none,
+    },
+    _ => tt.Value.none,
+  }
+}
+fn tt.Value.is(v: tt.Value, b: tt.Term) -> Bool {
+  match v {
+    int(k) => tt.Term.eq(b, tt.Term.int(k)),
+    _ => false,
+  }
+}
+
 // Whether `t` is a constructor with all its arguments.
 fn tt.built(l: tt.Defs, t: tt.Term) -> Bool {
   match tt.find(l, tt.called(t)) {
@@ -166,13 +195,17 @@ fn tt.built(l: tt.Defs, t: tt.Term) -> Bool {
 }
 
 // Whether the call `a` computes to `b`: a `fn` with all its arguments, whose recursive one is a constructor (6.5), arithmetic on
-// numbers, or arithmetic that is another one by definition.
+// numbers, arithmetic that is another one by definition, or the length or a byte of a text.
 fn tt.unfolds(l: tt.Defs, a: tt.Term, b: tt.Term) -> Bool {
   0 <= tt.called(a) && match tt.find(l, tt.called(a)) {
     fun(_, c, n, on) => tt.count(a) == n && (on < 0 || tt.built(l, tt.arg(a, n - 1 - on)))
       && tt.Term.eq(b, tt.open(c, a, n, 0)),
     prim(op, _) => tt.count(a) == tt.prim.count(op) && if tt.prim.plain(op) != 0 {
       tt.Term.eq(b, tt.open(tt.prim.body(op), a, tt.prim.count(op), 0))
+    } else if op == 27 {
+      tt.Value.is(tt.len_of(tt.arg(a, 0)), b)
+    } else if op == 28 {
+      tt.Value.is(tt.byte_of(tt.arg(a, 3), tt.arg(a, 2)), b)
     } else {
       match tt.arg(a, tt.prim.count(op) - 1) {
         int(x) => match tt.arg(a, tt.prim.count(op) - 2) {
@@ -808,6 +841,7 @@ type tt.Why {
   var,
   glob,
   int,
+  text,
   sort,
   own,
   pi(s: tt.Term, r: tt.Term, p: tt.Why, q: tt.Why),
@@ -877,6 +911,10 @@ fn tt.holds(l: tt.Defs, w: tt.Why, proof: Bool, g: tt.Scope, c: tt.Claim) -> Boo
       },
       int => match t {
         int(_) => tt.Term.eq(a, tt.i64()),
+        _ => false,
+      },
+      text => match t {
+        text(_) => tt.Term.eq(a, tt.str()),
         _ => false,
       },
       // `Type(n) : Type(n + 1)`. The bound keeps `n + 1` a number.
@@ -1284,8 +1322,8 @@ fn tt.stands(l: tt.Defs, d: tt.Def, w: tt.Proof) -> Bool {
 fn tt.two(r: tt.Term) -> tt.Term {
   tt.Term.pi(tt.Mark.many, tt.i64(), tt.Term.pi(tt.Mark.many, tt.i64(), r))
 }
-// Every program begins with these (5.2): `i64`, `Bool` and `Unit` with their constructors, and the functions of `i64`: 5 + `op` is the
-// number of the one that `tt.prim.value` computes.
+// Every program begins with these (5.2): `i64`, `Bool` and `Unit` with their constructors, the functions of `i64`: 5 + `op` is the
+// number of the one that `tt.prim.value` computes, and `proc`. Then `Str`, `Str.len` and `Str.byte`, which `tt.len_of` and `tt.byte_of` compute.
 fn tt.prim.says(op: i64) -> tt.Term {
   let i = tt.i64();
   if 9 < op && op < 16 {
@@ -1303,6 +1341,38 @@ fn tt.prim.says(op: i64) -> tt.Term {
           tt.truth(false)
         ),
         i
+      ),
+    )
+  }
+  // `Str.len(ref s: Str)`
+  else if op == 27 {
+    tt.Term.pi(tt.Mark.lent, tt.str(), i)
+  }
+  // `Str.byte(ref s: Str, i: i64, ghost lo: Eq(Bool, 0 <= i, true), ghost hi: Eq(Bool, i < Str.len(s), true))`
+  else if op == 28 {
+    tt.Term.pi(
+      tt.Mark.lent, tt.str(),
+      tt.Term.pi(
+        tt.Mark.many, i,
+        tt.Term.pi(
+          tt.Mark.erased,
+          tt.Term.eqn(
+            tt.bool(), tt.Term.app(tt.Term.app(tt.Term.glob(17), tt.Term.int(0)), tt.Term.var(0)),
+            tt.truth(true)
+          ),
+          tt.Term.pi(
+            tt.Mark.erased,
+            tt.Term.eqn(
+              tt.bool(),
+              tt.Term.app(
+                tt.Term.app(tt.Term.glob(16), tt.Term.var(1)),
+                tt.Term.app(tt.Term.glob(32), tt.Term.var(2))
+              ),
+              tt.truth(true)
+            ),
+            i
+          ),
+        ),
       ),
     )
   }
@@ -1339,6 +1409,10 @@ fn tt.first(n: i64) -> tt.Def {
   // `proc`, which makes the type of a statement from the type of what it gives.
   else if n == 30 {
     tt.Def.given(tt.Term.pi(tt.Mark.many, tt.Term.own, tt.Term.sort(0)), tt.Body.type_)
+  }
+  // `Str`, whose values have an owner.
+  else if n == 31 {
+    tt.Def.given(tt.Term.own, tt.Body.type_)
   } else {
     tt.Def.prim(n - 5, tt.prim.says(n - 5))
   }
@@ -1373,10 +1447,10 @@ fn tt.Def.fills(d: tt.Def) -> Bool {
   }
 }
 
-// Whether `d` may be the next declaration: one of the first 31 is what it always is, and any other stands after those before it, and is a
+// Whether `d` may be the next declaration: one of the first 34 is what it always is, and any other stands after those before it, and is a
 // constructor as long as one is due.
 fn tt.next(l: tt.Defs, d: tt.Def, w: tt.Proof) -> Bool {
-  if tt.size(l) < 31 {
+  if tt.size(l) < 34 {
     tt.Def.eq(d, tt.first(tt.size(l)))
   } else {
     tt.size(l) < tt.most() && (tt.due(l) <= 0 || tt.Def.fills(d)) && tt.stands(l, d, w)

@@ -221,13 +221,14 @@ fn tt.of_values(k: tt.Term) -> Bool {
     _ => false,
   }
 }
-// Whether a value of the type `a` may be a type, or give one. A number, a proof and a value of a data type are none.
+// Whether a value of the type `a` may be a type, or give one. A number, a text, a proof and a value of a data type are none.
 fn tt.takes_type(l: tt.Defs, g: tt.Around, a: tt.Term) -> Bool {
   match a {
     pi(_, x, b) => tt.takes_type(l, tt.Around.more(tt.Role.other, x, g), b),
     lam(_, x, b) => tt.takes_type(l, tt.Around.more(tt.Role.other, x, g), b),
     eqn(_, _, _) => false,
     int(_) => false,
+    text(_) => false,
     var(i) => !tt.of_values(tt.kind_at(g, i)),
     glob(n) => n != 0 && !tt.Def.is_data(tt.find(l, n))
       && !tt.of_values(tt.Def.says(tt.find(l, n))),
@@ -289,6 +290,7 @@ fn tt.no_arrow(l: tt.Defs, g: tt.Around, a: tt.Term) -> Bool {
     sort(_) => true,
     own => true,
     int(_) => true,
+    text(_) => true,
     _ => false,
   }
 }
@@ -363,6 +365,7 @@ fn tt.arrow_in(l: tt.Defs, g: tt.Around, x: tt.Term) -> Bool {
     def(_, _, v, b) => tt.arrow_in(l, g, v)
       || tt.arrow_in(l, tt.Around.more(tt.Role.other, tt.Term.done, g), b),
     int(_) => false,
+    text(_) => false,
     eqn(_, _, _) => false,
     refl(_, _) => false,
     sort(_) => false,
@@ -373,12 +376,13 @@ fn tt.arrow_in(l: tt.Defs, g: tt.Around, x: tt.Term) -> Bool {
     round(_, _, _, _) => true,
   }
 }
-// Whether `b`, the body of a function that gives types, is a data type whose arguments are variables, numbers and types without arguments.
+// Whether `b`, the body of a function that gives types, is a data type whose arguments are variables, numbers, texts and types without arguments.
 fn tt.names_data(l: tt.Defs, b: tt.Term) -> Bool {
   match b {
     app(f, x) => tt.names_data(l, f) && match x {
       var(_) => true,
       int(_) => true,
+      text(_) => true,
       glob(n) => n == 0 || tt.Def.is_data(tt.find(l, n)),
       _ => false,
     },
@@ -421,6 +425,7 @@ fn tt.simple(l: tt.Defs, open: Bool, a: tt.Term) -> Bool {
     glob(n) => tt.Def.plain(l, tt.find(l, n)),
     var(_) => true,
     int(_) => true,
+    text(_) => true,
     refl(_, _) => true,
     sort(_) => true,
     own => true,
@@ -1326,6 +1331,8 @@ fn tt.owns(l: tt.Defs, g: tt.Around, t: tt.Term, at: tt.At, look: Bool, ty: tt.T
       _ => tt.Sure.no,
     },
     alien(_) => tt.Sure.unknown,
+    // Also where something lent is asked for: the bytes stand in the program, so nobody has to own them (7.5). Elsewhere it is a new value.
+    text(_) => tt.Sure.yes,
     _ => tt.sure(!tt.At.is_lent(at)),
   }
 }

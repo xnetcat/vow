@@ -60,6 +60,13 @@ fn tt.Tree.eq_same(ref a: tt.Tree, ref b: tt.Tree) -> Eq(
       int(v2) => auto,
       _ => auto,
     },
+    text(s1) => match b {
+      text(s2) => {
+        ghost let _ = tt.letters_apart(s1, s2);
+        auto
+      },
+      _ => auto,
+    },
     eqn(a1, x1, y1) => match b {
       eqn(a2, x2, y2) => {
         ghost let _ = tt.Tree.eq_same(a1, a2);

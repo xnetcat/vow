@@ -857,7 +857,7 @@ fn a_loop_with_many_variables_is_not_judged() {
         let whole: Vec<Decl> = b.decls.iter().chain(&all).cloned().collect();
         let said = judge("many", &whole);
         for (name, want) in
-            [("v62.f", ("proved", "uses axioms")), ("v63.f", ("not judged", "linear values")), ("v70.f", ("not judged", "linear values"))]
+            [("v62.f", ("proved", "")), ("v63.f", ("not judged", "linear values")), ("v70.f", ("not judged", "linear values"))]
         {
             let of = said.iter().find(|v| v.1 == name).expect("said");
             assert_eq!((&*of.0, &*of.2), want, "{name}");

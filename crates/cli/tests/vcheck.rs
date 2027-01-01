@@ -14,6 +14,8 @@ mod procs;
 mod real;
 #[path = "vcheck/rounds.rs"]
 mod rounds;
+#[path = "vcheck/texts.rs"]
+mod texts;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
@@ -746,6 +748,11 @@ fn each_condition_on_a_statement_is_needed() {
             &["bad_ends_again", "bad_ends_falls"],
         ),
     ];
+    weakened(text, &rules, &bad, &cases);
+}
+
+/// Each of `cases` is a condition in the rules, what is put in its place, and those of the `bad` derivations that are right then.
+fn weakened(text: &str, rules: &str, bad: &BTreeSet<String>, cases: &[(&str, &str, &[&str])]) {
     let jobs = std::sync::Mutex::new(cases.iter());
     std::thread::scope(|scope| {
         for _ in 0..3 {

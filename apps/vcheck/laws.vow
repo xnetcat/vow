@@ -53,6 +53,7 @@ fn tt.shift_none(t: tt.Term, from: i64) -> Eq(tt.Term, tt.shift(t, 0, from), t) 
       auto
     },
     int(_) => auto,
+    text(_) => auto,
     eqn(a, x, y) => {
       ghost let _ = tt.shift_none(a, from);
       ghost let _ = tt.shift_none(x, from);
@@ -130,6 +131,7 @@ fn tt.shift_twice(
       auto
     },
     int(_) => auto,
+    text(_) => auto,
     eqn(a, x, y) => {
       ghost let _ = tt.shift_twice(a, a1, b1, from, n, most);
       ghost let _ = tt.shift_twice(x, a1, b1, from, n, most);
@@ -207,6 +209,7 @@ fn tt.open_shift(
       auto
     },
     int(_) => auto,
+    text(_) => auto,
     eqn(a, x, y) => {
       ghost let _ = tt.open_shift(a, s, n, at, all, most);
       ghost let _ = tt.open_shift(x, s, n, at, all, most);
@@ -284,6 +287,7 @@ fn tt.shift_inside(
       auto
     },
     int(_) => auto,
+    text(_) => auto,
     eqn(a, x, y) => {
       ghost let _ = tt.shift_inside(a, by, from, n, most);
       ghost let _ = tt.shift_inside(x, by, from, n, most);
@@ -368,10 +372,11 @@ fn tt.each_stands(
 
 // ----- What is never equal -----
 
-// The head of a term that computes no further there: a number, a sort, a type, a `fn`, or a declaration without a value.
+// The head of a term that computes no further there: a number, a text, a sort, a type, a `fn`, or a declaration without a value.
 type tt.Shape {
   open,
   num(v: i64),
+  text(b: tt.Letters),
   sort(n: i64),
   own,
   pi,
@@ -394,6 +399,7 @@ fn tt.shape_of(l: tt.Defs, n: i64) -> tt.Shape {
 fn tt.shape(l: tt.Defs, t: tt.Term) -> tt.Shape {
   match t {
     int(v) => tt.Shape.num(v),
+    text(b) => tt.Shape.text(b),
     sort(n) => tt.Shape.sort(n),
     own => tt.Shape.own,
     pi(_, _, _) => tt.Shape.pi,
@@ -422,6 +428,16 @@ fn tt.Shape.joined(a: tt.Shape, b: tt.Shape, c: tt.Shape) -> tt.Shape.keeps(a, c
     num(_) => match b {
       num(_) => match c {
         num(_) => auto,
+        _ => auto,
+      },
+      _ => auto,
+    },
+    text(x) => match b {
+      text(y) => match c {
+        text(z) => {
+          ghost let _ = tt.Letters.eq_true(x, y);
+          auto
+        },
         _ => auto,
       },
       _ => auto,
@@ -535,6 +551,14 @@ fn tt.Shape.agree_turn(a: tt.Shape, b: tt.Shape) -> tt.Shape.agree(b, a)
   where tt.Shape.agree(a, b) {
   match a {
     num(_) => match b { _ => auto },
+    text(x) => match b {
+      text(y) => {
+        ghost let _ = tt.Letters.eq_true(x, y);
+        ghost let _ = tt.Letters.eq_refl(x);
+        auto
+      },
+      _ => auto,
+    },
     sort(_) => match b { _ => auto },
     head(_) => match b { _ => auto },
     _ => match b { _ => auto },
@@ -546,6 +570,20 @@ fn tt.Shape.agree_both(a: tt.Shape, b: tt.Shape, c: tt.Shape, d: tt.Shape) -> tt
     open => auto,
     num(_) => match c {
       num(_) => match b { _ => match d { _ => auto } },
+      _ => auto,
+    },
+    text(x) => match c {
+      text(y) => match b {
+        text(z) => match d {
+          text(u) => {
+            ghost let _ = tt.Letters.eq_true(x, y);
+            ghost let _ = tt.Letters.eq_true(z, u);
+            auto
+          },
+          _ => auto,
+        },
+        _ => match d { _ => auto },
+      },
       _ => auto,
     },
     sort(_) => match c {
@@ -653,7 +691,7 @@ fn tt.apart(
 
 // The first declarations of a right program are what they always are.
 fn tt.first_stay(l: tt.Defs, ws: tt.Proofs, n: i64) -> tt.Def.eq(tt.find(l, n), tt.first(n))
-  where tt.right(l, ws), 0 <= n, n < 31, n < tt.size(l) {
+  where tt.right(l, ws), 0 <= n, n < 34, n < tt.size(l) {
   match l {
     none => auto,
     more(d, rest) => match ws {
@@ -671,7 +709,7 @@ fn tt.first_stay(l: tt.Defs, ws: tt.Proofs, n: i64) -> tt.Def.eq(tt.find(l, n), 
 fn tt.true_is_not_false(
   l: tt.Defs, ws: tt.Proofs, q: tt.Same, g: tt.Scope
 ) -> !tt.equal(l, q, g, tt.truth(true), tt.truth(false))
-  where tt.right(l, ws), 31 <= tt.size(l) {
+  where tt.right(l, ws), 34 <= tt.size(l) {
   if tt.equal(l, q, g, tt.truth(true), tt.truth(false)) {
     ghost let _ = tt.apart(l, q, g, tt.truth(true), tt.truth(false));
     ghost let _ = tt.first_stay(l, ws, 2);
@@ -736,7 +774,7 @@ fn tt.one_conv(
   l, q, g, tt.Term.eqn(tt.bool(), tt.truth(true), tt.truth(true)),
   tt.Term.eqn(tt.bool(), tt.truth(true), tt.truth(false))
 )
-  where tt.right(l, ws), 31 <= tt.size(l) {
+  where tt.right(l, ws), 34 <= tt.size(l) {
   if tt.equal(
     l, q, g, tt.Term.eqn(tt.bool(), tt.truth(true), tt.truth(true)),
     tt.Term.eqn(tt.bool(), tt.truth(true), tt.truth(false))
@@ -765,7 +803,7 @@ fn tt.due_is(
   l: tt.Defs, ws: tt.Proofs, n: i64, ty: tt.Term, k: i64, m: i64,
   ghost at: Eq(tt.Def, tt.find(l, n), tt.Def.data(ty, k, m))
 ) -> Eq(i64, tt.due(l), n + m + 1 - tt.size(l))
-  where tt.right(l, ws), 31 <= n, n < tt.size(l), tt.size(l) <= n + m, m < tt.most(),
+  where tt.right(l, ws), 34 <= n, n < tt.size(l), tt.size(l) <= n + m, m < tt.most(),
     tt.size(l) <= tt.most() {
   match l {
     none => auto,
@@ -785,7 +823,7 @@ fn tt.only_constructors(
   l: tt.Defs, ws: tt.Proofs, n: i64, ty: tt.Term, k: i64, m: i64, i: i64,
   ghost at: Eq(tt.Def, tt.find(l, n), tt.Def.data(ty, k, m))
 ) -> tt.Def.fills(tt.find(l, i))
-  where tt.right(l, ws), 31 <= n, n < i, i <= n + m, m < tt.most(), i < tt.size(l),
+  where tt.right(l, ws), 34 <= n, n < i, i <= n + m, m < tt.most(), i < tt.size(l),
     tt.size(l) <= tt.most() {
   match l {
     none => auto,

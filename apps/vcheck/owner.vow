@@ -647,6 +647,7 @@ fn tt.Env.takes_type(
     },
     eqn(_, _, _) => tt.Truly.is(false, auto),
     int(_) => tt.Truly.is(false, auto),
+    text(_) => tt.Truly.is(false, auto),
     var(i) => {
       ghost let _ = tt.Tree.of_values_is(
         tt.Near.kind(g, i), tt.kind_at(s, i), tt.Near.kind_is(g, i, s, is)
@@ -827,6 +828,7 @@ fn tt.Env.no_arrow(
     sort(_) => tt.Truly.is(true, auto),
     own => tt.Truly.is(true, auto),
     int(_) => tt.Truly.is(true, auto),
+    text(_) => tt.Truly.is(true, auto),
     _ => tt.Truly.is(false, auto),
   }
 }
@@ -1129,6 +1131,7 @@ fn tt.Env.names_data(ref e: tt.Env, ref b: tt.Tree) -> tt.Truly(tt.names_data(e.
         match x {
           var(_) => tt.Truly.is(true, auto),
           int(_) => tt.Truly.is(true, auto),
+          text(_) => tt.Truly.is(true, auto),
           glob(n) => {
             ghost let _ = tt.Entry.is_data_is(
               tt.Env.at(e, n), tt.find(e.l, n), tt.Env.at_is(e, n, n)
@@ -1241,6 +1244,7 @@ fn tt.Env.simple(ref e: tt.Env, open: Bool, ref a: tt.Tree) -> tt.Truly(
     },
     var(_) => tt.Truly.is(true, auto),
     int(_) => tt.Truly.is(true, auto),
+    text(_) => tt.Truly.is(true, auto),
     refl(_, _) => tt.Truly.is(true, auto),
     sort(_) => tt.Truly.is(true, auto),
     own => tt.Truly.is(true, auto),
@@ -3103,6 +3107,7 @@ fn tt.Env.owns(
       _ => tt.Weighed.is(tt.Sure.no, g, auto, is),
     },
     alien(_) => tt.Weighed.is(tt.Sure.unknown, g, auto, is),
+    text(_) => tt.Weighed.is(tt.Sure.yes, g, auto, is),
     round(n, _, _, b) => match tt.Env.owns(
       e, g, b, tt.At.params(n +% 2, false), false, tt.Tree.done, s, is
     ) {

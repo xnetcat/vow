@@ -612,6 +612,7 @@ rec {
           none => tt.Found.no(g, tt.No.missing(n), auto),
         },
         int(_) => tt.Found.yes(g, tt.Tree.glob(0), tt.Why.int, auto, auto),
+        text(_) => tt.Found.yes(g, tt.Tree.glob(31), tt.Why.text, auto, auto),
         sort(n) => if 0 <= n && n < 1000000 {
           tt.Found.yes(g, tt.Tree.sort(n + 1), tt.Why.sort, auto, auto)
         } else {
@@ -1334,37 +1335,48 @@ rec {
         no(g, why, at) => tt.Arrow.no(g, why, auto),
         yes(g, a, w, at, ok) => match a {
           pi(k, x, y) => tt.Arrow.yes(g, k, x, y, w, auto, auto),
-          whole => {
-            ghost let b = tt.of(whole);
-            match tt.Env.head(depth - 1, tt.steps_most(), e, g, 0, whole) {
-              red(r, fuel, q, same) => if !tt.Vars.fits(g, r) {
-                tt.Tree.free(r);
-                tt.Arrow.no(g, tt.No.tired, auto)
-              } else {
-                ghost let _ = tt.Vars.fits_is(g, r);
-                ghost let c = tt.of(r);
-                ghost let _ = tt.Term.eq_refl(c);
-                ghost let q = tt.Same.run(c, c, q, tt.Path.none, tt.Same.same);
-                match tt.Env.kind(depth - 1, e, g, r) {
-                  no(g, why, at) => {
-                    tt.Tree.free(r);
-                    tt.Arrow.no(g, why, auto)
-                  },
-                  yes(g, z, w2, at, is, ok2) => {
-                    ghost let w3 = tt.Why.conv(b, tt.of(z), w, w2, q);
-                    tt.Tree.free(z);
-                    match r {
-                      pi(k, x, y) => tt.Arrow.yes(g, k, x, y, w3, auto, auto),
-                      other => {
-                        tt.Tree.free(other);
-                        tt.Arrow.no(g, if fuel <= 0 { tt.No.tired } else { tt.No.wrong }, auto)
-                      },
-                    }
-                  },
-                }
-              },
-            }
-          },
+          whole => tt.Env.arrow_of(depth - 1, e, proof, g, t, whole, s, auto, w),
+        },
+      }
+    }
+  }
+  // The same where the type `a` has to be computed first.
+  fn tt.Env.arrow_of(
+    depth: i64, ref e: tt.Env, proof: Bool, g: tt.Vars, ref t: tt.Tree, a: tt.Tree,
+    ghost s: tt.Scope, ghost at: Eq(tt.Scope, tt.scope_of(g), s), ghost w: tt.Why,
+    ghost ok: tt.holds(e.l, w, proof, s, tt.Claim.has(tt.of(t), tt.of(a)))
+  ) -> tt.Arrow(e.l, proof, s, tt.of(t)) decreases depth {
+    ghost let b = tt.of(a);
+    if depth <= 0 {
+      tt.Tree.free(a);
+      tt.Arrow.no(g, tt.No.tired, auto)
+    } else {
+      match tt.Env.head(depth - 1, tt.steps_most(), e, g, 0, a) {
+        red(r, fuel, q, same) => if !tt.Vars.fits(g, r) {
+          tt.Tree.free(r);
+          tt.Arrow.no(g, tt.No.tired, auto)
+        } else {
+          ghost let _ = tt.Vars.fits_is(g, r);
+          ghost let c = tt.of(r);
+          ghost let _ = tt.Term.eq_refl(c);
+          ghost let q = tt.Same.run(c, c, q, tt.Path.none, tt.Same.same);
+          match tt.Env.kind(depth - 1, e, g, r) {
+            no(g, why, at) => {
+              tt.Tree.free(r);
+              tt.Arrow.no(g, why, auto)
+            },
+            yes(g, z, w2, at, is, ok2) => {
+              ghost let w3 = tt.Why.conv(b, tt.of(z), w, w2, q);
+              tt.Tree.free(z);
+              match r {
+                pi(k, x, y) => tt.Arrow.yes(g, k, x, y, w3, auto, auto),
+                other => {
+                  tt.Tree.free(other);
+                  tt.Arrow.no(g, if fuel <= 0 { tt.No.tired } else { tt.No.wrong }, auto)
+                },
+              }
+            },
+          }
         },
       }
     }

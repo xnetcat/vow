@@ -7,6 +7,31 @@
 // the arrow of its function names: the result is a part of it (7.5).
 type tt.Mark { erased, many, owned, lent, kept } derive (eq)
 
+// The bytes of a text.
+type tt.Letters { none, more(b: i64, rest: tt.Letters) } derive (eq)
+fn tt.Letters.eq_refl(a: tt.Letters) -> tt.Letters.eq(a, a) {
+  match a {
+    none => auto,
+    more(b, rest) => {
+      ghost let _ = tt.Letters.eq_refl(rest);
+      auto
+    },
+  }
+}
+fn tt.Letters.len(a: tt.Letters) -> i64 {
+  match a {
+    none => 0,
+    more(_, rest) => tt.Letters.len(rest) + 1,
+  }
+}
+// The byte number `i`, or -1.
+fn tt.Letters.at(a: tt.Letters, i: i64) -> i64 {
+  match a {
+    none => -1,
+    more(b, rest) => if i == 0 { b } else { tt.Letters.at(rest, i - 1) },
+  }
+}
+
 type tt.Term {
   var(i: i64),
   glob(n: i64), // the declaration number `n` of the program
@@ -17,6 +42,7 @@ type tt.Term {
   app(f: tt.Term, x: tt.Term), // `f(x)`
   def(k: tt.Mark, a: tt.Term, v: tt.Term, b: tt.Term), // `let x: a = v; b`; `b` binds one
   int(v: i64),
+  text(b: tt.Letters), // `"abc"`
   eqn(a: tt.Term, x: tt.Term, y: tt.Term), // `Eq(a, x, y)`
   refl(a: tt.Term, x: tt.Term),
   elim(a: tt.Term, x: tt.Term, y: tt.Term, p: tt.Term, h: tt.Term, d: tt.Term), // `Eq.elim`
@@ -62,6 +88,10 @@ fn tt.Term.eq_refl(a: tt.Term) -> tt.Term.eq(a, a) {
       auto
     },
     int(v) => auto,
+    text(b) => {
+      ghost let _ = tt.Letters.eq_refl(b);
+      auto
+    },
     eqn(a, x, y) => {
       ghost let _ = tt.Term.eq_refl(a);
       ghost let _ = tt.Term.eq_refl(x);
@@ -159,6 +189,13 @@ fn tt.Term.eq_true(a: tt.Term, b: tt.Term) -> Eq(tt.Term, a, b) where tt.Term.eq
     },
     int(v1) => match b {
       int(v2) => auto,
+      _ => auto,
+    },
+    text(b1) => match b {
+      text(b2) => {
+        ghost let _ = tt.Letters.eq_true(b1, b2);
+        auto
+      },
       _ => auto,
     },
     eqn(a1, x1, y1) => match b {
@@ -283,6 +320,7 @@ fn tt.shift(t: tt.Term, by: i64, from: i64) -> tt.Term {
       k, tt.shift(a, by, from), tt.shift(v, by, from), tt.shift(b, by, from + 1)
     ),
     int(v) => tt.Term.int(v),
+    text(b) => tt.Term.text(b),
     eqn(a, x, y) => tt.Term.eqn(
       tt.shift(a, by, from), tt.shift(x, by, from), tt.shift(y, by, from)
     ),
@@ -325,6 +363,7 @@ fn tt.open(t: tt.Term, s: tt.Term, n: i64, at: i64) -> tt.Term {
       k, tt.open(a, s, n, at), tt.open(v, s, n, at), tt.open(b, s, n, at + 1)
     ),
     int(v) => tt.Term.int(v),
+    text(b) => tt.Term.text(b),
     eqn(a, x, y) => tt.Term.eqn(tt.open(a, s, n, at), tt.open(x, s, n, at), tt.open(y, s, n, at)),
     refl(a, x) => tt.Term.refl(tt.open(a, s, n, at), tt.open(x, s, n, at)),
     round(z, a, q, x) => tt.Term.round(

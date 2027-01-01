@@ -114,6 +114,19 @@ fn tt.Tree.give_to(t: tt.Tree, f: tt.Tree) -> tt.Tree {
 // What is read of the variables of a loop, `n` of them. `a`: its type, `(variables) -> proc(r)`. `args`: a call with their first values.
 type tt.Loop : Own { loop_(a: tt.Tree, r: tt.Tree, args: tt.Tree, at: i64) }
 
+// `to` and then `left` bytes of `s` from `at` on, or all there are.
+fn tt.copy(ref s: Str, at: i64, left: i64, to: Str) -> Str decreases left {
+  if left <= 0 {
+    to
+  } else {
+    if 0 <= at && at < Str.len(s) {
+      tt.copy(s, at + 1, left - 1, Str.push(to, Str.byte(s, at)))
+    } else {
+      to
+    }
+  }
+}
+
 rec {
   fn tt.Names.term(depth: i64, ref s: Str, ref n: tt.Names, at: i64) -> tt.Got decreases depth {
     let tag = tt.u8(s, at);
@@ -197,7 +210,8 @@ rec {
         tt.Got.got(tt.Tree.case(i64.and(bits, 1) == 1, i64.and(bits, 2) == 2, x, ty, p, arms), a)
       } else if tag == 13 {
         let l = tt.u32(s, a);
-        tt.Got.alien(13, tt.move(tt.move(a, 4), l))
+        let from = tt.move(a, 4);
+        tt.Got.got(tt.Tree.text(tt.copy(s, from, l, "")), tt.move(from, l))
       } else if tag == 14 {
         tt.Got.alien(14, tt.move(a, 8))
       } else if tag == 15 {
@@ -373,6 +387,14 @@ fn tt.Names.give(n: tt.Names, k: i64, number: i64) -> tt.Named {
       tt.Named.named(tt.Names.names(texts, v), -1)
     },
   }
+}
+
+// The same for a builtin type or function. `Str`, `Str.len` and `Str.byte` have their numbers from the beginning, and the file says again what they
+// are: for the name `k` it is `-2 - k` then, which `tt.Run.judge` compares.
+fn tt.Names.give_builtin(n: tt.Names, k: i64, number: i64) -> tt.Named {
+  let old = if 0 <= k && k < vec.len(n.number) { n.number[k] } else { -1 };
+  let named(n, g) = tt.Names.give(n, k, number);
+  tt.Named.named(n, if 31 <= old && old < 34 { -2 - k } else { g })
 }
 
 // `left` constructors of the type number `of`, whose parameters are `ps`.
@@ -563,7 +585,7 @@ fn tt.Names.declaration(ref s: Str, n: tt.Names, at: i64, next: i64) -> tt.Items
     let got(ty, a) = tt.Names.term(tt.deep(), s, n, tt.move(a, 4));
     tt.Items.items(n, vec.push(v, tt.Item.item(k, tt.Entry.given(ty, tt.Body.none), 50, false)), a)
   } else if tag == 4 {
-    let named(n, k) = tt.Names.give(n, tt.u32(s, a), next);
+    let named(n, k) = tt.Names.give_builtin(n, tt.u32(s, a), next);
     let effects = tt.u8(s, tt.move(a, 4)) != 0;
     // A function of C or of the host may run one that it has kept.
     let ends = tt.u8(s, tt.move(a, 5)) == 0 && !tt.Names.stored(n, tt.u32(s, a));
@@ -586,7 +608,7 @@ fn tt.Names.declaration(ref s: Str, n: tt.Names, at: i64, next: i64) -> tt.Items
       tt.move(a, 1)
     )
   } else if tag == 5 {
-    let named(n, k) = tt.Names.give(n, tt.u32(s, a), next);
+    let named(n, k) = tt.Names.give_builtin(n, tt.u32(s, a), next);
     let params(ps, a) = tt.Names.params(
       s, n, vec.new(tt.Param), tt.move(a, 8), tt.u32(s, tt.move(a, 4))
     );
@@ -668,19 +690,14 @@ fn tt.first_number(ref s: Str) -> i64 {
     29
   } else if s == "proc" {
     30
+  } else if s == "Str" {
+    31
+  } else if s == "Str.len" {
+    32
+  } else if s == "Str.byte" {
+    33
   } else {
     -1
-  }
-}
-fn tt.copy(ref s: Str, at: i64, left: i64, to: Str) -> Str decreases left {
-  if left <= 0 {
-    to
-  } else {
-    if 0 <= at && at < Str.len(s) {
-      tt.copy(s, at + 1, left - 1, Str.push(to, Str.byte(s, at)))
-    } else {
-      to
-    }
   }
 }
 
