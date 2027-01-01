@@ -1,0 +1,48 @@
+#### head
+import "std/fun.vow"; import "std/vec.vow";
+proc nothing(e: Unit) -> Unit { Unit.unit }
+proc keep(f: $F) -> i64 { let p = fun.new(Unit, i64, i64, Unit.unit, proc(ref e: Unit, n: i64) => f(n), nothing); let r = fun.call(i64, i64, p, 1); fun.drop(i64, i64, p); r }
+fn fk(f: (n: i64) -> i64) -> i64 { let v = vec.push(vec.new((n: i64) -> i64), f); let n = vec.len(v); vec.drop(v); n }
+fn store(ghost T: Type, b: T) -> i64 { let v = vec.push(vec.new(T), b); let n = vec.len(v); vec.drop(v); n }
+fn Ch(b: Bool, X: Type, Y: Type) -> Type { if b { X } else { Y } }
+fn Fam(k: i64) -> Type { if k == 1 { (n: i64) -> i64 } else { i64 } }
+type Pk : Type(1) { pk(E: Type) }
+fn El(p: Pk) -> Type { match p { pk(E) => E } }
+//// bad family given as a function of a number
+fn fam(ghost G: (k: i64) -> Type, x: G(1), y: G(2)) -> i64 { store(G(1), x) + store(G(2), y) }
+proc main() -> i64 { let s = Str.concat("a", "b"); let r = fam(Fam, fn(n: i64) => n + Str.len(s), 3); Str.drop(s); r - r }
+//// bad family, in a lambda
+fn on(x: (n: i64) -> i64, b: (e: (n: i64) -> i64, l: (a: (n: i64) -> i64) -> i64) -> i64) -> i64 { b(x, fn(a: (n: i64) -> i64) => store(Fam(1), a)) }
+proc main() -> i64 { let s = Str.concat("a", "b"); let r = on(fn(n: i64) => n + Str.len(s), fn(e: (n: i64) -> i64, l: (a: (n: i64) -> i64) -> i64) => l(e)); Str.drop(s); r - r }
+//// bad type in a pack
+fn pk2(ghost p: Pk, ghost q: Pk, x: El(p), y: El(q)) -> i64 { store(El(q), y) }
+proc main() -> i64 { let s = Str.concat("a", "b"); let r = pk2(Pk.pk(i64), Pk.pk((n: i64) -> i64), 3, fn(n: i64) => n + Str.len(s)); Str.drop(s); r - r }
+//// bad one of two types by an unknown Bool, second
+fn two(ghost c: Bool, ghost A: Type, ghost B: Type, x: Ch(c, A, B), b: (e: Ch(c, A, B), l: (a: Ch(c, A, B)) -> i64) -> i64) -> i64 { b(x, fn(a: Ch(c, A, B)) => store(Ch(c, A, B), a)) }
+proc main() -> i64 { let s = Str.concat("a", "b"); let r = two(false, i64, (n: i64) -> i64, fn(n: i64) => n + Str.len(s), fn(e: (n: i64) -> i64, l: (a: (n: i64) -> i64) -> i64) => l(e)); Str.drop(s); r - r }
+//// bad three types, only the third is a function, pair in a wrapper
+fn t3(ghost A: Type, ghost B: Type, ghost D: Type, x: (n: i64) -> i64, b: (e: (n: i64) -> i64, l: (a: A, b: B, d: D) -> i64) -> i64) -> i64 { b(x, fn(a: A, b: B, d: D) => store(A, a) + store(B, b) + store(D, d)) }
+fn w3(ghost A: Type, ghost B: Type, ghost D: Type, x: (n: i64) -> i64, mk: (u: i64) -> (e: (n: i64) -> i64, l: (a: A, b: B, d: D) -> i64) -> i64) -> i64 { t3(A, B, D, x, fn(e: (n: i64) -> i64, l: (a: A, b: B, d: D) -> i64) => mk(1)(e, l)) }
+proc main() -> i64 { let s = Str.concat("a", "b"); let r = w3(i64, i64, (n: i64) -> i64, fn(n: i64) => n + Str.len(s), fn(u: i64) => fn(e: (n: i64) -> i64, l: (a: i64, b: i64, d: (n: i64) -> i64) -> i64) => l(1, 2, e)); Str.drop(s); r - r }
+//// ok three types, none is a function, pair in a wrapper
+fn t3(ghost A: Type, ghost B: Type, ghost D: Type, x: (n: i64) -> i64, b: (e: (n: i64) -> i64, l: (a: A, b: B, d: D) -> i64) -> i64) -> i64 { b(x, fn(a: A, b: B, d: D) => store(A, a) + store(B, b) + store(D, d)) }
+fn w3(ghost A: Type, ghost B: Type, ghost D: Type, x: (n: i64) -> i64, mk: (u: i64) -> (e: (n: i64) -> i64, l: (a: A, b: B, d: D) -> i64) -> i64) -> i64 { t3(A, B, D, x, fn(e: (n: i64) -> i64, l: (a: A, b: B, d: D) -> i64) => mk(1)(e, l)) }
+proc main() -> i64 { let s = Str.concat("a", "b"); let r = w3(i64, i64, i64, fn(n: i64) => n + Str.len(s), fn(u: i64) => fn(e: (n: i64) -> i64, l: (a: i64, b: i64, d: i64) -> i64) => l(1, 2, e(1))); Str.drop(s); r - r }
+//// bad type of a type: caller hands on a pick of its own two
+fn inner(ghost T: Type, x: T) -> i64 { store(T, x) }
+fn outer(ghost c: Bool, ghost A: Type, ghost B: Type, x: Ch(c, A, B)) -> i64 { inner(Ch(c, A, B), x) }
+proc main() -> i64 { let s = Str.concat("a", "b"); let r = outer(false, i64, (n: i64) -> i64, fn(n: i64) => n + Str.len(s)); Str.drop(s); r - r }
+//// bad two conditions are both types: brought for A, kept for B
+fn ab(ghost A: Type, ghost B: Type, x: A, mk: (a: A) -> B, b: (k: (v: B) -> i64, e: B) -> i64) -> i64 { b(fn(v: B) => store(B, v), mk(x)) }
+proc main() -> i64 { let s = Str.concat("a", "b"); let r = ab((n: i64) -> i64, (n: i64) -> i64, fn(n: i64) => n + Str.len(s), fn(a: (n: i64) -> i64) => a, fn(k: (v: (n: i64) -> i64) -> i64, e: (n: i64) -> i64) => k(e)); Str.drop(s); r - r }
+//// bad result of either type keeps
+fn rs(ghost A: Type, ghost B: Type, x: A, k: (b: B) -> i64) -> (a: A, b: B) -> i64 { fn(a: A, b: B) => store(A, a) + k(b) }
+proc main() -> i64 { let s = Str.concat("a", "b"); let r = rs(i64, (n: i64) -> i64, 1, fk)(2, fn(n: i64) => n + Str.len(s)); Str.drop(s); r - r }
+//// bad both parameters of one lambda, one of each type, and a wrapper of a wrapper
+fn j(ghost A: Type, ghost B: Type, a: A, b: (x: B) -> i64, go: (a: A, b: (x: B) -> i64) -> i64) -> i64 { go(a, b) }
+fn jj(ghost A: Type, ghost B: Type, a: A, b: (x: B) -> i64, go: (a: A, b: (x: B) -> i64) -> i64) -> i64 { j(A, B, a, b, fn(p: A, q: (x: B) -> i64) => j(A, B, p, q, fn(p2: A, q2: (x: B) -> i64) => go(p2, q2))) }
+proc main() -> i64 { let s = Str.concat("a", "b"); let r = jj((n: i64) -> i64, (n: i64) -> i64, fn(n: i64) => n + Str.len(s), fk, fn(a: (n: i64) -> i64, b: (x: (n: i64) -> i64) -> i64) => b(a)); Str.drop(s); r - r }
+//// ok both parameters of one lambda, one of each type, and a wrapper of a wrapper
+fn j(ghost A: Type, ghost B: Type, a: A, b: (x: B) -> i64, go: (a: A, b: (x: B) -> i64) -> i64) -> i64 { go(a, b) }
+fn jj(ghost A: Type, ghost B: Type, a: A, b: (x: B) -> i64, go: (a: A, b: (x: B) -> i64) -> i64) -> i64 { j(A, B, a, b, fn(p: A, q: (x: B) -> i64) => j(A, B, p, q, fn(p2: A, q2: (x: B) -> i64) => go(p2, q2))) }
+proc main() -> i64 { let s = Str.concat("a", "b"); let r = jj((n: i64) -> i64, (n: i64) -> i64, fn(n: i64) => n + Str.len(s), fn(x: (n: i64) -> i64) => x(1), fn(a: (n: i64) -> i64, b: (x: (n: i64) -> i64) -> i64) => b(a)); Str.drop(s); r - r }
