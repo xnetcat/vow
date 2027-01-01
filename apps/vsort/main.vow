@@ -1275,7 +1275,7 @@ proc main() -> i64 {
   let added(p, files) = args.positional(
     p, "FILE", "What to sort; - is the standard input, as without any."
   );
-  let p = args.version(args.many(args.optional(p)), "0.3.1");
+  let p = args.version(args.many(args.optional(p)), "0.4.0");
   match args.read(p) {
     stop(status) => status,
     ok(a) => {

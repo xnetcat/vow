@@ -1,5 +1,278 @@
 # Changelog
 
+## 0.4.0 (1 January 2027)
+
+Vow makes programs for two more systems, FreeBSD and Windows on ARM64, and whole programs as components of WASI 0.2. On Windows a program can call C and be called from C. `sort.vec(v)` and `ordmap.new(Str, i64)` find the
+comparison of a type by themselves, there are `f32` and values with several owners, and a server can have several certificates and exchange them while it runs. The library sorts, hashes, searches and turns numbers into text faster.
+
+`vow check` relies on less. What `auto` proves about numbers is written down step by step and checked again without the solver, and the body of every function is compared with its text by a second parser. `apps/vcheck` is a
+checker written in Vow itself: it does not judge every program yet, but it is proved that what it accepts follows the rules that are written down for it.
+
+Most programs from 0.3 need no change. The library has many new names that a program cannot use for its own: `vow check` says `E1003` at each, and another name is the repair. The section below has the rest.
+
+### What has to be changed in a program from 0.3
+
+- Names that belong to the library now are refused in a program with `E1003`. All that begin with `arc.`, `box.`, `crl.`, `f32.`, `files.`, `parts.`, `prose.` or `ptr.` are among them, also when a program does not import these
+  modules, and so is a type `f32`. The others stand below, with the change that they belong to.
+- A call with all arguments but the comparison is a call with the comparison of the type now, where it was a function that waited for one: `ordmap.new(Str, i64)`, `heap.new(i64)`, `ordmap.Map(Str, i64)`. For the function write
+  `fn(le) => ordmap.new(Str, i64, le)`.
+- `websocket.post_as` sends only messages, of text or of bytes.
+- `hash.add`, and with it `derive (hash)`, gives other numbers than in 0.3. That matters only to a program that keeps them in a file or sends them.
+- Helpers of the library that are gone: `hard.digest_once`, `hard.digest_text_once` and `hard.sha256` (`sha2.text256` does the same), `std.push_first`, `float.point`, `float.digits`, `i128.low`, `i128.digit`, `i128.below`,
+  `i128.fewer` and `i128.zeros`.
+- `auto` no longer works out the length of the text of a number that stands in the program, as in `Str.len($"{123}") == 3`: such texts are made with vectors of bytes now. Compare the length when the program runs.
+- The names `jpeg.has_nothing`, `sort.by_key_len`, `sort.by_key_moves`, `sort.by_key_ordered`, `sort.len_kept`, `sort.stable_len`, `sort.vec_len`,
+  `sorted.u64_len`, `sorted.vec_len`, `sorted.vec_ordered`, `ui.millis`, `watch.look_once`,
+  `websocket.most_later` and `websocket.put_between` belong to the library now.
+- `c.long` and `c.ulong` have 32 bits in C on Windows. A program for Linux or macOS does not change.
+- `fs.turned` and `fs.with_slashes`, helpers of `std/fs.vow`, are gone: `winpath.turned` is the first one, and `winpath.slashes(p)` gives what the second one did.
+- `x509.drop` and `http.clone_front` are procs, so an `fn` cannot call them.
+- `http.Front` has one more constructor, `live`, and `x509.Why` two more, `revoked` and `unlisted`: a `match` on one of them needs these arms (`E2017`). `tls.begin` has one more parameter, the trusted certificates, before `old`. Programs that take `tls.Identity`,
+  `tls.Session` or `x509.Pool` apart find other fields.
+- A server with TLS refuses a client that asks for two names (alert 47), that sends a list of names that is not well formed (alert 50), or that asks for
+  another name in its second hello (alert 47). Before, it did not look at them.
+
+### The language and its checkers
+
+- Known gap: `vow check` can accept a function that leaves generic code inside another value and reads something after it was freed. `vow build` and `vow run` refuse all such programs that we know of ([7.2](docs/LANGUAGE.md#72-the-rules), rule 9).
+- `vow check` without a cache takes less processor time than in v0.3.1, although the second checker now follows a written proof for each `auto` about numbers: 201 s for 242 modules
+  of the library, one after the other on one thread, where v0.3.1 took 217 s. The 60 programs in `examples/` took 37 s in both, 17 programs in `apps/` 37 s after 40 s. Modules whose proofs have become more
+  take longer: `std/laws/map.vow` 5.7 s after 4.1 s.
+- A library for C (`vow build --emit obj|lib|shared`) can have structs, arrays, several values of Vow and functions of C in its `export`s. The header declares the structs and tests their sizes and the places
+  of their fields. Vow reads and writes an array of C in place. A `proc` parameter is a function pointer with a `void *`. [`FFI.md`](docs/FFI.md#calling-vow-from-c) has an example.
+- `std/ptr.vow`: `ptr.To(T)`, a struct or a number behind a pointer of C, and `ptr.Parts(T)`, a result whose fields C gets one by one, so that a value that the function gives back keeps its pointer. A program that declares names which begin with `ptr.` has to rename them, also when it does not import this module.
+- A number with a condition in its type (`m: Month`) can be a parameter of an `export` for C. It is an `int64_t`, and the function tests it.
+- In a library for C, a pointer that a function has taken already, one to a value of another type and one that never came from the library end the process with a message. They were used as they were.
+- In the header of a library, a parameter whose name has a capital or is a macro of C (`N`, `errno`) has a `_` behind it. Callers in C do not notice it.
+- `vec.Vec(T)` and `Array(T, 8)` that a library gives to C have `.._data`, `.._size` and `.._free` in the header.
+- A `const` can be a list of lists, a value with lists in it, or an `Array`: `const ROWS: vec.Table(vec.Vec(i64), _) = [[1], [2, 3]];`, `const DAYS: Array(i64, _) = [31, 28, 31];`. `_` is counted in the
+  types of the inner lists, too, and `auto` proves an index into one of a `vec.Table(vec.Table(i64, _), _)`.
+- `std/vec.vow` has new functions that lists are made of. A program that declares `vec.table_2`, `vec.table_3`, `vec.table_4`, `vec.table_8`, `vec.table_64`, `vec.table_and`, `vec.table_array` or `vec.table_array_from` has to rename it, and so has one that declares `hpack.Field` or `hpack.STATIC`.
+- `std/f32.vow`: `f32`, an IEEE 754 number of 32 bits. It takes 4 bytes in arrays, vectors and recursive types, has the operators and literals of `f64`, prints the shortest digits that read back as the same
+  `f32`, and `derive` knows it. `f32.of` and `f32.to_f64` convert. A program that declares a type `f32` of its own has to rename it.
+- `std/arc.vow`: one value with several owners, also in different threads. The last handle that is given back gives the value to be freed.
+- `std/box.vow`: a value in a block of its own, for a constructor that is much larger than the others of its type.
+- A program that declares names which begin with `f32.`, `arc.` or `box.` has to rename them, also when it does not import these modules.
+- Under `overflow trap`, which is the default, a loop ends where one of its variables is counted up by a sum: `loop (i: i64 = 0) { .. continue(i + 1) }`. The program ends at the latest when `i + 1` does
+  not fit. It was `E2702`, unless the body compared `i` with something. With `overflow wrap` and `+%` nothing has changed. Programs that said `ends` and were refused for this alone are accepted.
+- A measure that follows from the test of a sum, or from the length of a vector after a `push`, is found before everything that is known at the `continue` is worked out. A loop behind five `if`s about a function
+  that unfolds took 740,000 blocks of memory to check, and takes 22,000; others were refused with `E2703`.
+- In a `proc`, `auto` knows behind `a + b`, `a - b` and `a * b` that the result fitted, because the program would have ended there. `s[a + 1]` behind `let c = a + 1` needs no
+  `if i64.add_fits(a, 1)`, and a loop `where 0 <= i` may go on with `i + 1`. Tests that the first one makes unnecessary are left out. In a `fn` nothing is known behind a sum: a
+  proof may call it, and nothing runs there.
+- `auto(f, !g)` looks for a proof with the lemma `f`, whatever it is called, and without `g`.
+- `f.unfold(1, 0)` proves the equation that one writes for it also where `f` calls itself and proves a condition. It was `E2002`.
+- Where a proof takes an induction about every accumulator, as `len(rev_onto(a, L.nil)) == len(a)` does, the message has the lemma that does it, ready to be pasted:
+  `fn len_rev_onto(ghost a: L, ghost b: L) -> len(rev_onto(a, b)) == len(a) + len(b) { auto }`.
+- `i64.add_must_fit(a, b)`, `i64.sub_must_fit` and `i64.mul_must_fit` are procs that give the proof that a result fits, or end the program.
+- `auto` proves a goal that is word for word a fact in scope also where a function stands in it, and it knows that two masks one behind the other are one:
+  `i64.and(i64.and(x, 1085102592571150095), 255) == i64.and(x, 15)`.
+- True programs were refused with "the two checkers disagree" (`E2631`, `E2602`) where the type of a `let` or an argument was left out and has a condition about two literals in
+  it, such as `0 <= 0`.
+- **A call can leave an argument to the instance.** `le: (ref a: T, ref b: T) -> Bool by std.Ord.le` in the parameters of a `fn`, `proc` or `type` is an argument
+  like any other, and a call without it takes the function that the type has: `sort.vec(v)`, `ordmap.new(Str, i64)` (LANGUAGE.md 5.14). `order: sort.Preorder(T, le) by sort.type_order`
+  does the same for the laws of an instance. `vow expand` writes what a call takes.
+- A call can leave out a function that the other arguments show: `ordmap.get(m, k, 0)` for a map in any order. `E2070` said before that it would compute `sort.str_le` again, and
+  every call had to give all arguments.
+- `E1128` says that `by derive` makes the instance.
+- What `auto` proves about numbers is checked a second time. The solver writes down each step of a proof, and the second checker follows the steps with
+  arithmetic of its own. Until now both checkers asked the same solver, so a mistake there was found by neither. `--no-recheck` leaves this out.
+- The file that `vow core` writes says for each `auto` why its goal holds: that both sides are equal by definition, or the types it follows from and the steps of
+  the proof. The first line of the file is now `vow-core 2`.
+- `apps/vcheck`, the checker in Vow, judges an `auto` too: that both sides are equal by definition, and sums, differences, products with a constant, comparisons and conditions, also where they wrap.
+  It is proved that such a goal holds for all numbers for which the facts do. In `examples/` 2,167 declarations are left that it does not judge because of `auto`; there were 3,700, with one program less.
+- When a proof of the solver has too many steps, or numbers that are too large, to be written down, the message is `E2691` and says so. State a step of the proof in front of it.
+- `apps/vcheck`, the checker in Vow, judges more: that a sum, difference or product fits into an `i64`, goals whose types have to be computed first, numbers that are an `if`, `i64.and`, shifts, `i64.div` and `i64.rem` by a constant,
+  and `fn`s with `decreases`. Of the declarations of `examples/` it proves 16,059 outright; there were 15,159. For 306 the reason not to judge them is `auto`, before 2,167, and for none it is `decreases`, before 3,111. Most of the latter wait for linear values now.
+- The first line of the file that `vow core` writes is now `vow-core 3`. The calls of a function with a measure are written with the two reasons why the measure falls ([the format](docs/internals/self.md#the-format)).
+- `apps/vcheck`, the checker in Vow, judges linear values, `ref` and views (LANGUAGE.md 7.2, 7.3 and 7.5, but for loops and threads). Its rules stand in `uses.vow`, and `once.vow` proves of them that an owned variable is consumed once and not used after that, and that a borrowed one is not consumed, on each path through a body that does not end in a `match` without arms.
+  Of the declarations of `examples/` it leaves 5,424 not judged, before 14,539, and proves 31,221, of these 11,646 with axioms and 2,950 with something that was not judged; there were 20,864, 3,771 and 1,034. It takes 7.3 s for them, before 2.1 s. `vow check` does not use it.
+- The first line of the file that `vow core` writes is now `vow-core 4`. A `ref` parameter that `-> ref(a)` names has [a mark of its own](docs/internals/self.md#the-format).
+- `vow check` reads the bodies of functions a second time, too, with the parser of the second checker, and compares them with the terms that were checked: a mistake of the parser or of the elaborator that would make a
+  program do something else than its text is `E4109`, with its place. So far only statements were compared. That holds for all bodies: of a `fn`, a `proc`, a member of an instance, a law, a `bench` block and what
+  `derive` writes. That includes when a sum is computed that can end the program, and which function an operator, `a[i]` or `$"{a}"` calls. `vow check` lists what it could not compare ([`LANGUAGE.md`](docs/LANGUAGE.md#96-checking-and-trust)).
+- The language server and the playground make the same comparison, for the files of the program: the server when nothing has come in for 300 ms, the playground at every check.
+- `LANGUAGE.md` says when a sum in an argument is computed that stands in front of a call of a proc (7.3), and that what stands behind the `}` of an `if` or a `match` without a `;` still belongs to it (3.2), and when the last arm of a `match` may have the name of a constructor as a name for the value (3.4).
+- An argument of a `provide C = m(..)` that only calls something through a variable of its own or a member of an interface runs once, as 5.10 says. It ran again in each operation. A `provide` in the argument of another one of the same service no longer ends the compiler with a fault of its own, and the `?` in an operation of a `provide` in `v with { .. }` no longer keeps the new values from taking the fields of `v` (`E2050`). A loop variable whose type a function computes to a function type is `E3003` and no internal error.
+
+### The compiler and the tools
+
+- `vsed -i`, `vreplace`, `vdiff --apply`, `vtoml` and `vproto -o` read and replace a file in its open directory. A link that somebody else puts into a
+  directory while `vreplace` goes through it, or into a name from a patch of `vdiff`, is not followed.
+- `vreplace` and `vdiff --apply` keep at most 24 directories open, however deep or large the tree, and need a limit of open files of 8.
+- On Windows these tools are `Permission denied` for a file in a directory that may be passed through but not be listed.
+- `vow check` uses what it remembers of whole files also in a package with `allow` in its `vow.pkg`. Before, it read and parsed every file again there.
+- An `f32` outside of vector loops is computed with instructions for 32 bits on x86-64 and ARM64, without conversions. A sum in which each step waits for the last one takes 29 % of the time it took.
+- Whole numbers become text in half the time (`$"{n}"`, `std.push_i64`) and are read in 0.6 of it (`i64.parse`); an `i128` becomes text in half the time.
+- `u64.div_wide(high, low, d)` divides 128 bits by 64. On x86-64 that is one instruction, also in `i128.mul_div` and `i128.div_rem`, which take 0.6 of the time.
+- A loop that appends to a text or a vector keeps the length in a register, and what makes room stands outside of it. Programs are 8 % smaller on average.
+- A loop with `new = min(a, min(b, old) + 1)`, as in the table of an edit distance, takes 0.77 of the time, and one with `max(a, max(b, old) - 3)` 0.58.
+- New names in the library, which a program can no longer declare: `std.eight_digits`, `std.push_low`, `text.eight`, `text.few`, `text.eights`, `float.push_words`, `float.window`, `u64.fewer`, `u64.below`, `u64.digit`,
+  `u64.quotient`, `u64.div_wide`, `i128.padded`. `std.push_first`, `float.point`, `float.digits`, `i128.low`, `i128.digit`, `i128.below`, `i128.fewer` and `i128.zeros` are gone. `std.push_short` takes at most eight digits.
+- `vow bench -- CMD` on Linux said at least 5 MiB for the memory of every program, which was that of `vow` itself. It now runs each program once more and asks for the memory of that alone.
+- On Windows, the language server could say for a moment that a file is not there while an editor replaced it.
+- The constants of a native program are no longer copied when it starts, but for the first 16 KiB: their pages in the file become pages of the memory, on Linux and macOS and for both processors. On Windows they are
+  copied. The program cannot write to those behind the first 16 KiB, on any of the three; the first 16 KiB are memory like any other.
+- A constant of 100,000 numbers can be compiled. `vow check` takes about 2 KB of memory for each `i64` in a list, where it took 23 KB, and gave up on 100,000 numbers.
+- A field `x: Half(100)` of a type `type Half(n: i64) = i64 where 0 <= self && self * 2 in 0..n` takes one byte.
+- A field takes one, two or four bytes also where the ends of its numbers follow from a calculation in the condition of its type, as in `type Digit = i64 where self - 48 in 0..10`.
+- `vow check` lists what each `compile fn` replaces: the function, the one that runs, and the lemma, for the program and for each package. `--json` has them in
+  `replaced`, and `vow build` says how many there are.
+- The hint "it would follow from .." of a proof that is not found names a fact that is not known yet. For `t[i..j]` it said `0 <= Str.len(t)`, which is always so,
+  where `j <= Str.len(t)` was missing. For a measure it is about the first of the two goals that is not proved.
+- A program for the web that ends itself with a number above 255 or below zero ends with its lowest eight bits, as on Linux. The upper bits were taken for the
+  address of a message.
+- A program for the web can read and write with a length of 2 GiB and more in Node: it gets a part, as on Linux, and not an error.
+- `vsed -i` with a symbolic link needs no more open files than with the file itself when both are in one directory, and one more otherwise. When too many are open it
+  says so. It said that the file had changed since it was read.
+- In an editor "go to definition", hover and renaming of a constructor that has several patterns in one `match`, as in `ok(0) => .., ok(_) => ..`, mean that of the type in
+  each of them. From the second on they went to the constructors with this name of all types.
+- `vow fmt --light` and `vow expand` read each file with its `overflow` mode, as `vow check` does. A loop that ends because a sum is tested was refused by them.
+- A program that needed much memory once and then waits gives it back, also that of small blocks, which it kept before. An HTTP server with four threads that had answered six requests of 64 MB each
+  kept 128 MB; now it has 4 MB after 0.2 s without a request. It happens before a wait for a channel, a token, a time, a pipe (not on Windows) or several sockets, if 16 MiB or more could go back. In WebAssembly nothing goes back.
+  A program that waits for one of these is 2.6 to 6.1 KB larger for it; others and WebAssembly modules are not.
+- On Linux for x86-64 a heap that grows by small blocks gets memory pages of 2 MB, as one that grows by large ones did. Trees of 512 MB take about half the time.
+- A program on Linux that stopped asking for such pages, because the system had none, asks again after about 10 s.
+- A thread that is started with an end of `std/order.vow` gets one word less: the program is as large as one with the channel alone.
+- `vow core FILE -o OUT` writes the elaborated declarations of a program and of all that it imports, in a format with a version, for other checkers.
+- `apps/vcheck` is a third checker for a part of the core language, in Vow. It is proved that what it accepts follows the rules that are written down beside it, in Vow, too.
+  `docs/internals/self.md` says what is proved and what is not. `vow check` does not use it.
+- A loop that adds or multiplies floats one after the other, such as `sum +. f(a[i])`, computes `f` for several elements at once. The result is the same to the last bit. With a polynomial of degree 6 it takes half of the
+  time, with a square root 0.3 of it. A plain sum or a sum of products is as fast as before.
+- `/` and `%` by a number that is no constant run in vector loops: 0.11 to 0.3 of the time on x86-64 with AVX2. So do divisions by a constant for all `i64` up to 2^50 (0.36 of the time), and
+  shifts by a number that is no constant (0.25 to 0.45).
+- Four `f32` that are computed alike and written next to each other are computed at once on x86-64 and ARM64: a sum of two vectors takes a quarter of the time, a matrix by a vector 0.43 and a product of two matrices a third.
+- On ARM64 `simd32.u8x32.bits` takes 6 instructions behind a comparison (13 before), and `simd.u8x16.bits` 5 (6 before).
+- `vow build --target freebsd-x86_64` makes programs for FreeBSD 14.4 and later on x86-64, on every machine: static files with files, sockets, threads, processes and terminals. They cannot call C yet, and
+  there are no libraries for C and no windows (`--window`). [`docs/internals/freebsd.md`](docs/internals/freebsd.md) says what of FreeBSD shows through.
+- `vow` can be built on FreeBSD (`cargo build --release -p vow-cli`). The releases have none for it.
+- On macOS `process.send` with the signals 16 and 30, which only Linux has (`SIGSTKFLT`, `SIGPWR`), gives the error 22. It sent `SIGTERM`.
+- On x86-64, where a function needed all sixteen vector registers, a shift of a vector by a number that is not known before could take the number for the vector. The check of the machine code found it, so `vow build` ended with an error and wrote nothing. Only with `--no-validate` was there a wrong program.
+- The compiler could end with an internal error at a product with 0, or of two constants, that was left behind its simplifications. Only a generated program did that; no source text that does is known.
+- `vow build --target wasi2` makes a component of WASI 0.2 of a whole program, without an adapter: arguments, environment, streams, files, clocks, random numbers and sockets. wasmtime and
+  jco run it. `net`, `http` as a client or for one connection after the other, and `tls` work there, with deadlines and tokens ([`docs/WEB.md`](docs/WEB.md#a-program-as-a-component)).
+- The exports of a component (`--target component`) may use files, streams, clocks, random numbers, the environment and sockets. The component imports the interfaces that they need and
+  no others. Before, this was `E3900`. A component whose exports only compute is the same, byte for byte.
+- Pages of `std/ui.vow`, the playground and the site are tested in Firefox as well as in Chrome.
+- In the playground in Firefox, a program with threads could stand still while a WebDriver was attached. The page starts the threads itself now.
+
+### Targets
+
+- `vow build --target windows-arm64` makes a program for Windows 11 on ARM64, on every machine and without other tools: files, the console, other programs, sockets, TLS, threads, vectors and calls of C, as `windows-x86_64` has them. A `vow` for ARM64 builds for it without `--target`; one for x86-64 on such a machine still builds for `windows-x86_64`.
+- `--emit obj|lib|shared` makes libraries for C there, too: `NAME.obj`, `NAME.lib`, or `NAME.dll` with `NAME.dll.lib`.
+- On Windows, `process.signal_group` reaches a program that has only just been started: a request to end could get lost there, and the program ran on. It is ended now if it cannot hear the request yet.
+- Releases have `vow` and the tools of `apps/` for Windows on ARM64. `install.ps1` takes them where a release has them, and before that those for x86-64. `vow update` of a `vow` for x86-64 stays with x86-64; to change, run `install.ps1` again.
+- A program on Windows can call C and be called back, with everything that [`docs/FFI.md`](docs/FFI.md) describes for Linux and macOS, and with threads. A library is a DLL: `"c"` is `ucrtbase.dll`, any other name `NAME.dll`,
+  and `link NAME windows "FILE"` in `vow.pkg` names another file. If a DLL or a function in it is missing, the program says which and ends with status 127. The error `E4070` is gone.
+- Libraries for C on Windows: `vow build --emit obj|lib|shared --target windows-x86_64` writes `NAME.obj`, `NAME.lib`, or `NAME.dll` with the import library `NAME.dll.lib`. Visual Studio, clang, Rust and Python use them, several in one process, from any thread, and a DLL can be
+  loaded and let go of again and again.
+- A number that does not fit into a `long` of 32 bits ends the program with status 133 where it goes to C. The text of the program and its proofs are the same on all systems.
+
+### The standard library
+
+- `dir.read_link_name` says where a link in an open directory leads (`fs.read_link_at_once`), on Linux, macOS, Windows, WASI and in a page.
+- On macOS a native program passes through a directory that may be passed through but not be read, as on Linux.
+- `checksum.crc32`, `crc32c` and `crc64` multiply without carries on processors that can. CRC-32 takes 0.48 cycles for each byte of 64 bytes (13.8 before) and 0.26 of 1 KB (1.4 before),
+  CRC-64 0.25 of 1 MB (1.7 before). `gzip.decompress` takes 26 % fewer cycles for 256 KB of text.
+- `sha1.of` takes 1.9 cycles for each byte (8.5 before) on processors with instructions for SHA-1, and SHA-512 and SHA-384 5.0 (9.2 before) on x86-64 with AVX2. On ARM64 they use the instructions of ARMv8 and ARMv8.2.
+- `blake3.hash` takes 7.3 cycles for each byte of 1 KB (17 before) and 8.7 of 64 bytes (20 before).
+- Base64 is written in 0.36 cycles for each byte (0.76 before) and read in 0.53 (0.87 before) with AVX2. ARM64 and WebAssembly use `shuffle` for it, too.
+- A component (`vow build --target component`) may use SHA-256, HMAC and Ed25519. It was refused, as if the question what the processor has were one for the host.
+- A program with only `sha2` is 9 KB larger on x86-64, one with `encoding` 2 KB. One with `blake3` is 9 KB smaller.
+- New names: `blake3.Rows`, `blake3.columns`, `blake3.four_at`, `blake3.one`, `blake3.placed`, `blake3.rounds_of_one`, `blake3.turned`, `checksum.plain`, `checksum.plain64`,
+  `checksum.run`, `checksum.shorter`, `checksum.words`, `encoding.base64_32`, `encoding.base64_plain`, `encoding.base64_shuffled`, `encoding.looked_up`, `encoding.numbers`,
+  `encoding.table`, `encoding.unbase64_24`, `encoding.unbase64_plain`, `encoding.unbase64_shuffled`, `sha1.blocks`, `sha1.plain`, `sha2.block256`, `sha2.block512`, `sha2.blocks`,
+  `sha2.pack256`, `sha2.pack512`, `sha2.plain`, `sha2.text256`, `sha2.text512`, `sha2.unpack256`, `sha2.unpack512` and `sha2.wipe`. `hard.digest_once`, `hard.digest_text_once` and
+  `hard.sha256` are gone: `sha2.text256` does the same.
+- A signal no longer makes a limit of time start again. `net.accept`, reads, writes and `net.connect` with a limit, on Linux, waited for ever in a program that
+  got a signal more often than its limit is long. Such an operation now ends within twice its limit, a write within three times, or later if another
+  thread takes the connection that it waited for, and without signals as before. `net.connect` gives `io.timed_out()` also where the system calls it "already in progress", and `watch.readable` no longer says "no" early because of a signal.
+- `ui.after` and `ui.every` with a time that is longer than 2^31 ms wait that long. In a page they were over at once.
+- `jpeg.read` passes over restart markers in front of the picture, as other programs do, and reads progressive files in about 12 % less time.
+- `std/laws/sort.vow` says that `sort.vec`, `sort.stable` and `sort.by_key` keep the length (`sort.vec_len` and so on), and of `sort.by_key` that it keeps the
+  elements and puts them in order. The new `std/laws/sorted.vow` has the length and the order for `sorted.vec`, and the length for `sorted.u64`.
+- What a `websocket.Sender` sends while the connection sends a message in pieces waits for its last piece. It went out between them, which the protocol
+  forbids, and the other side closed the connection. `websocket.post_as` takes only messages now, of text or of bytes.
+- 3,505 of its 3,978 procs are known to end; it was 1,348 of 3,800. A program whose `main` says `ends` can read JSON, YAML, TOML, XML, Markdown, CBOR, MessagePack, Protocol Buffers, CSV, a grammar and
+  regular expressions, and use channels, tasks, `std/shared.vow` and `std/par.vow`. For most of them the reason is a limit on how deep the input is or a number of rounds that is counted: at most 2^63.
+- `chan.finish` and `chan.drop` end, so a program with channels can say `ends`.
+- `task.jobs` says `forever`. A proc with `ends` that calls it is refused; before, nothing was known about it and it was refused as well.
+- A read or a write that a signal interrupts is tried again as often as `io.tries()` says, in the last places that tried without a limit; then the error is given back.
+- `chan.never(x)` is for an arm that is never taken: it takes `x` and gives any type, and ends the program if it is called.
+- New names, which no program can declare any more (`E1003`): `chan.never`, `io.read_text_part`, `http.write_on`, `http.wire_bye`, `http.respond_with`, `json.free_values`, `md.free_nodes`, `toml.free_values`,
+  `xml.free_nodes`, `protobuf.behind_comments`, `protobuf.Start`, and names with `_at` behind that of a proc of the library, such as `json.push_at`, `md.build_at`, `sqlite.eval_at` and `yaml.block_at`. The inner procs of these
+  parsers that call each other have one parameter more.
+- Reading grammars takes 2.3% fewer instructions, JSON, TOML, XML, YAML, Protocol Buffers and Markdown to HTML 0.2 to 0.9% more, and an answer of an HTTP server 0.4% fewer. SQLite, CBOR and MessagePack take as long as before.
+- Checking the whole library from an empty cache takes 0.7% more work, counted in blocks of memory, although three times as many procs are shown to end.
+- `sorted.vec` takes a third to a half of the time for 5 to 80 whole numbers: 12 cycles for each of 20 random numbers (38 before, 47 with `sort_unstable`
+  of Rust) and 20 for each of 48 (40 before, 23 with Rust). A program with it is 3 KB smaller. New names: `sorted.few`, `sorted.pair`, `sorted.pair_in`, `sorted.eight`,
+  `sorted.eights`, `sorted.across`, `sorted.ones`, `sorted.twos`, `sorted.fours`, `sorted.halving`, `sorted.merges` and `sorted.doubling`.
+- The search for two or three words of three bytes or more (`search.words`, and with it a `regex` such as `unlikely|likely|barrier`) takes 0.5 cycles for each byte on an x86-64
+  processor without AVX2, where it took 17. With AVX2 it is as fast as before. A program with such a search is 5 to 8 KB larger. New names: `search.Few`, `search.Bytes`, `search.Byte`,
+  `search.all_three`, `search.few_at`, `search.few_from`, `search.few_of`, `search.lanes`, `search.place_of_three`, `search.skip_few` and `search.spread`, and the constructor `few`
+  of `search.Search`.
+- `regex` stays in its loop where a match may begin and comes to nothing, and looks for rare places of a match with vectors where up to 5 of 100 places fit (2 before).
+  `[A-Z][a-z]+ [A-Z][a-z]+` takes 1.9 cycles for each byte of C headers (9.6 before, 6.3 with Rust's crate), `[a-z]+[0-9]+ [a-z]+` 10 (15 before, 6.3 with Rust).
+  `(?m)^#define\s+\w+` takes 1 % more instructions and no more cycles. New names: `regex.Trace`, `regex.traced` and `regex.halts`.
+- `gzip.Level.fast` packs 4 to 9 % smaller, as well as the first level of libdeflate, in 14 to 27 % more instructions. On texts that takes up to 1.2 times
+  the cycles, on random bytes 1.5 to 1.7 times and on zeros 1.9 times. `Level.usual` takes 16 to 27 % fewer
+  instructions for texts of 1 to 10 KB, which come out 0.1 to 0.9 % larger. A program that packs is 4 to 5 KB larger. New names: `deflate.alike_near`, `deflate.alike_far`, `deflate.enter_one`,
+  `deflate.enter` and `deflate.Chosen`.
+- A server that closes a connection behind its last answer goes on reading for longer, until it has heard nothing for a second instead of 200 ms, and for about 5 seconds at most. A client that is far away and still sends, for example an upload that was refused, gets the answer and no broken connection.
+- `pty.start` on macOS: what a program wrote last is still there when nobody has read it half a second after its end. The system threw it away. There the program ends when it was read,
+  and `p.over` is not true yet when a program has only closed its terminal.
+- `pty.finish` on macOS comes back when nobody has read what a shell wrote. It waited for ever.
+- New names, which no program can declare any more (`E1003`): `pty.begin` and `pty.loses_unread`.
+- Without a comparison these take the `std.Ord` of the type: `sort.vec`, `sort.stable`, `sort.array`, `sort.sorted`, `sort.stable_sorted`, `sort.sorted_array`, `par.sort`, `ordmap.new`, `heap.new`,
+  `heap.of_vec`, and the types `ordmap.Map(K, V)`, `heap.Heap(T)`, `sort.Sorted(T, v)`, `sort.SortedArray`, `sort.Preorder(T)`, `heap.Order(T)` and those of the results of `ordmap` and `heap`. `vec.eq`, `list.eq`, `map.eq`,
+  `intmap.eq`, `box.eq` and `arc.eq` take the `std.Equal` of what is inside. With a comparison each means what it did.
+- `interface table.Key` says how keys of a type are compared, hashed and copied. `table.set`, `update`, `change`, `insert`, `remove`, `take`, `find` and `eq`, `hash.of_vec`, `hash.of_list` and `hash.of_owned` take that, and calls that leave them out agree on
+  how keys are compared. A call that is given another equality or hash still takes that, so whoever gives one has to give it in every call of the table. `instance table.Key(D) by derive` is enough for a type with `derive (eq, hash, clone)`.
+- The laws of `std/laws/ordmap.vow`, `std/laws/ordcut.vow` and `std/laws/sort.vow` take the laws of the order from the instance: `ordmap.get_set(m, key, value, 0, right)` and `sort.vec_ordered(v, i, j)` are whole proofs.
+- `table.Key` has instances for `i64`, `u8`, `u16`, `u32`, `u64`, `i8`, `i16`, `i32`, `i128`, `Bool` and `Str`. `f64` and `f32` have none, as a NaN is not equal to itself.
+- With `std/operators.vow` in the program, `a <= b` of two `Str` and `std.Ord.le` stop at the first byte that differs without working out which of three results there is. What they mean is as before.
+- **To change in programs:** a call with all arguments but the comparison was a function that waited for it. Now it is the call with the instance. That was allowed where no argument is linear or `ref`: `ordmap.new(Str, i64)` and
+  `heap.new(i64)`, the types `ordmap.Map(Str, i64)` and `heap.Heap(i64)` as functions of the order, and any of these functions in a statement or a proof, such as `sort.vec(Str, v)`. A running `sort.vec(Str, v)` was `E2509`. Write
+  `fn(le) => ordmap.new(Str, i64, le)` for the function. New names that a program cannot declare: `table.Key`, `sort.type_order`, `sort.type_total`,
+  `std.le_str_from`, `std.le_step`, `std.le_differ`, `std.le_ends`, `std.le_str_from_is`, `std.le_str_short`, `std.le_str_is`.
+- `std/laws/deque.vow` proves that a queue keeps the order of its values, for programs that prove something about their own: `deque.items(d)` is the
+  sequence, and there is a law for each function that changes or reads it.
+- `std/laws/map.vow` and `std/laws/intmap.vow` say what `change` does: `look_change`, `get_change`, `change_put`, and `.._other` for the other keys.
+- `std/laws/ordmap.vow` proves that `ordmap` keeps its keys in order, that `get` finds what `set`, `update` and `insert` put in, and what `len`, `first` and `last`
+  give. `std/laws/ordcut.vow` has the laws for `remove`, `pop_first` and `pop_last`.
+- `std/laws/encoding.vow` proves that the characters of a text in UTF-8 come back, `std/laws/protobuf.vow` that a varint does. `std/laws/text.vow` has
+  what both need: what a text holds after something was appended.
+- `std/laws/bigmul.vow` proves products of `bigint` of up to 200 by 1000 digits of 28 bits, and `std/laws/bigdiv.vow` division by a number below 2^28 in size.
+- `std/winpath.vow` reads names of files as Windows writes them (`C:\a`, `\\server\share\a`), on every system. `fs.is_absolute`, `fs.normal`, `fs.resolve`, `fs.name`, `fs.parent` and `fs.relative` do it by the system on which the program runs. `std/path.vow` is as it was.
+- `fs.open` and others on Windows find `\\server\share` itself. It was taken for a name that ends in `.`.
+- `term.can_suspend()` says whether `term.suspend` can stop the program. On Windows it is `false`, and `term.suspend` gives the terminal back as it is, without closing and opening it.
+- New names: `winpath.slash`, `winpath.turned`, `winpath.past`, `winpath.slashes`, `winpath.disk_end`, `winpath.rooted`, `winpath.names`, `winpath.no_disk`, `winpath.is_absolute`, `winpath.normal`, `winpath.under`, `winpath.join`, `winpath.resolve`, `winpath.name`, `winpath.parent`, `winpath.lower`, `winpath.relative`; `path.way`; `fs.is_absolute`, `fs.normal`, `fs.resolve`, `fs.name`, `fs.parent`, `fs.relative`; `term.can_suspend`.
+- A server with TLS can have several certificates: `tls.also(id, other)`. A client gets the one with the name it asks for (SNI), else one with a star for it, else the first; `tls.only_named(id)`
+  refuses other names with `unrecognized_name`. `http.name_of(w)` and `tls.name_of(c)` are the name that the client asked for when it connected. One name may have certificates with keys of different kinds, and of several one goes first whose signatures the client can check. Each has its own chain, key and answer of OCSP, and a session goes on only with the name
+  and the certificate it was made with. This holds for `http.serve_secure`, for HTTP/2 and for loops of one's own (`docs/TLS.md`, "A server with several certificates").
+- Certificates can be exchanged while the server runs, and connections go on: `http.Front.live(l)`, `tls.live(id)` and `tls.exchange(l, id)`. `examples/two_names.vow` reads its files again every hour.
+- `std/crypto/crl.vow` reads lists of revoked certificates (CRL, RFC 5280), and `crl.trust(roots, l)` makes a client, or a server that asks for certificates, refuse those that are on one or on which there is no
+  list that is good now (`tls.unlisted()`, 4012). One that is trusted itself needs no list, but is refused, too, when it is on one. A list with 100,000 entries is read in 23 ms, looked up in 0.1 microseconds, and shared by all connections.
+- New names: all that begin with `crl.`; `tls.Shown`, `tls.Live`, `tls.Signs`, `tls.Called`, `tls.Pick`, `tls.also`, `tls.only_named`, `tls.live`, `tls.clone_live`, `tls.drop_live`, `tls.current`, `tls.let_go`,
+  `tls.exchange`, `tls.shown`, `tls.has_name`, `tls.clone_shown`, `tls.drop_shown`, `tls.signs`, `tls.called`, `tls.host_at`, `tls.pick`, `tls.bond`, `tls.unknown_name`, `tls.bad_entry`, `tls.unlisted`, `tls.lists_of`, `tls.Said`, `tls.drop_said`, `tls.way`, `tls.ways`, `tls.name_at`, `tls.name_of`;
+  `x509.Extension`, `x509.List`, `x509.Lists`, `x509.Need`, `x509.Record`, `x509.next_extension`, `x509.serial`, `x509.apart`, `x509.no_lists`, `x509.drop_list`, `x509.drop_lists`, `x509.share_name`, `x509.is_at`,
+  `x509.record`, `x509.mark`, `x509.lists_end`, `x509.fit`, `x509.struck`; `http.Meeting`, `http.live_front`, `http.drop_meeting`, `http.wire_name`, `http.name_of`.
+- `std/ui/parts.vow`: parts of a page of `std/html.vow` that are drawn again only when their value changes. For the others neither their function runs nor
+  are their elements compared. A part cannot show something that is not in its value; the checker refuses it. New names: everything that begins with `parts.`, and
+  `html.stamp_at`, `html.take_some`, `html.unchecked_part`, `html.unchecked_again`, `ui.Frame`, `ui.is_frame`, `ui.happen`, `ui.turn`.
+- `dom.first` of `std/ui/dom.vow` draws an interface of controls on a server, and `site.page_styled` of `std/site.vow` answers with it as HTML, its style sheet and its state. The program in
+  the browser keeps the elements, corrects what is different, and keeps what the user has typed in the meantime. New names: `dom.First`, `dom.Names`, `dom.Told`, `dom.element`, `dom.entry`,
+  `dom.first`, `dom.free_out`, `dom.is_layer`, `dom.names`, `dom.no_out`, `dom.past`, `dom.placed`, `dom.styled`, `dom.ten_thousandths`, `dom.told`, `site.inline`, `site.lines`, `site.page_styled`, `site.policy_with`.
+- `std/ui/files.vow`: a field for files, and effects that open the dialog of the browser, read a file as text and send all of them to a server. New names: everything that begins
+  with `files.`.
+- `std/ui/prose.vow`: a field for Markdown with a bar for bold, italic, heading, list and link, and `prose.show`, which draws a parsed text without loading anything. New names: everything that
+  begins with `prose.`.
+- On a page of `std/ui/dom.vow` a paragraph is a `div` with the role `paragraph` and no `p`, so that boxes can stand in one that a server sends.
+- `hash.add` mixes the hash of what came before once more, so `derive (hash)` gives different hashes to values that differ only in their constructor or in how they are nested. Before,
+  `open(1, s)` and `done(0, s)` had the same one, and so had the lists `[[0]]` and `[[], []]`; tables with such keys were right but slower.
+- A page that takes over the HTML of a server keeps what was typed, ticked or chosen only in the field with the same `id`.
+- New names, which a program cannot use for its own: `env.entries`, `net.lookup_here`, `net.resolve_once`, `net.resolved`, `net.tcp_socket`, `net.udp_socket`, `time.read`.
+
 ## 0.3.1 (29 December 2026)
 
 Repairs of mistakes that we found by attacking our own release, most of them in the tools that rewrite source files, in the HTTP server and in the clients for PostgreSQL and Redis. `vow check` and
