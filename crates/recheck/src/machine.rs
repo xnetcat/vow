@@ -1817,7 +1817,7 @@ fn front(l: L, or: i64) -> i64 { let first = match l { nil => or, cons(n, r) => 
 fn nested(l: L, k: L) -> L { match l { nil => k, cons(n, r) => match k { nil => r, cons(m, s) => if n < m { L.cons(m, r) } else { s } } } }
 fn said(l: L, b: Bool) -> i64 {
   match l with h { nil => 1, cons(n, r) => match b with g { true => Eq.elim(L, l, L.cons(n, r), fn(z: L, _: Eq(L, l, z)) => i64, h, 1 + n), false => len(l) } }
-}
+  }
 fn held(x: i64, b: Bool) -> P { let l = L.cons(x, L.nil); if b { P.p(x, l, b) } else { P.p(len(l), onto(l, l), !b) } }
 fn taken(p: P, x: i64) -> i64 { let p(y, l, b) = p; let k = if b { l } else { L.nil }; match k { nil => x + y, cons(n, r) => front(r, n) } }
 ";
