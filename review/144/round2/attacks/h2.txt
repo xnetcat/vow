@@ -1,0 +1,147 @@
+#### head
+import "std/fun.vow"; import "std/vec.vow"; import "std/task.vow"; import "std/chan.vow";
+proc nothing(e: Unit) -> Unit { Unit.unit }
+proc keep(f: $F) -> i64 { let p = fun.new(Unit, i64, i64, Unit.unit, proc(ref e: Unit, n: i64) => f(n), nothing); let r = fun.call(i64, i64, p, 1); fun.drop(i64, i64, p); r }
+proc calls(f: $F) -> i64 { f(1) }
+proc tx(body: proc(e: $F, l: $K) -> i64) -> i64 { let s = Str.concat("q", "r"); let n = body(proc(n: i64) => n + Str.len(s), keep); Str.drop(s); n }
+proc tx3(body: proc(e: $F, x: $F, l: $K) -> i64) -> i64 { let s = Str.concat("q", "r"); let n = body(proc(n: i64) => n + Str.len(s), proc(n: i64) => n, keep); Str.drop(s); n }
+proc ap(k: $K, f: $F) -> i64 { k(f) }
+proc ap2(f: $F, k: $K) -> i64 { k(f) }
+proc no2(f: $F, k: $K) -> i64 { f(1) }
+//// bad local lambda
+$MAIN(tx(proc(e: $F, l: $K) => { let g: proc(k: $K, f: $F) -> i64 = proc(k: $K, f: $F) => k(f); g(l, e) }))$
+//// ok local lambda
+$MAIN(tx(proc(e: $F, l: $K) => { let g: proc(k: $K, f: $F) -> i64 = proc(k: $K, f: $F) => k(proc(n: i64) => n); g(l, e) }))$
+//// bad local lambda captures one
+$MAIN(tx(proc(e: $F, l: $K) => { let g: proc(k: $K) -> i64 = proc(k: $K) => k(e); g(l) }))$
+//// bad local lambda captures the other
+$MAIN(tx(proc(e: $F, l: $K) => { let g: $K = proc(f: $F) => l(f); g(e) }))$
+//// bad both captured
+$MAIN(tx(proc(e: $F, l: $K) => { let g: $F = proc(n: i64) => l(e); g(1) }))$
+//// bad if between bodies
+$MAIN({ let b: proc(e: $F, l: $K) -> i64 = if Str.len(s) > 1 { proc(e: $F, l: $K) => no2(e, l) } else { proc(e: $F, l: $K) => ap2(e, l) }; tx(b) })$
+//// bad if between bodies 2
+$MAIN({ let b: proc(e: $F, l: $K) -> i64 = if Str.len(s) > 1 { proc(e: $F, l: $K) => ap2(e, l) } else { proc(e: $F, l: $K) => no2(e, l) }; tx(b) })$
+//// ok if between bodies
+$MAIN({ let b: proc(e: $F, l: $K) -> i64 = if Str.len(s) > 1 { proc(e: $F, l: $K) => no2(e, l) } else { proc(e: $F, l: $K) => no2(e, l) }; tx(b) })$
+//// bad if inside body
+$MAIN(tx(proc(e: $F, l: $K) => { let b: proc(e: $F, l: $K) -> i64 = if Str.len(s) > 1 { proc(e: $F, l: $K) => no2(e, l) } else { proc(e: $F, l: $K) => ap2(e, l) }; b(e, l) }))$
+//// bad if between keepers in body
+$MAIN(tx(proc(e: $F, l: $K) => { let k: $K = if Str.len(s) > 1 { proc(f: $F) => f(1) } else { l }; k(e) }))$
+//// bad body by match on option
+$MAIN(tx(proc(e: $F, l: $K) => { let k: $K = if e(1) > 0 { if e(2) > 0 { l } else { proc(f: $F) => 1 } } else { proc(f: $F) => 2 }; k(e) }))$
+//// bad rec group as body
+rec { proc ba(e: $F, l: $K) -> i64 { bb(l, e) } proc bb(l: $K, e: $F) -> i64 { if e(1) > 100 { ba(e, l) } else { l(e) } } }
+$MAIN(tx(ba))$
+//// ok rec group as body
+rec { proc ba(e: $F, l: $K) -> i64 { bb(l, e) } proc bb(l: $K, e: $F) -> i64 { if e(1) > 100 { ba(e, l) } else { l(proc(n: i64) => n) } } }
+$MAIN(tx(ba))$
+//// bad rec group, third
+rec { proc pa(n: i64, e: $F, l: $K, b: proc(e: $F, l: $K) -> i64) -> i64 { if n > 0 { pb(n - 1, b, l, e) } else { b(e, l) } } proc pb(n: i64, b: proc(e: $F, l: $K) -> i64, l: $K, e: $F) -> i64 { if n > 0 { pa(n - 1, e, l, b) } else { 1 } } }
+$MAIN(pb(3, ap2, keep, $L))$
+//// bad rec group exchanges places
+rec { proc pa(n: i64, b: proc(x: $K, y: $K) -> i64, e: $K, l: $K) -> i64 { if n > 0 { pb(n - 1, b, l, e) } else { b(e, l) } } proc pb(n: i64, b: proc(x: $K, y: $K) -> i64, e: $K, l: $K) -> i64 { if n > 0 { pa(n - 1, b, e, l) } else { 1 } } }
+$MAIN(pa(3, proc(x: $K, y: $K) => x(proc(n: i64) => y(proc(m: i64) => m)), proc(g: $F) => g(1) + Str.len(s), keep))$
+//// bad rec group exchanges places 2
+rec { proc pa(n: i64, b: proc(x: $K, y: $K) -> i64, e: $K, l: $K) -> i64 { if n > 0 { pb(n - 1, b, l, e) } else { b(e, l) } } proc pb(n: i64, b: proc(x: $K, y: $K) -> i64, e: $K, l: $K) -> i64 { if n > 0 { pa(n - 1, b, e, l) } else { 1 } } }
+$MAIN(pa(3, proc(x: $K, y: $K) => y(proc(n: i64) => x(proc(m: i64) => m)), proc(g: $F) => g(1) + Str.len(s), keep))$
+//// bad result: body gives e back
+proc txf(body: proc(e: (n: i64) -> i64, l: $K) -> ((n: i64) -> i64)) -> i64 { let s = Str.concat("q", "r"); let n = body(fn(n: i64) => n + Str.len(s), keep); let r = keep(n); Str.drop(s); r }
+$MAIN(txf(proc(e: (n: i64) -> i64, l: $K) => e))$
+//// bad fn: result of body joins
+fn fk(f: (n: i64) -> i64) -> i64 { let v = vec.push(vec.new((n: i64) -> i64), f); let n = vec.len(v); vec.drop(v); n }
+fn tf(b: (e: (n: i64) -> i64) -> (k: (f: (n: i64) -> i64) -> i64) -> i64, x: (n: i64) -> i64) -> i64 { let g = b(x); g(fk) }
+proc main() -> i64 { let s = Str.concat("a", "b"); let r = tf(fn(e: (n: i64) -> i64) => fn(k: (f: (n: i64) -> i64) -> i64) => k(e), fn(n: i64) => n + Str.len(s)); Str.drop(s); r - r }
+//// bad fn: partial of body held
+fn fk(f: (n: i64) -> i64) -> i64 { let v = vec.push(vec.new((n: i64) -> i64), f); let n = vec.len(v); vec.drop(v); n }
+fn tf(b: (e: (n: i64) -> i64, k: (f: (n: i64) -> i64) -> i64) -> i64) -> i64 { let s = Str.concat("a", "b"); let g = fn(k: (f: (n: i64) -> i64) -> i64) => b(fn(n: i64) => n + Str.len(s), k); let r = g(fk); Str.drop(s); r }
+proc main() -> i64 { let r = tf(fn(e: (n: i64) -> i64, k: (f: (n: i64) -> i64) -> i64) => k(e)); r - r }
+//// bad fn: curried body, all at once
+fn fk(f: (n: i64) -> i64) -> i64 { let v = vec.push(vec.new((n: i64) -> i64), f); let n = vec.len(v); vec.drop(v); n }
+fn tf(b: (e: (n: i64) -> i64) -> (k: (f: (n: i64) -> i64) -> i64) -> i64) -> i64 { let s = Str.concat("a", "b"); let r = b(fn(n: i64) => n + Str.len(s))(fk); Str.drop(s); r }
+proc main() -> i64 { let r = tf(fn(e: (n: i64) -> i64) => fn(k: (f: (n: i64) -> i64) -> i64) => k(e)); r - r }
+//// bad fn: curried body, let between
+fn fk(f: (n: i64) -> i64) -> i64 { let v = vec.push(vec.new((n: i64) -> i64), f); let n = vec.len(v); vec.drop(v); n }
+fn tf(b: (e: (n: i64) -> i64) -> (k: (f: (n: i64) -> i64) -> i64) -> i64) -> i64 { let s = Str.concat("a", "b"); let r = b(fn(n: i64) => n + Str.len(s))(fk); Str.drop(s); r }
+proc main() -> i64 { let r = tf(fn(e: (n: i64) -> i64) => { let z = e(1); fn(k: (f: (n: i64) -> i64) -> i64) => k(e) }); r - r }
+//// bad fn: three, middle returns a function
+fn fk(f: (n: i64) -> i64) -> i64 { let v = vec.push(vec.new((n: i64) -> i64), f); let n = vec.len(v); vec.drop(v); n }
+fn tf(b: (a: i64, e: (n: i64) -> i64) -> (k: (f: (n: i64) -> i64) -> i64, m: i64) -> i64) -> i64 { let s = Str.concat("a", "b"); let r = b(1, fn(n: i64) => n + Str.len(s))(fk, 2); Str.drop(s); r }
+fn mk(a: i64, e: (n: i64) -> i64) -> (k: (f: (n: i64) -> i64) -> i64, m: i64) -> i64 { fn(k: (f: (n: i64) -> i64) -> i64, m: i64) => k(e) + m }
+proc main() -> i64 { let r = tf(mk); r - r }
+//// ok fn: three, middle returns a function
+fn fk(f: (n: i64) -> i64) -> i64 { let v = vec.push(vec.new((n: i64) -> i64), f); let n = vec.len(v); vec.drop(v); n }
+fn tf(b: (a: i64, e: (n: i64) -> i64) -> (k: (f: (n: i64) -> i64) -> i64, m: i64) -> i64) -> i64 { let s = Str.concat("a", "b"); let r = b(1, fn(n: i64) => n)(fk, 2); Str.drop(s); r }
+fn mk(a: i64, e: (n: i64) -> i64) -> (k: (f: (n: i64) -> i64) -> i64, m: i64) -> i64 { fn(k: (f: (n: i64) -> i64) -> i64, m: i64) => k(e) + m }
+proc main() -> i64 { let r = tf(mk); r - r }
+//// bad fn: partial of a declaration handed
+fn fk(f: (n: i64) -> i64) -> i64 { let v = vec.push(vec.new((n: i64) -> i64), f); let n = vec.len(v); vec.drop(v); n }
+fn a3(k: (f: (n: i64) -> i64) -> i64, n: i64, e: (n: i64) -> i64) -> i64 { k(e) + n }
+fn tf(b: (n: i64, e: (n: i64) -> i64) -> i64) -> i64 { let s = Str.concat("a", "b"); let r = b(1, fn(n: i64) => n + Str.len(s)); Str.drop(s); r }
+proc main() -> i64 { let r = tf(a3(fk)); r - r }
+//// bad fn: partial, both to come
+fn fk(f: (n: i64) -> i64) -> i64 { let v = vec.push(vec.new((n: i64) -> i64), f); let n = vec.len(v); vec.drop(v); n }
+fn a3(m: i64, k: (f: (n: i64) -> i64) -> i64, n: i64, e: (n: i64) -> i64) -> i64 { k(e) + n + m }
+fn tf(b: (k: (f: (n: i64) -> i64) -> i64, n: i64, e: (n: i64) -> i64) -> i64) -> i64 { let s = Str.concat("a", "b"); let r = b(fk, 1, fn(n: i64) => n + Str.len(s)); Str.drop(s); r }
+proc main() -> i64 { let r = tf(a3(7)); r - r }
+//// ok fn: partial, both to come
+fn fk(f: (n: i64) -> i64) -> i64 { let v = vec.push(vec.new((n: i64) -> i64), f); let n = vec.len(v); vec.drop(v); n }
+fn a3(m: i64, k: (f: (n: i64) -> i64) -> i64, n: i64, e: (n: i64) -> i64) -> i64 { k(fn(n: i64) => n) + n + m + e(1) }
+fn tf(b: (k: (f: (n: i64) -> i64) -> i64, n: i64, e: (n: i64) -> i64) -> i64) -> i64 { let s = Str.concat("a", "b"); let r = b(fk, 1, fn(n: i64) => n + Str.len(s)); Str.drop(s); r }
+proc main() -> i64 { let r = tf(a3(7)); r - r }
+//// bad fn: partial of tx with body
+fn fk(f: (n: i64) -> i64) -> i64 { let v = vec.push(vec.new((n: i64) -> i64), f); let n = vec.len(v); vec.drop(v); n }
+fn tf(z: i64, b: (k: (f: (n: i64) -> i64) -> i64, n: i64, e: (n: i64) -> i64) -> i64, y: i64) -> i64 { let s = Str.concat("a", "b"); let r = b(fk, 1, fn(n: i64) => n + Str.len(s)); Str.drop(s); r + z + y }
+fn go(t: (y: i64) -> i64) -> i64 { t(3) }
+fn bd(k: (f: (n: i64) -> i64) -> i64, n: i64, e: (n: i64) -> i64) -> i64 { k(e) + n }
+proc main() -> i64 { let r = go(tf(1, bd)); r - r }
+//// ok fn: partial of tx with body
+fn fk(f: (n: i64) -> i64) -> i64 { let v = vec.push(vec.new((n: i64) -> i64), f); let n = vec.len(v); vec.drop(v); n }
+fn tf(z: i64, b: (k: (f: (n: i64) -> i64) -> i64, n: i64, e: (n: i64) -> i64) -> i64, y: i64) -> i64 { let s = Str.concat("a", "b"); let r = b(fk, 1, fn(n: i64) => n + Str.len(s)); Str.drop(s); r + z + y }
+fn go(t: (y: i64) -> i64) -> i64 { t(3) }
+fn bd(k: (f: (n: i64) -> i64) -> i64, n: i64, e: (n: i64) -> i64) -> i64 { e(n) + n }
+proc main() -> i64 { let r = go(tf(1, bd)); r - r }
+//// bad fn: partial of tx, body to come
+fn fk(f: (n: i64) -> i64) -> i64 { let v = vec.push(vec.new((n: i64) -> i64), f); let n = vec.len(v); vec.drop(v); n }
+fn tf(z: i64, b: (k: (f: (n: i64) -> i64) -> i64, n: i64, e: (n: i64) -> i64) -> i64, y: i64) -> i64 { let s = Str.concat("a", "b"); let r = b(fk, 1, fn(n: i64) => n + Str.len(s)); Str.drop(s); r + z + y }
+fn go(t: (b: (k: (f: (n: i64) -> i64) -> i64, n: i64, e: (n: i64) -> i64) -> i64, y: i64) -> i64, b: (k: (f: (n: i64) -> i64) -> i64, n: i64, e: (n: i64) -> i64) -> i64) -> i64 { t(b, 3) }
+fn bd(k: (f: (n: i64) -> i64) -> i64, n: i64, e: (n: i64) -> i64) -> i64 { k(e) + n }
+proc main() -> i64 { let r = go(tf(1), bd); r - r }
+//// bad fn: body from declaration that gives one
+fn fk(f: (n: i64) -> i64) -> i64 { let v = vec.push(vec.new((n: i64) -> i64), f); let n = vec.len(v); vec.drop(v); n }
+fn tf(z: i64, b: (k: (f: (n: i64) -> i64) -> i64, n: i64, e: (n: i64) -> i64) -> i64, y: i64) -> i64 { let s = Str.concat("a", "b"); let r = b(fk, 1, fn(n: i64) => n + Str.len(s)); Str.drop(s); r + z + y }
+fn mk(b: (k: (f: (n: i64) -> i64) -> i64, n: i64, e: (n: i64) -> i64) -> i64) -> ((k: (f: (n: i64) -> i64) -> i64, n: i64, e: (n: i64) -> i64) -> i64) { b }
+fn bd(k: (f: (n: i64) -> i64) -> i64, n: i64, e: (n: i64) -> i64) -> i64 { k(e) + n }
+proc main() -> i64 { let r = tf(1, mk(bd), 2); r - r }
+//// bad fn: body made by a declaration
+fn fk(f: (n: i64) -> i64) -> i64 { let v = vec.push(vec.new((n: i64) -> i64), f); let n = vec.len(v); vec.drop(v); n }
+fn tf(z: i64, b: (k: (f: (n: i64) -> i64) -> i64, n: i64, e: (n: i64) -> i64) -> i64, y: i64) -> i64 { let s = Str.concat("a", "b"); let r = b(fk, 1, fn(n: i64) => n + Str.len(s)); Str.drop(s); r + z + y }
+fn mk(n: i64) -> ((k: (f: (n: i64) -> i64) -> i64, n: i64, e: (n: i64) -> i64) -> i64) { fn(k: (f: (n: i64) -> i64) -> i64, n: i64, e: (n: i64) -> i64) => k(e) + n }
+proc main() -> i64 { let r = tf(1, mk(1), 2); r - r }
+//// bad fn: tx gives a function that hands
+fn fk(f: (n: i64) -> i64) -> i64 { let v = vec.push(vec.new((n: i64) -> i64), f); let n = vec.len(v); vec.drop(v); n }
+fn mt(b: (k: (f: (n: i64) -> i64) -> i64, n: i64, e: (n: i64) -> i64) -> i64) -> ((e: (n: i64) -> i64, k: (f: (n: i64) -> i64) -> i64) -> i64) { fn(e: (n: i64) -> i64, k: (f: (n: i64) -> i64) -> i64) => b(k, 1, e) }
+fn bd(k: (f: (n: i64) -> i64) -> i64, n: i64, e: (n: i64) -> i64) -> i64 { k(e) + n }
+proc main() -> i64 { let s = Str.concat("a", "b"); let t = mt(bd); let r = t(fn(n: i64) => n + Str.len(s), fk); Str.drop(s); r - r }
+//// bad fn: tx gives a function that hands, keeper in it
+fn fk(f: (n: i64) -> i64) -> i64 { let v = vec.push(vec.new((n: i64) -> i64), f); let n = vec.len(v); vec.drop(v); n }
+fn mt(b: (k: (f: (n: i64) -> i64) -> i64, n: i64, e: (n: i64) -> i64) -> i64) -> ((e: (n: i64) -> i64) -> i64) { fn(e: (n: i64) -> i64) => b(fk, 1, e) }
+fn bd(k: (f: (n: i64) -> i64) -> i64, n: i64, e: (n: i64) -> i64) -> i64 { k(e) + n }
+proc main() -> i64 { let s = Str.concat("a", "b"); let t = mt(bd); let r = t(fn(n: i64) => n + Str.len(s)); Str.drop(s); r - r }
+//// bad fn: body through same
+fn fk(f: (n: i64) -> i64) -> i64 { let v = vec.push(vec.new((n: i64) -> i64), f); let n = vec.len(v); vec.drop(v); n }
+fn tf(z: i64, b: (k: (f: (n: i64) -> i64) -> i64, n: i64, e: (n: i64) -> i64) -> i64, y: i64) -> i64 { let s = Str.concat("a", "b"); let r = b(fk, 1, fn(n: i64) => n + Str.len(s)); Str.drop(s); r + z + y }
+fn same(ghost A: Type, a: A) -> A { a }
+fn bd(k: (f: (n: i64) -> i64) -> i64, n: i64, e: (n: i64) -> i64) -> i64 { k(e) + n }
+proc main() -> i64 { let r = tf(1, same((k: (f: (n: i64) -> i64) -> i64, n: i64, e: (n: i64) -> i64) -> i64, bd), 2); r - r }
+//// bad compile fn
+fn fk(f: (n: i64) -> i64) -> i64 { let v = vec.push(vec.new((n: i64) -> i64), f); let n = vec.len(v); vec.drop(v); n }
+fn tf(z: i64, b: (k: (f: (n: i64) -> i64) -> i64, n: i64, e: (n: i64) -> i64) -> i64, y: i64) -> i64 { let s = Str.concat("a", "b"); let r = b(fk, 1, fn(n: i64) => n + Str.len(s)); Str.drop(s); r + z + y }
+compile fn unroll(n: i64) -> i64 { n }
+fn bd(k: (f: (n: i64) -> i64) -> i64, n: i64, e: (n: i64) -> i64) -> i64 { k(e) + unroll(n) }
+proc main() -> i64 { let r = tf(1, bd, 2); r - r }
+//// bad service: both offered inside tx
+service Ex { proc ex(n: i64) -> i64 }
+service La { proc la(f: $F) -> i64 }
+proc work() -> i64 uses La, Ex { La.la(proc(n: i64) => Ex.ex(n)) }
+$MAIN(tx(proc(e: $F, l: $K) => provide Ex { ex: e }, La { la: l } { work() }))$

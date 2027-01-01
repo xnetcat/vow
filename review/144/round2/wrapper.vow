@@ -1,0 +1,22 @@
+// A right program that main builds. `logged` is refused (E2521), whatever body it is given.
+import "std/fun.vow";
+proc nothing(e: Unit) -> Unit { Unit.unit }
+proc keep(f: proc(n: i64) -> i64) -> i64 {
+  let p = fun.new(Unit, i64, i64, Unit.unit, proc(ref e: Unit, n: i64) => f(n), nothing);
+  let r = fun.call(i64, i64, p, 1);
+  fun.drop(i64, i64, p);
+  r
+}
+proc with_tx(body: proc(exec: proc(n: i64) -> i64, later: proc(f: proc(n: i64) -> i64) -> i64) -> i64) -> i64 {
+  let db = Str.concat("d", "b");
+  let r = body(proc(n: i64) => n + Str.len(db), keep);
+  Str.drop(db);
+  r
+}
+proc logged(body: proc(exec: proc(n: i64) -> i64, later: proc(f: proc(n: i64) -> i64) -> i64) -> i64) -> i64 {
+  with_tx(proc(exec: proc(n: i64) -> i64, later: proc(f: proc(n: i64) -> i64) -> i64) => { print("begin"); body(exec, later) })
+}
+proc main() -> i64 {
+  let r = logged(proc(exec: proc(n: i64) -> i64, later: proc(f: proc(n: i64) -> i64) -> i64) => exec(1) + later(proc(n: i64) => n + 1));
+  r - 5
+}

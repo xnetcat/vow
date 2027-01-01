@@ -1,0 +1,118 @@
+#### head
+import "std/fun.vow"; import "std/vec.vow";
+proc nothing(e: Unit) -> Unit { Unit.unit }
+proc keep(f: $F) -> i64 { let p = fun.new(Unit, i64, i64, Unit.unit, proc(ref e: Unit, n: i64) => f(n), nothing); let r = fun.call(i64, i64, p, 1); fun.drop(i64, i64, p); r }
+proc calls(f: $F) -> i64 { f(1) }
+fn fk(f: (n: i64) -> i64) -> i64 { let v = vec.push(vec.new((n: i64) -> i64), f); let n = vec.len(v); vec.drop(v); n }
+//// bad compile none -> ij
+fn fa(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> i64 { let s = Str.from_i64(5); let r = b(fn(g: (n: i64) -> i64) => g(1), fn(g: (n: i64) -> i64) => g(1)); Str.drop(s); 1 }
+fn fb(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> i64 { let s = Str.from_i64(5); let r = b(fn(g: (n: i64) -> i64) => g(1) + Str.len(s), fk); Str.drop(s); 1 }
+compile fn same(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> Eq(i64, fa(b), fb(b)) { refl(i64, 1) }
+proc main() -> i64 { 0 }
+//// bad compile none -> ji
+fn fa(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> i64 { let s = Str.from_i64(5); let r = b(fn(g: (n: i64) -> i64) => g(1), fn(g: (n: i64) -> i64) => g(1)); Str.drop(s); 1 }
+fn fb(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> i64 { let s = Str.from_i64(5); let r = b(fk, fn(g: (n: i64) -> i64) => g(1) + Str.len(s)); Str.drop(s); 1 }
+compile fn same(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> Eq(i64, fa(b), fb(b)) { refl(i64, 1) }
+proc main() -> i64 { 0 }
+//// bad compile none -> one
+fn fa(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> i64 { let s = Str.from_i64(5); let r = b(fn(g: (n: i64) -> i64) => g(1), fn(g: (n: i64) -> i64) => g(1)); Str.drop(s); 1 }
+fn fb(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> i64 { let s = Str.from_i64(5); let r = b(fk, fn(g: (n: i64) -> i64) => g(1)); Str.drop(s); 1 }
+compile fn same(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> Eq(i64, fa(b), fb(b)) { refl(i64, 1) }
+proc main() -> i64 { 0 }
+//// bad compile none -> lend
+fn fa(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> i64 { let s = Str.from_i64(5); let r = b(fn(g: (n: i64) -> i64) => g(1), fn(g: (n: i64) -> i64) => g(1)); Str.drop(s); 1 }
+fn fb(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> i64 { let s = Str.from_i64(5); let r = b(fn(g: (n: i64) -> i64) => g(1) + Str.len(s), fn(g: (n: i64) -> i64) => g(1)); Str.drop(s); 1 }
+compile fn same(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> Eq(i64, fa(b), fb(b)) { refl(i64, 1) }
+proc main() -> i64 { 0 }
+//// ok compile ij -> none
+fn fa(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> i64 { let s = Str.from_i64(5); let r = b(fn(g: (n: i64) -> i64) => g(1) + Str.len(s), fk); Str.drop(s); 1 }
+fn fb(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> i64 { let s = Str.from_i64(5); let r = b(fn(g: (n: i64) -> i64) => g(1), fn(g: (n: i64) -> i64) => g(1)); Str.drop(s); 1 }
+compile fn same(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> Eq(i64, fa(b), fb(b)) { refl(i64, 1) }
+proc main() -> i64 { 0 }
+//// bad compile ij -> ji
+fn fa(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> i64 { let s = Str.from_i64(5); let r = b(fn(g: (n: i64) -> i64) => g(1) + Str.len(s), fk); Str.drop(s); 1 }
+fn fb(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> i64 { let s = Str.from_i64(5); let r = b(fk, fn(g: (n: i64) -> i64) => g(1) + Str.len(s)); Str.drop(s); 1 }
+compile fn same(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> Eq(i64, fa(b), fb(b)) { refl(i64, 1) }
+proc main() -> i64 { 0 }
+//// bad compile ij -> one
+fn fa(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> i64 { let s = Str.from_i64(5); let r = b(fn(g: (n: i64) -> i64) => g(1) + Str.len(s), fk); Str.drop(s); 1 }
+fn fb(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> i64 { let s = Str.from_i64(5); let r = b(fk, fn(g: (n: i64) -> i64) => g(1)); Str.drop(s); 1 }
+compile fn same(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> Eq(i64, fa(b), fb(b)) { refl(i64, 1) }
+proc main() -> i64 { 0 }
+//// ok compile ij -> lend
+fn fa(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> i64 { let s = Str.from_i64(5); let r = b(fn(g: (n: i64) -> i64) => g(1) + Str.len(s), fk); Str.drop(s); 1 }
+fn fb(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> i64 { let s = Str.from_i64(5); let r = b(fn(g: (n: i64) -> i64) => g(1) + Str.len(s), fn(g: (n: i64) -> i64) => g(1)); Str.drop(s); 1 }
+compile fn same(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> Eq(i64, fa(b), fb(b)) { refl(i64, 1) }
+proc main() -> i64 { 0 }
+//// ok compile ji -> none
+fn fa(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> i64 { let s = Str.from_i64(5); let r = b(fk, fn(g: (n: i64) -> i64) => g(1) + Str.len(s)); Str.drop(s); 1 }
+fn fb(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> i64 { let s = Str.from_i64(5); let r = b(fn(g: (n: i64) -> i64) => g(1), fn(g: (n: i64) -> i64) => g(1)); Str.drop(s); 1 }
+compile fn same(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> Eq(i64, fa(b), fb(b)) { refl(i64, 1) }
+proc main() -> i64 { 0 }
+//// bad compile ji -> ij
+fn fa(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> i64 { let s = Str.from_i64(5); let r = b(fk, fn(g: (n: i64) -> i64) => g(1) + Str.len(s)); Str.drop(s); 1 }
+fn fb(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> i64 { let s = Str.from_i64(5); let r = b(fn(g: (n: i64) -> i64) => g(1) + Str.len(s), fk); Str.drop(s); 1 }
+compile fn same(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> Eq(i64, fa(b), fb(b)) { refl(i64, 1) }
+proc main() -> i64 { 0 }
+//// ok compile ji -> one
+fn fa(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> i64 { let s = Str.from_i64(5); let r = b(fk, fn(g: (n: i64) -> i64) => g(1) + Str.len(s)); Str.drop(s); 1 }
+fn fb(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> i64 { let s = Str.from_i64(5); let r = b(fk, fn(g: (n: i64) -> i64) => g(1)); Str.drop(s); 1 }
+compile fn same(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> Eq(i64, fa(b), fb(b)) { refl(i64, 1) }
+proc main() -> i64 { 0 }
+//// bad compile ji -> lend
+fn fa(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> i64 { let s = Str.from_i64(5); let r = b(fk, fn(g: (n: i64) -> i64) => g(1) + Str.len(s)); Str.drop(s); 1 }
+fn fb(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> i64 { let s = Str.from_i64(5); let r = b(fn(g: (n: i64) -> i64) => g(1) + Str.len(s), fn(g: (n: i64) -> i64) => g(1)); Str.drop(s); 1 }
+compile fn same(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> Eq(i64, fa(b), fb(b)) { refl(i64, 1) }
+proc main() -> i64 { 0 }
+//// ok compile one -> none
+fn fa(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> i64 { let s = Str.from_i64(5); let r = b(fk, fn(g: (n: i64) -> i64) => g(1)); Str.drop(s); 1 }
+fn fb(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> i64 { let s = Str.from_i64(5); let r = b(fn(g: (n: i64) -> i64) => g(1), fn(g: (n: i64) -> i64) => g(1)); Str.drop(s); 1 }
+compile fn same(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> Eq(i64, fa(b), fb(b)) { refl(i64, 1) }
+proc main() -> i64 { 0 }
+//// bad compile one -> ij
+fn fa(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> i64 { let s = Str.from_i64(5); let r = b(fk, fn(g: (n: i64) -> i64) => g(1)); Str.drop(s); 1 }
+fn fb(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> i64 { let s = Str.from_i64(5); let r = b(fn(g: (n: i64) -> i64) => g(1) + Str.len(s), fk); Str.drop(s); 1 }
+compile fn same(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> Eq(i64, fa(b), fb(b)) { refl(i64, 1) }
+proc main() -> i64 { 0 }
+//// bad compile one -> ji
+fn fa(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> i64 { let s = Str.from_i64(5); let r = b(fk, fn(g: (n: i64) -> i64) => g(1)); Str.drop(s); 1 }
+fn fb(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> i64 { let s = Str.from_i64(5); let r = b(fk, fn(g: (n: i64) -> i64) => g(1) + Str.len(s)); Str.drop(s); 1 }
+compile fn same(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> Eq(i64, fa(b), fb(b)) { refl(i64, 1) }
+proc main() -> i64 { 0 }
+//// bad compile one -> lend
+fn fa(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> i64 { let s = Str.from_i64(5); let r = b(fk, fn(g: (n: i64) -> i64) => g(1)); Str.drop(s); 1 }
+fn fb(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> i64 { let s = Str.from_i64(5); let r = b(fn(g: (n: i64) -> i64) => g(1) + Str.len(s), fn(g: (n: i64) -> i64) => g(1)); Str.drop(s); 1 }
+compile fn same(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> Eq(i64, fa(b), fb(b)) { refl(i64, 1) }
+proc main() -> i64 { 0 }
+//// ok compile lend -> none
+fn fa(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> i64 { let s = Str.from_i64(5); let r = b(fn(g: (n: i64) -> i64) => g(1) + Str.len(s), fn(g: (n: i64) -> i64) => g(1)); Str.drop(s); 1 }
+fn fb(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> i64 { let s = Str.from_i64(5); let r = b(fn(g: (n: i64) -> i64) => g(1), fn(g: (n: i64) -> i64) => g(1)); Str.drop(s); 1 }
+compile fn same(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> Eq(i64, fa(b), fb(b)) { refl(i64, 1) }
+proc main() -> i64 { 0 }
+//// bad compile lend -> ij
+fn fa(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> i64 { let s = Str.from_i64(5); let r = b(fn(g: (n: i64) -> i64) => g(1) + Str.len(s), fn(g: (n: i64) -> i64) => g(1)); Str.drop(s); 1 }
+fn fb(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> i64 { let s = Str.from_i64(5); let r = b(fn(g: (n: i64) -> i64) => g(1) + Str.len(s), fk); Str.drop(s); 1 }
+compile fn same(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> Eq(i64, fa(b), fb(b)) { refl(i64, 1) }
+proc main() -> i64 { 0 }
+//// bad compile lend -> ji
+fn fa(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> i64 { let s = Str.from_i64(5); let r = b(fn(g: (n: i64) -> i64) => g(1) + Str.len(s), fn(g: (n: i64) -> i64) => g(1)); Str.drop(s); 1 }
+fn fb(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> i64 { let s = Str.from_i64(5); let r = b(fk, fn(g: (n: i64) -> i64) => g(1) + Str.len(s)); Str.drop(s); 1 }
+compile fn same(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> Eq(i64, fa(b), fb(b)) { refl(i64, 1) }
+proc main() -> i64 { 0 }
+//// bad compile lend -> one
+fn fa(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> i64 { let s = Str.from_i64(5); let r = b(fn(g: (n: i64) -> i64) => g(1) + Str.len(s), fn(g: (n: i64) -> i64) => g(1)); Str.drop(s); 1 }
+fn fb(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> i64 { let s = Str.from_i64(5); let r = b(fk, fn(g: (n: i64) -> i64) => g(1)); Str.drop(s); 1 }
+compile fn same(b: (x: (f: (n: i64) -> i64) -> i64, y: (f: (n: i64) -> i64) -> i64) -> i64) -> Eq(i64, fa(b), fb(b)) { refl(i64, 1) }
+proc main() -> i64 { 0 }
+//// ok wrapper that adds something
+proc tx(body: proc(e: $F, l: $K) -> i64) -> i64 { let s = Str.concat("q", "r"); let n = body(proc(n: i64) => n + Str.len(s), keep); Str.drop(s); n }
+proc logged(body: proc(e: $F, l: $K) -> i64) -> i64 { tx(proc(e: $F, l: $K) => { print("x"); body(e, l) }) }
+proc main() -> i64 { let r = logged(proc(e: $F, l: $K) => e(1) + l(proc(n: i64) => n)); r - r }
+//// ok wrapper, body in place
+proc tx(body: proc(e: $F, l: $K) -> i64) -> i64 { let s = Str.concat("q", "r"); let n = body(proc(n: i64) => n + Str.len(s), keep); Str.drop(s); n }
+proc logged(body: proc(e: $F, l: $K) -> i64) -> i64 { print("x"); tx(body) }
+proc main() -> i64 { let r = logged(proc(e: $F, l: $K) => e(1) + l(proc(n: i64) => n)); r - r }
+//// ok wrapper, retry
+proc tx(body: proc(e: $F, l: $K) -> i64) -> i64 { let s = Str.concat("q", "r"); let n = body(proc(n: i64) => n + Str.len(s), keep); Str.drop(s); n }
+proc retry(k: i64, body: proc(e: $F, l: $K) -> i64) -> i64 { let r = loop (i: i64 = 0) -> i64 { let n = tx(body); if i < k { continue(i + 1) } else { break(n) } }; r }
+proc main() -> i64 { let r = retry(2, proc(e: $F, l: $K) => e(1) + l(proc(n: i64) => n)); r - r }

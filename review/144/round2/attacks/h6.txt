@@ -1,0 +1,37 @@
+#### head
+import "std/fun.vow"; import "std/vec.vow";
+fn fk(f: (n: i64) -> i64) -> i64 { let v = vec.push(vec.new((n: i64) -> i64), f); let n = vec.len(v); vec.drop(v); n }
+fn j1(e: (n: i64) -> i64, l: (f: (n: i64) -> i64) -> i64) -> i64 { l(e) }
+fn j0(e: (n: i64) -> i64, l: (f: (n: i64) -> i64) -> i64) -> i64 { e(1) }
+fn txf(b: (e: (n: i64) -> i64, l: (f: (n: i64) -> i64) -> i64) -> i64) -> i64 { let s = Str.concat("a", "b"); let r = b(fn(n: i64) => n + Str.len(s), fk); Str.drop(s); r }
+//// bad interface member joins
+interface Jo(T: Type) { fn go(x: T, e: (n: i64) -> i64, l: (f: (n: i64) -> i64) -> i64) -> i64; }
+instance Jo(i64) { fn go(x, e, l) { l(e) } }
+proc main() -> i64 { let s = Str.concat("a", "b"); let r = Jo.go(1, fn(n: i64) => n + Str.len(s), fk); Str.drop(s); r - r }
+//// ok interface member does not join
+interface Jo(T: Type) { fn go(x: T, e: (n: i64) -> i64, l: (f: (n: i64) -> i64) -> i64) -> i64; }
+instance Jo(i64) { fn go(x, e, l) { e(x) } }
+proc main() -> i64 { let s = Str.concat("a", "b"); let r = Jo.go(1, fn(n: i64) => n + Str.len(s), fk); Str.drop(s); r - r }
+//// bad interface member joins, by a generic one
+interface Jo(T: Type) { fn go(x: T, e: (n: i64) -> i64, l: (f: (n: i64) -> i64) -> i64) -> i64; }
+instance Jo(i64) { fn go(x, e, l) { l(e) } }
+fn gen(ghost T: Type, x: T) -> i64 where T: Jo { let s = Str.concat("a", "b"); let r = Jo.go(x, fn(n: i64) => n + Str.len(s), fk); Str.drop(s); r }
+proc main() -> i64 { let r = gen(i64, 1); r - r }
+//// bad interface member as a body
+interface Jo(T: Type) { fn go(x: T, e: (n: i64) -> i64, l: (f: (n: i64) -> i64) -> i64) -> i64; }
+instance Jo(i64) { fn go(x, e, l) { l(e) } }
+fn gen(ghost T: Type, x: T) -> i64 where T: Jo { txf(fn(e: (n: i64) -> i64, l: (f: (n: i64) -> i64) -> i64) => Jo.go(x, e, l)) }
+proc main() -> i64 { let r = gen(i64, 1); r - r }
+//// bad interface member is a tx, body joins
+interface Jo(T: Type) { fn go(x: T, b: (e: (n: i64) -> i64, l: (f: (n: i64) -> i64) -> i64) -> i64) -> i64; }
+instance Jo(i64) { fn go(x, b) { txf(b) } }
+proc main() -> i64 { let r = Jo.go(1, j1); r - r }
+//// ok interface member is a tx, body does not
+interface Jo(T: Type) { fn go(x: T, b: (e: (n: i64) -> i64, l: (f: (n: i64) -> i64) -> i64) -> i64) -> i64; }
+instance Jo(i64) { fn go(x, b) { txf(b) } }
+proc main() -> i64 { let r = Jo.go(1, j0); r - r }
+//// bad interface member is a tx, generic caller
+interface Jo(T: Type) { fn go(x: T, b: (e: (n: i64) -> i64, l: (f: (n: i64) -> i64) -> i64) -> i64) -> i64; }
+instance Jo(i64) { fn go(x, b) { txf(b) } }
+fn gen(ghost T: Type, x: T) -> i64 where T: Jo { Jo.go(x, j1) }
+proc main() -> i64 { let r = gen(i64, 1); r - r }

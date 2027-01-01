@@ -1,0 +1,29 @@
+#### head
+import "std/fun.vow"; import "std/vec.vow";
+proc nothing(e: Unit) -> Unit { Unit.unit }
+proc keep(f: $F) -> i64 { let p = fun.new(Unit, i64, i64, Unit.unit, proc(ref e: Unit, n: i64) => f(n), nothing); let r = fun.call(i64, i64, p, 1); fun.drop(i64, i64, p); r }
+proc calls(f: $F) -> i64 { f(1) }
+//// ok apart: keeps for sure, then by a parameter
+proc h(x: $F, b: proc(e: $F, l: $K) -> i64, k: $K) -> i64 { b(x, proc(f: $F) => keep(f) + k(f)) }
+$MAIN(h(proc(n: i64) => n, proc(e: $F, l: $K) => e(1) + l(e), calls))$
+//// ok apart: the other order
+proc h(x: $F, b: proc(e: $F, l: $K) -> i64, k: $K) -> i64 { b(x, proc(f: $F) => k(f) + keep(f)) }
+$MAIN(h(proc(n: i64) => n, proc(e: $F, l: $K) => e(1) + l(e), calls))$
+//// ok apart: three parameters keep
+proc h(x: $F, b: proc(e: $F, l: $K) -> i64, k: $K) -> i64 { b(x, proc(f: $F) => { let r = keep(f); let q = k(proc(n: i64) => f(n)); r + q }) }
+$MAIN(h($L, proc(e: $F, l: $K) => e(1), calls))$
+//// ok apart: lends for sure, then by a parameter
+proc h(x: $K, b: proc(e: $K, l: $K) -> i64, e: $F) -> i64 { let t = Str.concat("a", "b"); let r = b(x, proc(f: $F) => { let y = keep(f); let z = x(proc(n: i64) => f(n)); y + z }); Str.drop(t); r }
+$MAIN(h(calls, proc(e: $K, l: $K) => 1, $L))$
+//// ok apart: brings by two, one for sure
+proc h(x: $F, b: proc(e: $F, l: $K) -> i64, k: $K) -> i64 { let t = Str.concat("a", "b"); let r = b(proc(n: i64) => x(n) + Str.len(t), k); Str.drop(t); r }
+$MAIN(h($L, proc(e: $F, l: $K) => e(1), calls))$
+//// ok apart: brings in a lambda for sure and by a parameter
+proc h(x: proc(k: $K) -> i64, b: proc(e: proc(k: $K) -> i64, l: $K) -> i64, k: $K) -> i64 { let t = Str.concat("a", "b"); let r = b(proc(g: $K) => g(proc(n: i64) => n + Str.len(t)) + x(g), k); Str.drop(t); r }
+$MAIN(h(proc(k: $K) => 1, proc(e: proc(k: $K) -> i64, l: $K) => l(proc(n: i64) => n), calls))$
+//// ok apart: without the third function
+proc h(x: $F, k: $K) -> i64 { let g: $K = proc(f: $F) => keep(f) + k(f); g(x) }
+$MAIN(h(proc(n: i64) => n, calls))$
+//// bad sure: given one that borrows
+proc h(x: $F, b: proc(e: $F, l: $K) -> i64, k: $K) -> i64 { b(x, proc(f: $F) => keep(f) + k(f)) }
+$MAIN(h($L, proc(e: $F, l: $K) => e(1) + l(e), calls))$

@@ -1,0 +1,17 @@
+// A right program. The kernel accepts it and the second checker refuses `h` with E4107, "This is a compiler bug".
+// With `k(f) + keep(f)` both accept it. 370b0e46 and main accept and build it as it is.
+import "std/fun.vow";
+proc nothing(e: Unit) -> Unit { Unit.unit }
+proc keep(f: proc(n: i64) -> i64) -> i64 {
+  let p = fun.new(Unit, i64, i64, Unit.unit, proc(ref e: Unit, n: i64) => f(n), nothing);
+  let r = fun.call(i64, i64, p, 1);
+  fun.drop(i64, i64, p);
+  r
+}
+proc h(x: proc(n: i64) -> i64, body: proc(e: proc(n: i64) -> i64, l: proc(f: proc(n: i64) -> i64) -> i64) -> i64, k: proc(f: proc(n: i64) -> i64) -> i64) -> i64 {
+  body(x, proc(f: proc(n: i64) -> i64) => keep(f) + k(f))
+}
+proc main() -> i64 {
+  let r = h(proc(n: i64) => n, proc(e: proc(n: i64) -> i64, l: proc(f: proc(n: i64) -> i64) -> i64) => e(1) + l(e), proc(f: proc(n: i64) -> i64) => f(1));
+  r - 3
+}

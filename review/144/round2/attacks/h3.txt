@@ -1,0 +1,153 @@
+#### head
+import "std/fun.vow"; import "std/vec.vow"; import "std/task.vow"; import "std/chan.vow";
+proc nothing(e: Unit) -> Unit { Unit.unit }
+proc keep(f: $F) -> i64 { let p = fun.new(Unit, i64, i64, Unit.unit, proc(ref e: Unit, n: i64) => f(n), nothing); let r = fun.call(i64, i64, p, 1); fun.drop(i64, i64, p); r }
+proc calls(f: $F) -> i64 { f(1) }
+proc tx(body: proc(e: $F, l: $K) -> i64) -> i64 { let s = Str.concat("q", "r"); let n = body(proc(n: i64) => n + Str.len(s), keep); Str.drop(s); n }
+proc ap2(f: $F, k: $K) -> i64 { k(f) }
+proc no2(f: $F, k: $K) -> i64 { f(1) }
+proc on(e: $F, l: $K, b: proc(e: $F, l: $K) -> i64) -> i64 { b(e, l) }
+//// bad loop as body
+$MAIN(tx(proc(e: $F, l: $K) => { let r = loop (i: i64 = 0) -> i64 { if i < 2 { let c = l(e); continue(i + 1) } else { break(i) } }; r }))$
+//// bad loop variable that is a function
+$MAIN(tx(proc(e: $F, l: $K) => { let r = loop (i: i64 = 0, g: $F = e) -> i64 { if i < 2 { continue(i + 1, g) } else { break(l(g)) } }; r }))$
+//// bad loop variable that is a keeper
+$MAIN(tx(proc(e: $F, l: $K) => { let r = loop (i: i64 = 0, g: $K = l) -> i64 { if i < 2 { continue(i + 1, g) } else { break(g(e)) } }; r }))$
+//// bad loop variable that is a body
+$MAIN({ let r = loop (i: i64 = 0, b: proc(e: $F, l: $K) -> i64 = proc(e: $F, l: $K) => l(e)) -> i64 { if i < 2 { continue(i + 1, b) } else { break(tx(b)) } }; r })$
+//// bad break gives a body
+$MAIN({ let b: proc(e: $F, l: $K) -> i64 = loop (i: i64 = 0) -> proc(e: $F, l: $K) -> i64 { if i < 1 { continue(i + 1) } else { if i < 2 { break(proc(e: $F, l: $K) => no2(e, l)) } else { break(proc(e: $F, l: $K) => ap2(e, l)) } } }; tx(b) })$
+//// bad break gives a body 2
+$MAIN({ let b: proc(e: $F, l: $K) -> i64 = loop (i: i64 = 0) -> proc(e: $F, l: $K) -> i64 { if i < 1 { continue(i + 1) } else { if i < 2 { break(proc(e: $F, l: $K) => ap2(e, l)) } else { break(proc(e: $F, l: $K) => no2(e, l)) } } }; tx(b) })$
+//// bad match with first arm a lambda of no pairs, second unknown
+type Bd { bd(f: proc(e: $F, l: $K) -> i64) }
+$MAIN({ let c = Bd.bd(proc(e: $F, l: $K) => l(e)); let b: proc(e: $F, l: $K) -> i64 = if Str.len(s) > 1 { c.f } else { proc(e: $F, l: $K) => 1 }; tx(b) })$
+//// bad body read from data
+type Bd { bd(f: proc(e: $F, l: $K) -> i64) }
+$MAIN({ let c = Bd.bd(proc(e: $F, l: $K) => l(e)); tx(c.f) })$
+//// bad body read from data, match
+type Bd { bd(f: proc(e: $F, l: $K) -> i64), none }
+$MAIN({ let c = Bd.bd(proc(e: $F, l: $K) => l(e)); match c { bd(b) => tx(b), none => 1 } })$
+//// bad body declared param or lambda
+proc ch(b: proc(e: $F, l: $K) -> i64, n: i64) -> i64 { let c: proc(e: $F, l: $K) -> i64 = if n > 1 { b } else { proc(e: $F, l: $K) => 1 }; tx(c) }
+$MAIN(ch(ap2, 2))$
+//// bad body declared param or other param
+proc ch(b: proc(e: $F, l: $K) -> i64, d: proc(e: $F, l: $K) -> i64, n: i64) -> i64 { let c: proc(e: $F, l: $K) -> i64 = if n > 1 { b } else { d }; tx(c) }
+$MAIN(ch(no2, ap2, 2))$
+//// ok body declared param on both arms
+proc ch(b: proc(e: $F, l: $K) -> i64, n: i64) -> i64 { let c: proc(e: $F, l: $K) -> i64 = if n > 1 { b } else { b }; tx(c) }
+$MAIN(ch(no2, 2))$
+//// bad body declared param on both arms
+proc ch(b: proc(e: $F, l: $K) -> i64, n: i64) -> i64 { let c: proc(e: $F, l: $K) -> i64 = if n > 1 { b } else { b }; tx(c) }
+$MAIN(ch(ap2, 2))$
+//// bad body let alias
+proc ch(b: proc(e: $F, l: $K) -> i64) -> i64 { let c = b; let d = c; tx(d) }
+$MAIN(ch(ap2))$
+//// bad type alias hides the parameters
+fn B(n: i64) -> Type { if n > 0 { proc(e: $F, l: $K) -> i64 } else { i64 } }
+proc ch(b: B(1)) -> i64 { tx(b) }
+$MAIN(ch(ap2))$
+//// ok type alias hides the parameters
+fn B(n: i64) -> Type { if n > 0 { proc(e: $F, l: $K) -> i64 } else { i64 } }
+proc ch(b: B(1)) -> i64 { tx(b) }
+$MAIN(ch(no2))$
+//// bad type alias hides one function
+fn G(n: i64) -> Type { if n > 0 { $F } else { i64 } }
+proc ch(b: proc(e: G(1), l: $K) -> i64) -> i64 { tx(b) }
+$MAIN(ch(proc(e: G(1), l: $K) => l(e)))$
+//// bad type alias hides the keeper
+fn G(n: i64) -> Type { if n > 0 { $K } else { i64 } }
+$MAIN(tx(proc(e: $F, l: G(1)) => l(e)))$
+//// bad equality of types carries a body
+proc ch(ghost T: Type, ghost h: Eq(Type, proc(e: $F, l: $K) -> i64, T), b: T) -> i64 { 1 }
+$MAIN(tx(Eq.elim(Type, proc(e: $F, l: $K) -> i64, proc(e: $F, l: $K) -> i64, fn(X: Type, e: Eq(Type, proc(e: $F, l: $K) -> i64, X)) => X, refl(Type, proc(e: $F, l: $K) -> i64), proc(e: $F, l: $K) => l(e))))$
+//// bad ghost parameters shift the places
+proc gt(b: proc(ghost a: i64, e: $F, ghost c: i64, l: $K) -> i64) -> i64 { let s = Str.concat("q", "r"); let n = b(1, proc(n: i64) => n + Str.len(s), 2, keep); Str.drop(s); n }
+$MAIN(gt(proc(ghost a: i64, e: $F, ghost c: i64, l: $K) => l(e)))$
+//// bad ghost parameters shift the places, decl
+proc gt(b: proc(ghost a: i64, e: $F, ghost c: i64, l: $K) -> i64) -> i64 { let s = Str.concat("q", "r"); let n = b(1, proc(n: i64) => n + Str.len(s), 2, keep); Str.drop(s); n }
+proc gd(ghost a: i64, e: $F, ghost c: i64, l: $K) -> i64 { ap2(e, l) }
+$MAIN(gt(gd))$
+//// ok ghost parameters shift the places, decl
+proc gt(b: proc(ghost a: i64, e: $F, ghost c: i64, l: $K) -> i64) -> i64 { let s = Str.concat("q", "r"); let n = b(1, proc(n: i64) => n + Str.len(s), 2, keep); Str.drop(s); n }
+proc gd(ghost a: i64, e: $F, ghost c: i64, l: $K) -> i64 { no2(e, l) }
+$MAIN(gt(gd))$
+//// bad ref and linear between
+proc gt(b: proc(e: $F, ref t: Str, u: Str, l: $K) -> i64) -> i64 { let s = Str.concat("q", "r"); let n = b(proc(n: i64) => n + Str.len(s), s, Str.clone("u"), keep); Str.drop(s); n }
+$MAIN(gt(proc(e: $F, ref t: Str, u: Str, l: $K) => { Str.drop(u); l(e) }))$
+//// bad body borrows a keeper in the environment
+$MAIN({ let k: $K = proc(f: $F) => keep(f); tx(proc(e: $F, l: $K) => k(e)) })$
+//// bad body gives to keep by name
+$MAIN(tx(proc(e: $F, l: $K) => keep(e)))$
+//// bad own borrower to l
+$MAIN(tx(proc(e: $F, l: $K) => l($L)))$
+//// bad own borrower to l through on
+$MAIN(tx(proc(e: $F, l: $K) => on($L, l, ap2)))$
+//// bad e to keep through on
+$MAIN(tx(proc(e: $F, l: $K) => on(e, keep, ap2)))$
+//// bad e, l to on with ap2
+$MAIN(tx(proc(e: $F, l: $K) => on(e, l, ap2)))$
+//// ok e, l to on with no2
+$MAIN(tx(proc(e: $F, l: $K) => on(e, l, no2)))$
+//// bad on with body of the lambda
+$MAIN(tx(proc(e: $F, l: $K) => on(proc(n: i64) => n, l, proc(a: $F, b: $K) => b(e))))$
+//// bad on with body of the lambda 2
+$MAIN(tx(proc(e: $F, l: $K) => on(e, calls, proc(a: $F, b: $K) => l(a))))$
+//// bad on with body of the lambda 3
+$MAIN(tx(proc(e: $F, l: $K) => on(e, proc(f: $F) => l(f), no2) + on(e, proc(f: $F) => l(f), ap2)))$
+//// bad thread gets both
+proc th(e: $F, l: $K) { l(e); }
+$MAIN(tx(proc(e: $F, l: $K) => { spawn th(e, l); 1 }))$
+//// bad thread gets a body
+proc th(b: proc(e: $F, l: $K) -> i64) { b(proc(n: i64) => n, calls); }
+$MAIN({ spawn th(proc(e: $F, l: $K) => Str.len(s)); 1 })$
+//// bad given again with places in another order, rec
+rec { proc ra(n: i64, x: $K, y: $K, z: $K, b: proc(x: $K, y: $K, z: $K) -> i64) -> i64 { if n > 0 { ra2(n - 1, y, z, x, b) } else { b(x, y, z) } } proc ra2(n: i64, x: $K, y: $K, z: $K, b: proc(x: $K, y: $K, z: $K) -> i64) -> i64 { ra(n, x, y, z, b) } }
+$MAIN(ra(1, calls, calls, proc(g: $F) => g(1) + Str.len(s), proc(x: $K, y: $K, z: $K) => keep(proc(n: i64) => y(proc(m: i64) => m))))$
+//// bad three, rotated, joins 0 and 2
+rec { proc ra(n: i64, x: $K, y: $K, z: $K, b: proc(x: $K, y: $K, z: $K) -> i64) -> i64 { if n > 0 { ra2(n - 1, y, z, x, b) } else { b(x, y, z) } } proc ra2(n: i64, x: $K, y: $K, z: $K, b: proc(x: $K, y: $K, z: $K) -> i64) -> i64 { ra(n, x, y, z, b) } }
+$MAIN(ra(1, keep, calls, proc(g: $F) => g(1) + Str.len(s), proc(x: $K, y: $K, z: $K) => z(proc(n: i64) => y(proc(m: i64) => m))))$
+//// ok three, rotated, harmless
+rec { proc ra(n: i64, x: $K, y: $K, z: $K, b: proc(x: $K, y: $K, z: $K) -> i64) -> i64 { if n > 0 { ra2(n - 1, y, z, x, b) } else { b(x, y, z) } } proc ra2(n: i64, x: $K, y: $K, z: $K, b: proc(x: $K, y: $K, z: $K) -> i64) -> i64 { ra(n, x, y, z, b) } }
+$MAIN(ra(1, keep, calls, proc(g: $F) => g(1), proc(x: $K, y: $K, z: $K) => z(proc(n: i64) => y(proc(m: i64) => m))))$
+//// bad three through, each pair harmless: e -> m -> l
+proc mid(a: $F, m: proc(f: $F, g: $K) -> i64, l: $K) -> i64 { m(a, l) }
+$MAIN(mid($L, ap2, keep))$
+//// bad three through, one is the joiner in a body
+proc tm(b: proc(e: $F, m: proc(f: $F, g: $K) -> i64, l: $K) -> i64) -> i64 { let s = Str.concat("q", "r"); let n = b(proc(n: i64) => n + Str.len(s), ap2, keep); Str.drop(s); n }
+$MAIN(tm(proc(e: $F, m: proc(f: $F, g: $K) -> i64, l: $K) => m(e, l)))$
+//// ok three through, the joiner is not used for both
+proc tm(b: proc(e: $F, m: proc(f: $F, g: $K) -> i64, l: $K) -> i64) -> i64 { let s = Str.concat("q", "r"); let n = b(proc(n: i64) => n + Str.len(s), ap2, keep); Str.drop(s); n }
+$MAIN(tm(proc(e: $F, m: proc(f: $F, g: $K) -> i64, l: $K) => m(e, calls) + m(proc(n: i64) => n, l)))$
+//// ok the joiner is another one
+proc tm(b: proc(e: $F, m: proc(f: $F, g: $K) -> i64, l: $K) -> i64) -> i64 { let s = Str.concat("q", "r"); let n = b(proc(n: i64) => n + Str.len(s), ap2, keep); Str.drop(s); n }
+$MAIN(tm(proc(e: $F, m: proc(f: $F, g: $K) -> i64, l: $K) => e(1)))$
+//// bad service: both offered inside tx
+service Two2 { ex(n: i64) -> i64, la(f: $F) -> i64 }
+proc work() -> i64 needs Two2 { Two2.la(proc(n: i64) => Two2.ex(n)) }
+$MAIN(tx(proc(e: $F, l: $K) => provide Two2 { ex(n) => e(n), la(f) => l(f) } { work() }))$
+//// ok service: both offered inside tx
+service Two2 { ex(n: i64) -> i64, la(f: $F) -> i64 }
+proc work() -> i64 needs Two2 { Two2.la(proc(n: i64) => n) + Two2.ex(1) }
+$MAIN(tx(proc(e: $F, l: $K) => provide Two2 { ex(n) => e(n), la(f) => l(f) } { work() }))$
+//// bad service gives a body
+service Bo { bo(e: $F, l: $K) -> i64 }
+proc work() -> i64 needs Bo { tx(proc(e: $F, l: $K) => Bo.bo(e, l)) }
+$MAIN(provide Bo { bo(e, l) => l(e) } { work() })$
+//// ok service gives a body
+service Bo { bo(e: $F, l: $K) -> i64 }
+proc work() -> i64 needs Bo { tx(proc(e: $F, l: $K) => Bo.bo(e, l)) }
+$MAIN(provide Bo { bo(e, l) => e(1) } { work() })$
+//// bad service runs the body
+service Ru { ru(b: proc(e: $F, l: $K) -> i64) -> i64 }
+proc work() -> i64 needs Ru { Ru.ru(ap2) }
+$MAIN(provide Ru { ru(b) => tx(b) } { work() })$
+//// ok service runs the body
+service Ru { ru(b: proc(e: $F, l: $K) -> i64) -> i64 }
+proc work() -> i64 needs Ru { Ru.ru(no2) }
+$MAIN(provide Ru { ru(b) => tx(b) } { work() })$
+//// bad nested provide
+service Ex { ex(n: i64) -> i64 }
+service La { la(f: $F) -> i64 }
+proc work() -> i64 needs Ex, La { La.la(proc(n: i64) => Ex.ex(n)) }
+$MAIN(tx(proc(e: $F, l: $K) => provide Ex { ex(n) => e(n) } { provide La { la(f) => l(f) } { work() } }))$
