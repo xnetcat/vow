@@ -253,8 +253,18 @@ fn ends_of((lo, hi): Ends) -> impl Iterator<Item = (End, Ends)> {
     ends.into_iter().filter(|(_, e)| *e != ANYWHERE)
 }
 
+/// A function that was made with fewer passes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Fewer {
+    pub function: u32,
+    /// Whoever calls [`settle`] puts it there.
+    pub name: String,
+    /// What was different in each try before the last one.
+    pub why: Vec<String>,
+}
+
 /// How much was compared.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Compared {
     pub functions: usize,
     /// Instructions of the old graph and of the new one.
@@ -264,14 +274,14 @@ pub struct Compared {
     pub steps: usize,
     pub again: usize,
     /// The functions that whoever made them made with fewer passes, since the first result could not be followed.
-    pub fewer: usize,
+    pub fewer: Vec<Fewer>,
     /// Those of which nobody knows whether the passes kept what they do, since that took too long even with the fewest passes. They are not in
     /// the numbers above.
     pub unknown: usize,
 }
 
 impl Compared {
-    pub const NOTHING: Compared = Compared { functions: 0, before: 0, after: 0, steps: 0, again: 0, fewer: 0, unknown: 0 };
+    pub const NOTHING: Compared = Compared { functions: 0, before: 0, after: 0, steps: 0, again: 0, fewer: Vec::new(), unknown: 0 };
 }
 
 /// Where the graphs differ.

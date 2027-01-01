@@ -64,7 +64,7 @@ fn real_programs_pass_for_every_target_and_the_check_changes_only_what_it_cannot
                 let make = |validate| {
                     let options = vow_backend::Options { optimize, vectors, validate, counts: Some(counts), ..Default::default() };
                     let made = vow_backend::emit_native(&program, &options, target);
-                    let fewer = counts.lock().expect("the counts").passes.fewer;
+                    let fewer = counts.lock().expect("the counts").passes.fewer.len();
                     (made.unwrap_or_else(|e| panic!("{} for {target:?}: {e}", path.display())), fewer)
                 };
                 // A function that it cannot follow has fewer passes, and all others are as they would be.
@@ -259,8 +259,8 @@ fn a_program_that_took_long_to_compare_does_not() {
         let begin = std::time::Instant::now();
         let options = vow_backend::Options { counts: Some(&COUNTS), ..Default::default() };
         vow_backend::emit_native(&program, &options, target).expect("a right program");
-        let passes = COUNTS.lock().expect("no panic").passes;
-        assert!(passes.functions > 5 && passes.unknown == 0 && passes.fewer <= 1, "{target:?}: {passes:?}");
+        let passes = COUNTS.lock().expect("no panic").passes.clone();
+        assert!(passes.functions > 5 && passes.unknown == 0 && passes.fewer.len() <= 1, "{target:?}: {passes:?}");
         assert!(begin.elapsed().as_secs() < 30, "{target:?} took {:?}", begin.elapsed());
     }
 }

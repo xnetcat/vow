@@ -844,8 +844,12 @@ fn say_counts(args: &Args) {
         p.after,
         p.before,
         p.functions,
-        p.fewer
+        p.fewer.len()
     );
+    for f in &p.fewer {
+        say!("fewer passes for {}, as the check did not follow all of them", f.name);
+        f.why.iter().for_each(|why| say!("  {why}"));
+    }
 }
 
 fn mode(target: Target) -> u32 {

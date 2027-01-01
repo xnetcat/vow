@@ -2939,11 +2939,13 @@ fn emit_told(
             }
         };
         // What cannot be followed is made with less. If that is another program, too, there is none.
+        let mut why = Vec::new();
         for fewer in 1..=passes::LAST {
-            let Some(was) = was.as_ref().filter(|_| matches!(code, Err(Stopped::Passes(_)))) else { break };
+            let (Some(was), Err(Stopped::Passes(e))) = (&was, &code) else { break };
+            why.push(passes::why(e));
             code = once(was, fewer);
             if let Ok(code) = &mut code {
-                code.passed.iter_mut().for_each(|p| p.with_fewer());
+                code.passed.iter_mut().for_each(|p| p.with_fewer(why.clone()));
             }
         }
         let mut code = code.map_err(|(Stopped::Passes(e) | Stopped::Code(e))| in_func(program, i, e))?;

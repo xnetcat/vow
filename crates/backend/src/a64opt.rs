@@ -1674,13 +1674,15 @@ fn emit_told(
         let mut passed = passes::check(f, &Cfg::new(f), &ARM64, options.bounds_checks);
         let was = passed.as_ref().map_or(true, |p| p.as_ref().is_some_and(Passed::was_told)).then(|| passes::before(f)).flatten();
         // What cannot be followed is made with less. If that is another program, too, there is none.
+        let mut why = Vec::new();
         for fewer in 1..=passes::LAST {
-            let Some(was) = was.as_ref().filter(|_| passed.is_err()) else { break };
+            let (Some(was), Err(e)) = (&was, &passed) else { break };
+            why.push(passes::why(e));
             *f = was.with(fewer);
             split = passes::once_more(|| mopt::finish(f, effects, &Traits { fewer, ..traits }));
             passed = passes::check(f, &Cfg::new(f), &ARM64, options.bounds_checks);
             if let Ok(passed) = &mut passed {
-                passed.iter_mut().for_each(|p| p.with_fewer());
+                passed.iter_mut().for_each(|p| p.with_fewer(why.clone()));
             }
         }
         (split, passed, was)

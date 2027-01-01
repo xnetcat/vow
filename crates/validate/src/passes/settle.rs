@@ -7,7 +7,7 @@
 //!
 //! What a call may write is said, too, and here it is compared with what the called function does.
 
-use super::{check, ends_of, Compared, Difference, End, Ends, Found, Promise, Said, Used};
+use super::{check, ends_of, Compared, Difference, End, Ends, Fewer, Found, Promise, Said, Used};
 use crate::{Does, Function, Inst, Memory, Touches};
 use std::collections::{HashMap, HashSet};
 use vow_core::workers::{self, Workers};
@@ -79,9 +79,11 @@ impl Passed {
         }
     }
 
-    /// It is a function that was made again with fewer passes, or with passes that know less.
-    pub fn with_fewer(&mut self) {
-        self.compared.fewer = 1 - self.compared.unknown.min(1);
+    /// It is a function that was made again with fewer passes, or with passes that know less, because of what these say.
+    pub fn with_fewer(&mut self, why: Vec<String>) {
+        if self.compared.unknown == 0 {
+            self.compared.fewer = vec![Fewer { function: self.own, name: String::new(), why }];
+        }
     }
 
     /// Whether it takes something for granted of other functions.
@@ -303,7 +305,7 @@ pub fn settle(all: &mut [Passed], from_outside: &[u32], workers: Workers) -> Res
         sum.after += p.compared.after;
         sum.steps += p.compared.steps;
         sum.again += p.compared.again;
-        sum.fewer += p.compared.fewer;
+        sum.fewer.extend(p.compared.fewer.iter().cloned());
         sum.unknown += p.compared.unknown;
     }
     Ok(sum)

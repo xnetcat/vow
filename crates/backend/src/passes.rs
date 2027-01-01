@@ -280,7 +280,7 @@ pub(crate) fn check(f: &Fun, cfg: &Cfg, m: &Machine, zero: bool) -> Result<Optio
     };
     // Its passes know less than they could.
     if given.is_untold() && passed.was_told() {
-        passed.with_fewer();
+        passed.with_fewer(vec!["it does not stand with what its passes are told of the numbers of others".into()]);
     }
     Ok(Some(passed))
 }
@@ -293,9 +293,16 @@ fn compare(old: Function, new: Function, said: Said, _fewer: u8) -> Result<Passe
     passes::compare(old, new, said)
 }
 
+const CHANGED: &str = "the passes changed what a function does, in ";
+
 fn refused(d: passes::Difference) -> BackendError {
-    let message = format!("the passes changed what a function does, in block {}, instruction {}: {}", d.at.0, d.at.1, d.message);
+    let message = format!("{CHANGED}block {}, instruction {}: {}", d.at.0, d.at.1, d.message);
     BackendError { kind: ErrorKind::Miscompiled, message }
+}
+
+/// Why it is made once more.
+pub(crate) fn why(e: &BackendError) -> String {
+    e.message.strip_prefix(CHANGED).unwrap_or(&e.message).into()
 }
 
 /// Why there is no program.
@@ -361,7 +368,12 @@ pub(crate) fn settle(
     let mut left = ROUNDS;
     loop {
         let failed = match passes::settle(&mut all, &from_outside, workers) {
-            Ok(compared) => return Ok(compared),
+            Ok(mut compared) => {
+                for f in &mut compared.fewer {
+                    f.name = program.funcs.get(f.function as usize).map_or("run", |f| &f.name).into();
+                }
+                return Ok(compared);
+            }
             Err(failed) => failed,
         };
         let mut told: Vec<usize> = failed.iter().map(|(f, _)| *f as usize).collect();
