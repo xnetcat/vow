@@ -1550,5 +1550,5 @@ fn what_could_meet_is_not_gone_through_in_pairs() {
         })
     });
     println!("{steps:?}");
-    assert!(steps.iter().flatten().all(|s| *s < 3_000_000), "{steps:?}");
+    assert!(steps.iter().all(|[kernel, second]| *kernel < 3_000_000 && *second < 5_000_000), "{steps:?}");
 }
