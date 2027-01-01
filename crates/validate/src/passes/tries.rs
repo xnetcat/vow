@@ -1431,6 +1431,22 @@ fn a_value_has_the_size_of_what_makes_it() {
             assert_eq!(super::wide::fits(&with(m), &single), m == n, "{bytes} bytes of {m} words");
         }
     }
+    // An address is made of numbers of one word, and so is a word that is taken out of a value: of four words a term only knows the halves.
+    let sized = |sizes: &[u8]| Function { name: String::new(), words: sizes.to_vec(), params: vec![], blocks: vec![] };
+    let Memory::Access(mut at) = access("a", "0", None) else { panic!("an access") };
+    at.index = arg("b");
+    let address = Inst { memory: Memory::Address(at), ..inst(Does::Compute, &["a", "b"], &["c"]) };
+    let word = |k: u8| Inst { words: &[[(0, 0)], [(0, 1)]][usize::from(k)], ..inst(Does::Compute, &["a"], &["b"]) };
+    assert!(super::wide::fits(&sized(&[1, 1, 1]), &address));
+    assert!(super::wide::fits(&sized(&[2, 1]), &word(0)) && super::wide::fits(&sized(&[2, 1]), &word(1)));
+    for n in [2, 4] {
+        assert!(!super::wide::fits(&sized(&[n, 1, 1]), &address), "a base of {n} words");
+        assert!(!super::wide::fits(&sized(&[1, n, 1]), &address), "an index of {n} words");
+    }
+    for k in [0, 1] {
+        assert!(!super::wide::fits(&sized(&[4, 1]), &word(k)), "word {k} of four");
+        assert!(!super::wide::fits(&sized(&[4, 2]), &word(k)), "word {k} of four, and nothing");
+    }
     assert!(all.len() > 100, "{}", all.len());
     for (i, sizes, words) in all {
         let fits = |to: u8| {

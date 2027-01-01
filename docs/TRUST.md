@@ -14,7 +14,7 @@ A program that `vow check` accepts is right as far as these parts are right. Lin
 | what writes plans for `apps/vcheck`, in `crates/recheck` too (`PLANS` in `ci/trusted.py`, not trusted) | 1,718 lines | nothing in `vow check`, which does not use it |
 | `crates/linear`, ownership | 1,603 lines | use after free, double free, a leak, if the second ownership checker does too |
 | the second ownership checker, in `crates/recheck` too | 2,404 lines | nothing alone; both have to accept a program |
-| `crates/validate`, the check of the passes and of the machine code | 15,843 lines | miss a mistake of the optimiser or in the allocation of registers; it only ever refuses programs |
+| `crates/validate`, the check of the passes and of the machine code | 15,844 lines | miss a mistake of the optimiser or in the allocation of registers; it only ever refuses programs |
 | the code between a program and C: calls, libraries, the tables of the loader (`TO_C` in `ci/trusted.py`) | 6,239 lines | read or write anywhere, in a program that calls C or in a library |
 | `axiom`s in `std/` | 38 | 6 on what memory does, 7 on strings, 9 on `vec.Vec`, 3 on `i64.ctz`; 13 on vector instructions, in a file that only programs with proofs about them import |
 | trusted `builtin`s in `std/` | 486 functions, 27 types; 295 and 12 of them are vectors, about which only the 13 axioms of `std/laws/simd.vow` say something | a signature that promises more than the code does |
