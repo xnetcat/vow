@@ -1718,8 +1718,11 @@ impl<'a> Walk<'a> {
             && at > to.1
             && old.blocks[b as usize].insts[to.1 as usize..at as usize].iter().all(|i| {
                 let known = i.args.iter().all(|a| !matches!(a, Arg::Value(v) if self.cur[*v as usize] == NONE));
-                let did =
-                    if known && matches!(i.does, Does::Compute | Does::Copy | Does::Const(_)) { self.sem(true, i).ok() } else { None };
+                let did = if known && matches!(i.does, Does::Compute | Does::Effect | Does::Copy | Does::Const(_)) {
+                    self.sem(true, i).ok()
+                } else {
+                    None
+                };
                 did.is_some_and(|did| did.writes.is_empty() && did.event.is_none_or(|e| e.what == What::Unless))
             })
     }

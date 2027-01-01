@@ -68,7 +68,9 @@ fn one(text: &str) -> Inst {
         ["sub", args @ ..] => whole(Whole::Sub, args),
         ["mul", args @ ..] => whole(Whole::Mul, args),
         ["shl", args @ ..] => whole(Whole::Shl, args),
-        ["fits", args @ ..] => Inst { stops: Some(Stop { text: 7, differs: false, steps: &[] }), ..whole(Whole::Add, args) },
+        ["fits", args @ ..] => {
+            Inst { stops: Some(Stop { text: 7, differs: false, steps: &[] }), does: Does::Effect, ..whole(Whole::Add, args) }
+        }
         ["div", args @ ..] => {
             Inst { meaning: Meaning::Divide { rest: false, small: false, zero: false }, ..inst(Does::Compute, args, results) }
         }
@@ -1171,6 +1173,30 @@ fn a_check_goes_in_front_of_a_loop() {
             &was,
             "",
         );
+    }
+    // The old one is in the loop already where the new one asks.
+    let old =
+        old.replace("0: jump 1 0", "0: if b = 0 3 a : 1 0").replace("j = add i 1", "{}; j = add i 1").replace("3: ret i", "3 k: ret k");
+    let old = old.replace(": 3\n", ": 3 i\n");
+    let new = "0: if b = 0 3 a : 4\n 1 i: if i < n 2 : 3 i\n 2: store a 0 i; {}; j = add i 1; jump 1 j\n 3 k: ret k\n 4: fits a b; {} n = add a b; jump 1 0";
+    let with = |text: &str, what: &str| text.replace("{};", what);
+    let said = || Said { was: vec![Was::Block(0), Was::Block(1), Was::Block(2), Was::Block(3), Was::Before(1)], ..Said::default() };
+    check(&graph(&with(&old, "")), &graph(&with(new, "").replace("{}", "")), &said()).expect("it is the same");
+    for (from, to) in [
+        ("fits a b; {}", ""),
+        ("fits a b; {}", "fits a b; x = call 3 a;"),
+        ("jump 1 0", "jump 1 1"),
+        ("fits a b; {}", "fits a b; store b 0 a;"),
+    ] {
+        check(&graph(&with(&old, "")), &graph(&with(&new.replace(from, to), "").replace("{}", "")), &said())
+            .expect_err("it is another one");
+    }
+    for what in ["y = load b 0; z = add y 1; store b 0 z;", "x = call 3 a;"] {
+        let old = with(&old, "").replace("fits a b; n", &format!("fits a b; {what} n"));
+        let inside = with(new, "").replace("{}", "").replace("1 i: ", &format!("1 i: {what} "));
+        check(&graph(&old), &graph(&inside), &said()).expect("it is the same");
+        let twice = inside.replace("fits a b;", &format!("fits a b; {}", what.replace('y', "v").replace('z', "w").replace("x =", "u =")));
+        check(&graph(&old), &graph(&twice), &said()).expect_err("once more than before");
     }
     // The old one goes around for ever without that it asks.
     let old = "0: jump 1 0\n 1 i: fits a b; if a < b 1 i : 2\n 2: ret i";
