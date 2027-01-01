@@ -611,9 +611,9 @@ impl<'a> Walk<'a> {
         first.map_or_else(|| "another number of values".into(), |k| self.t.unlike(old[k], new[k]))
     }
 
-    /// Whether both are the same number in all runs that get here.
+    /// Whether both are the same number in all runs that get here. One of which nobody knows what it is is not the same as anything.
     fn same(&mut self, a: T, b: T) -> bool {
-        a == b || self.same_in(a, b, CASES)
+        a != NONE && b != NONE && (a == b || self.same_in(a, b, CASES))
     }
 
     fn same_in(&mut self, a: T, b: T, cases: u32) -> bool {
@@ -623,9 +623,6 @@ impl<'a> Walk<'a> {
         let (a, b) = (self.reduce(a), self.reduce(b));
         if a == b {
             return true;
-        }
-        if a == NONE || b == NONE {
-            return false;
         }
         if self.bits.same(&mut self.t, a, b) || cases == CASES && Bits::with(&self.facts).same(&mut self.t, a, b) {
             return true;

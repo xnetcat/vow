@@ -774,6 +774,8 @@ fn a_graph_that_is_none_is_refused() {
         ("0: x = add a 1; x = add a 2; ret x", "defined twice"),
         ("0: jump 1 a\n 1: ret a", "another number of values"),
         ("0: jump 7", "no graph"),
+        ("0 x: ret 0", "to its first block"),
+        ("0 x: store a 0 x; ret 0", "to its first block"),
     ] {
         let wrong = graph(text);
         for (old, new) in [(&wrong, &wrong), (&fine, &wrong), (&wrong, &fine)] {

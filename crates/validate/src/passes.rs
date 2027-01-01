@@ -364,6 +364,10 @@ fn is_sound(f: &Function, shape: &Shape) -> Result<(), Difference> {
     if shape.into[0] > 0 {
         return wrong(0, 0, "an edge leads to its first block".into());
     }
+    // They may be those of the function.
+    if let Some(v) = f.blocks[0].params.iter().find(|v| !f.params.contains(v)) {
+        return wrong(0, 0, format!("nobody gives value {v} to its first block"));
+    }
     // The block of each and the first instruction that may use it.
     let mut home = vec![(NO, 0); f.words.len()];
     for v in &f.params {
@@ -375,8 +379,7 @@ fn is_sound(f: &Function, shape: &Shape) -> Result<(), Difference> {
     for b in &shape.order {
         let block = &f.blocks[*b as usize];
         let results = block.insts.iter().zip(1..).flat_map(|(i, k)| i.results.iter().map(move |v| (*v, k)));
-        // The parameters of the function may be those of its first block, too.
-        let params = block.params.iter().filter(|v| *b != 0 || !f.params.contains(v)).map(|v| (*v, 0));
+        let params = block.params.iter().filter(|_| *b != 0).map(|v| (*v, 0));
         for (v, k) in params.chain(results) {
             match home.get_mut(v as usize) {
                 Some(home) if home.0 == NO => *home = (*b, k),
