@@ -103,7 +103,32 @@ A declaration that one thread hands to another, or that the cache keeps, has eac
 
 ## What it takes now
 
-@TABLE@
+Both versions in turn, without the cache, processor time; the median, and the memory at the most. Seven runs of each, three of `read.vow`. The load was 2 to 13 on 12 processors.
+
+| `vow check` with both checkers, 8 threads | before | now | time | memory |
+|---|---|---|---|---|
+| `apps/vcheck/read.vow` | 82.6 s, 2,903 MB | 31.3 s, 728 MB | −62 % | −75 % |
+| `apps/vcheck/read.vow --no-recheck` | 47.6 s, 2,490 MB | 19.5 s, 615 MB | −59 % | −75 % |
+| `apps/vcheck/env.vow` | 14.4 s, 598 MB | 9.2 s, 228 MB | −36 % | −62 % |
+| `apps/vcheck/rules.vow` | 11.8 s, 598 MB | 7.7 s, 219 MB | −35 % | −63 % |
+| `apps/vcheck/tree.vow` | 2.2 s, 93 MB | 1.1 s, 45 MB | −52 % | −52 % |
+| `apps/vjq/main.vow` | 6.1 s, 498 MB | 4.9 s, 285 MB | −20 % | −43 % |
+| `std/laws/map.vow` | 8.2 s, 298 MB | 7.2 s, 182 MB | −12 % | −39 % |
+| `std/laws/table.vow` | 8.1 s, 277 MB | 7.0 s, 181 MB | −14 % | −35 % |
+| `std/laws/intmap.vow` | 8.3 s, 285 MB | 7.0 s, 189 MB | −16 % | −34 % |
+| `std/image.vow` | 1.2 s, 149 MB | 1.2 s, 60 MB | −2 % | −60 % |
+
+| `read.vow`, each checker alone on one thread | before | now |
+|---|---|---|
+| kernel | 43.0 s, 572 MB | 14.6 s, 241 MB |
+| second checker | 22.2 s, 708 MB | 10.2 s, 143 MB |
+
+369 modules of the library and examples together took 617 and 647 s before, and 570 and 585 s now. None of them needs more than 2 % more time or memory, by the least of
+15 runs on one thread for those that looked slower in single runs.
+
+The declarations of 524 programs and modules, 568,123 with those that several of them share, give the same codes in both checkers. The kernel takes
+the same steps, and what it fills in is the same when it is printed in full (compared for 403 of them). The second checker takes more steps for none, fewer for 243,357, and 16 % fewer in all.
+
 
 ## What is left
 
