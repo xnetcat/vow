@@ -1172,8 +1172,8 @@ impl<'g> Machine<'g> {
             };
             t = next;
             if is_last {
-                // As at the start of the loop.
-                if matches!(&*t, Term::App { .. } | Term::Let { .. } | Term::Match { .. }) && self.fv(&t)? == 0 {
+                // As at the start of the loop, and for an `Eq.elim` too: who asks for the same one again gets it from there.
+                if self.fv(&t)? == 0 {
                     steps.push(t.clone());
                 }
                 return Ok(Some(t));
