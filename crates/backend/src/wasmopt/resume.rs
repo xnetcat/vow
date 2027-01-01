@@ -451,7 +451,13 @@ mod tests {
         let to = |to: B, args: &[Op]| crate::mir::Edge { to, args: args.to_vec() };
         let add = |dst: V, a: V, b: Op| Inst::Bin { op: BinOp::Add, dst, a: v(a), b };
         let while_ = |a: Op, b: Op, t: B, f: B| Term::Br { cond: crate::mir::Cond::cmp(Cc::L, a, b), t: to(t, &[]), f: to(f, &[]) };
-        let block = |params: &[V], insts: Vec<Inst>, term: Term| Block { params: params.to_vec(), insts, term, rare: false };
+        let block = |params: &[V], insts: Vec<Inst>, term: Term| Block {
+            params: params.to_vec(),
+            insts,
+            term,
+            rare: false,
+            was: crate::passes::Was::Nothing,
+        };
         let mut f = Fun::default();
         f.blocks = vec![
             block(&[], vec![], Term::Jmp(to(1, &[Op::I(0), Op::I(0)]))),

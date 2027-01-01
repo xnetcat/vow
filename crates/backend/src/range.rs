@@ -238,12 +238,26 @@ pub(crate) fn short(r: Range) -> bool {
 /// The interval of the dividend of each division by a constant, under the result of the
 /// division. A division that is not there may have any dividend. With `variables` the divisions by variables are
 /// there, too, with an interval that holds both operands.
-pub(crate) fn dividends(f: &Fun, cfg: &Cfg, variables: bool) -> Map<V, Range> {
+///
+/// `params` gets the intervals of the parameters of blocks that this follows from.
+pub(crate) fn dividends(f: &Fun, cfg: &Cfg, variables: bool, params: &mut Vec<(V, Range)>) -> Map<V, Range> {
     let insts = || cfg.rpo.iter().flat_map(|b| &f.blocks[*b as usize].insts);
     if !insts().any(|i| wanted(i) || variables && matches!(i, Inst::Div { b: Op::V(_), .. })) {
         return Map::default();
     }
-    Walk::new(f, cfg, 0).map_or(Map::default(), |w| w.dividends)
+    let Some(w) = Walk::new(f, cfg, 0) else { return Map::default() };
+    params.extend(w.of_params());
+    w.dividends
+}
+
+/// The intervals of the parameters of blocks, for the validator, which knows more than the passes of some functions.
+pub(crate) fn of_params(f: &Fun) -> Vec<(V, Range)> {
+    if f.blocks.iter().all(|b| b.params.is_empty()) {
+        return Vec::new();
+    }
+    let cfg = Cfg::new(f);
+    let told = (f.given.params(), f.given.of_others());
+    Walk::with(f, &cfg, 0, told.0, told.1, false).map_or_else(Vec::new, |w| w.of_params().collect())
 }
 
 /// Takes away the tests ([`Inst::Fits`]) that always hold, and the branches that always go one way. Makes comparisons of the other
@@ -317,6 +331,10 @@ pub(crate) fn plain_lengths(f: &mut Fun) {
 }
 
 impl<'a> Walk<'a> {
+    fn of_params(&self) -> impl Iterator<Item = (V, Range)> + '_ {
+        (0..).zip(&self.params).filter_map(|(v, p)| Some((v, p.range.filter(|r| *r != ALL)?)))
+    }
+
     /// The intervals of block parameters, or `None` if they take too long to find. With a
     /// `memory` other than 0 every address behind which the program goes on lies below it.
     pub(crate) fn new(f: &'a Fun, cfg: &'a Cfg, memory: i64) -> Option<Walk<'a>> {
@@ -800,7 +818,7 @@ mod tests {
         ];
         f.add_block(vec![], body, Term::Jmp(edge(1, vec![Op::V(up), Op::V(next)])));
         f.add_block(vec![], vec![], Term::Exit(Op::V(x)));
-        let found = dividends(&f, &Cfg::new(&f), false);
+        let found = dividends(&f, &Cfg::new(&f), false, &mut Vec::new());
         assert_eq!(found.len(), 2);
         (found[&next], found[&tenth])
     }

@@ -1,0 +1,24 @@
+import "std/process.vow";
+proc size(s: Str) -> i64 {
+  let n = Str.len(s);
+  Str.drop(s);
+  n
+}
+proc put(n: i64, a: Array(i64, n), i: i64) -> Array(i64, n) {
+  if i in 0..n {
+    Array.set(a, i, 7)
+  } else {
+    Array.drop(a);
+    process.exit(3)
+  }
+}
+proc main() -> i64 {
+  let n = size("xxx");
+  let a = Array.new(8, 5);
+  let a = put(a, n);
+  io.print_i64(a[3]);
+  let a = put(a, n *% 333333333333);
+  io.print_i64(a[3]);
+  Array.drop(a);
+  0
+}

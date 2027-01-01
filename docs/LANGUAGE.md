@@ -3090,6 +3090,25 @@ has no bound (`E2700`). `--json` adds `"stack": {"target", "main", "exports", "t
 starts none; `exports` is a list of the same with a `name`, empty for a program; and
 `unbounded` is a list of `{"why", "functions"}`, where `why` is `data`, `measure`, `proc`, `runtime`, `c` or `other`.
 
+### `vow build` and the check of its code
+
+`vow build`, `vow run` and `vow test` compare the machine code of a program with what the program says, and each function in front of the optimiser's passes with what they made of it
+([`internals/validate.md`](internals/validate.md)). If something is not the same, that is `E4120`, and nothing is written. `--no-validate` leaves the comparison out.
+
+A function that is too large to be compared with what it was before the passes is made with the fewest passes, and `vow build` and `vow run` say on stderr how many of these there are (`vow test` does not):
+
+```text
+note: 1 function was not compared with what the program says, since that takes too long; the optimiser did little there
+```
+
+With `--json` the number is in `not_compared`. `--counts` prints how much was compared and how many functions have fewer passes than others because the check could not follow all of them, with the name of each and where the check stopped:
+
+```text
+the passes made 104 instructions of 90 in 3 functions, and 1 of these have fewer passes
+fewer passes for calendar.day, as the check did not follow all of them
+  it does not stand with what its passes are told of the numbers of others
+```
+
 ### `vow guide`
 
 The [guide for agents](AGENT_GUIDE.md) is in the compiler, so it is there without a network and fits the version. `vow guide`
@@ -3695,7 +3714,7 @@ code is missing here):
 | `E4108` | Second ownership checker: a thread is given a borrow |
 | `E4109` | The statement or the body of a declaration that was checked is not the one in the file |
 | `E4110` | A declaration that was checked is not in the file, or one in the file was not checked |
-| `E4120` | A mistake of the compiler: the machine code it made is not that of the program. Nothing is written |
+| `E4120` | A mistake of the compiler: what the optimiser made of a function, or the machine code of it, does not do what the program says. Nothing is written |
 | `E5050` | A package reaches a part of the system that a `vow.pkg` does not allow (4.4) |
 | `E5070` | A test with threads reaches the outside world, so it cannot run in many orders (chapter 10, `vow test`) |
 | `E5100` | The name of a `bench` block that is empty, too long, or has a control character, a quote, a backslash or a backquote |

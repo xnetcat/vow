@@ -1,0 +1,16 @@
+proc digits(x: i64, k: i64) -> i64 { if x > 9 { digits(i64.div(x, 10), k + 1) } else { k } }
+proc squares(i: i64, most: i64, s: i64) -> i64 {
+  if i < most { squares(i + 1, most, s + i * i) } else { s }
+}
+proc few(n: i64) -> i64 { squares(0, i64.and(n, 7), 0) }
+proc all(n: i64) {
+  if n < 100000000000 {
+    io.print_i64(digits(n, 1));
+    io.print_i64(few(n));
+    all(n * 37)
+  }
+}
+proc main() -> i64 {
+  all(7);
+  0
+}

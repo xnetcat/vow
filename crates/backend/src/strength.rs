@@ -278,7 +278,7 @@ impl Pass<'_> {
                 Op::I(c) if matches!(by, By::Factor(_)) => Op::I(by.more(c)),
                 Op::V(v) if more.contains_key(&v) && e.again => {
                     let dst = self.fresh(e.from);
-                    self.push(e.from, Inst::Bin { op: BinOp::Add, dst, a: Op::V(q), b: Op::I(by.more(more[&v])) });
+                    self.push(e.from, Inst::Bin { op: BinOp::Add, dst, a: Op::V(q), b: Op::I(by.more(more[&v]) + i64::from(slip!(Step))) });
                     Op::V(dst)
                 }
                 a => {
@@ -300,6 +300,10 @@ impl Pass<'_> {
             self.f.blocks[e.from as usize].term.edges_mut().nth(e.edge as usize).expect("the edge").args[index] = new;
         }
         let old = std::mem::replace(&mut self.f.blocks[header as usize].params[index], q);
+        match by {
+            By::Factor(k) => self.f.is_sum(q, &[(Op::V(old), k)]),
+            By::Start(v) => self.f.is_sum(q, &[(Op::V(old), 1), (Op::V(v), 1)]),
+        }
         // Nothing needs the variable and a constant more any longer.
         self.dead.extend(more.into_keys().filter(|v| *v != old));
     }
@@ -323,7 +327,9 @@ fn between(f: &mut Fun, p: B, k: usize) -> B {
     let e = f.blocks[p as usize].term.edges_mut().nth(k).expect("the edge");
     let old = std::mem::replace(e, Edge { to: new, args: Vec::new() });
     let rare = f.blocks[p as usize].rare;
+    let next = old.to;
     let at = f.add_block(Vec::new(), Vec::new(), Term::Jmp(old));
+    f.is_before(at, next);
     f.blocks[at as usize].rare = rare;
     at
 }

@@ -32,6 +32,8 @@ type Word = (Op, i64);
 struct Param {
     of: B,
     v: V,
+    /// The word that it has.
+    at: Word,
     args: Vec<(B, usize, Op)>,
 }
 
@@ -260,7 +262,7 @@ impl Finder<'_> {
             };
             args.push((p, edge, value));
         }
-        self.plan.params.push(Param { of: b, v, args });
+        self.plan.params.push(Param { of: b, v, at: word, args });
         Some(Op::V(v))
     }
 
@@ -299,7 +301,7 @@ impl Finder<'_> {
 
 /// The same word, counted from what is no sum with a constant.
 fn plain(x: &Finder, (root, at): Word) -> Word {
-    x.word(&Addr { disp: at, ..Addr::of(root) }).unwrap_or((root, at))
+    x.word(&Addr::behind(root, at)).unwrap_or((root, at))
 }
 
 /// Whether anything changed. Then there may be reads that nothing needs.
@@ -359,6 +361,7 @@ impl Fun {
     /// Whether an edge got a block of its own.
     fn apply(&mut self, plan: Plan) -> bool {
         for p in plan.params {
+            self.is_word(p.v, &[(p.at.0, 1), (Op::I(p.at.1), 1)]);
             self.blocks[p.of as usize].params.push(p.v);
             for (from, edge, value) in p.args {
                 self.blocks[from as usize].term.edges_mut().nth(edge).expect("an edge that was there").args.push(value);
@@ -366,7 +369,8 @@ impl Fun {
         }
         let mut split: Vec<(B, usize, B)> = Vec::new();
         for r in plan.reads {
-            let load = Inst::Load { wide: true, dst: r.dst, addr: Addr { disp: r.word.1, ..Addr::of(r.word.0) } };
+            let load =
+                Inst::Load { wide: true, dst: r.dst, addr: Addr::behind(r.word.0, if slip!(Length) { r.word.1 + 8 } else { r.word.1 }) };
             if let Term::Jmp(_) = self.blocks[r.from as usize].term {
                 self.blocks[r.from as usize].insts.push(load);
                 continue;
@@ -375,7 +379,9 @@ impl Fun {
             let own = own.unwrap_or_else(|| {
                 let edge = self.blocks[r.from as usize].term.edges().nth(r.edge).expect("an edge that was there").clone();
                 let rare = self.blocks[r.from as usize].rare || self.blocks[edge.to as usize].rare;
+                let next = edge.to;
                 let own = self.add_block(vec![], vec![], Term::Jmp(edge));
+                self.is_before(own, next);
                 self.blocks[own as usize].rare = rare;
                 let edge = self.blocks[r.from as usize].term.edges_mut().nth(r.edge).expect("an edge that was there");
                 (edge.to, edge.args) = (own, vec![]);
@@ -401,13 +407,18 @@ mod tests {
 
     /// The same with `first`, which gets `p` and the number of the loop, in front of the read.
     fn filled_behind(first: impl Fn(V, V) -> Vec<Inst>, what: impl Fn(V, V, V) -> Vec<Inst>) -> (Fun, bool) {
+        filled_from(None, first, what)
+    }
+
+    /// The same, with this in the place of the parameter of the function.
+    fn filled_from(text: Option<Op>, first: impl Fn(V, V) -> Vec<Inst>, what: impl Fn(V, V, V) -> Vec<Inst>) -> (Fun, bool) {
         let mut f = Fun::default();
         let [given, times, p, i, n, more, less, at] = [(); 8].map(|()| f.fresh());
         f.params = vec![given, times];
         f.lengths = vec![n];
         let v = Op::V;
         let turn = |p, i| Edge { to: 1, args: vec![p, i] };
-        f.add_block(vec![], vec![], Term::Jmp(turn(v(given), v(times))));
+        f.add_block(vec![], vec![], Term::Jmp(turn(text.unwrap_or(v(given)), v(times))));
         let mut insts = first(p, i);
         insts.extend([
             Inst::Load { wide: true, dst: n, addr: Addr::of(v(p)) },
@@ -510,5 +521,13 @@ mod tests {
                 assert!(matches!(x.meets(&twice, Elem::Word, word), Meets::Maybe), "{twice:?}");
             }
         }
+    }
+
+    /// The empty text is at 64: its length was read at 0.
+    #[test]
+    fn a_text_at_a_fixed_address_is_read_there() {
+        let (f, changed) = filled_from(Some(Op::I(64)), |_, _| vec![], |_, _, _| vec![]);
+        let reads = f.blocks[0].insts.iter().filter_map(|i| i.access()).map(|(a, _)| *a).collect::<Vec<_>>();
+        assert!(changed && reads == [Addr::behind(Op::I(0), 64)], "{f:?}");
     }
 }

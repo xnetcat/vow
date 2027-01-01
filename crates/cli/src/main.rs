@@ -692,6 +692,7 @@ fn report(args: &Args, c: &Checked, diags: &[Diag], counts: Counts, found: &Foun
         if args.ends && c.ok() {
             doc.push(("ends", ends::Report::of(c).json(c)));
         }
+        doc.extend(not_compared().map(|(n, _)| ("not_compared", Json::Num(n as i64))));
         doc.extend(found.stack.as_ref().map(|s| ("stack", s.json(c))));
         doc.extend(found.waits.as_ref().map(|w| ("waits", w.json(c))));
         return (Json::Obj(doc).encode(), String::new());
@@ -701,6 +702,9 @@ fn report(args: &Args, c: &Checked, diags: &[Diag], counts: Counts, found: &Foun
         err.push_str(&render::human(d, &c.sources, &args.file));
     }
     if diags.is_empty() {
+        if let Some((_, says)) = not_compared() {
+            err.push_str(&format!("{says}\n"));
+        }
         // Beside what the program prints this would be noise, unless something was assumed.
         if args.cmd != Cmd::Run {
             let mut out = summary(args, c, counts);
@@ -797,7 +801,6 @@ fn options(args: &Args) -> vow_backend::Options {
         _ => vow_backend::Vectors::Auto,
     };
     let (threads, small, stoppable) = (args.threads, args.small, args.stoppable);
-    let counts = args.counts.then_some(&COUNTS);
     vow_backend::Options {
         optimize: !args.no_opt,
         vectors,
@@ -805,13 +808,20 @@ fn options(args: &Args) -> vow_backend::Options {
         small,
         stoppable,
         validate: !args.no_validate,
-        counts,
+        counts: Some(&COUNTS),
         ..Default::default()
     }
 }
 
-/// What the check of the machine code has compared, for `--counts`.
+/// What the check of the machine code has compared.
 static COUNTS: vow_backend::Counts = vow_backend::Counts::new(vow_backend::Compared::NOTHING);
+
+/// How many functions were too large for the comparison with what they were before the optimiser, and the sentence that says so.
+fn not_compared() -> Option<(usize, String)> {
+    let n = COUNTS.lock().ok().map(|c| c.passes.unknown).filter(|n| *n > 0)?;
+    let what = if n == 1 { "1 function was" } else { &format!("{n} functions were") };
+    Some((n, format!("note: {what} not compared with what the program says, since that takes too long; the optimiser did little there")))
+}
 
 /// Prints it, if there is a check of what was built.
 fn say_counts(args: &Args) {
@@ -828,6 +838,18 @@ fn say_counts(args: &Args) {
     let constants = c.constants + c.unseen;
     say!("compared {} instructions in {} functions with {} of the machine", c.instructions, c.functions, c.steps);
     say!("of {constants} constants in them {} are in the code, and {} were not compared", c.constants, c.unseen);
+    let p = &c.passes;
+    say!(
+        "the passes made {} instructions of {} in {} functions, and {} of these have fewer passes",
+        p.after,
+        p.before,
+        p.functions,
+        p.fewer.len()
+    );
+    for f in &p.fewer {
+        say!("fewer passes for {}, as the check did not follow all of them", f.name);
+        f.why.iter().for_each(|why| say!("  {why}"));
+    }
 }
 
 fn mode(target: Target) -> u32 {

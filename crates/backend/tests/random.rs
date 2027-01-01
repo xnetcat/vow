@@ -888,6 +888,12 @@ fn chosen_seeds_for_every_target() {
     for_all(seeds());
 }
 
+#[cfg(debug_assertions)]
+#[test]
+fn programs_with_fewer_passes_do_the_same() {
+    fewer_passes(&(0..300).map(|s| (format!("seed {s}"), print_result(Gen::program(s)))).collect::<Vec<_>>());
+}
+
 /// The compiler makes one mistake at one place of a random program ([`vow_backend::faults`]). Of the programs that
 /// then do something else, the validator has to find 95 in 100; those that do the same anyway do not count.
 /// `VOW_FAULTS=n`: that many of each kind (manual).
@@ -898,13 +904,13 @@ fn the_validator_finds_mistakes_of_the_compiler() {
     let cases: Vec<vow_backend::faults::Case> = parallel(&(0..400).collect::<Vec<u64>>(), |seed| {
         let program = print_result(Gen::program(*seed));
         let run = interp_session(&program, &[("main", vec![])], None).ok()?;
-        Some(vow_backend::faults::Case { name: format!("seed {seed}"), program, right: (run.output, run.exits[0].status()) })
+        Some(vow_backend::faults::Case { name: format!("seed {seed}"), program, checks: false, right: (run.output, run.exits[0].status()) })
     })
     .into_iter()
     .flatten()
     .collect();
     let run = |elf: &[u8]| run_elf_timeout(elf, std::time::Duration::from_secs(5));
-    let count = vow_backend::faults::count(&cases, host(), most, &run);
+    let count = vow_backend::faults::count(&vow_backend::faults::ALL, &cases, host(), most, &run);
     println!("{}{} of {} found", count.report, count.found, count.wrong);
     assert!(count.wrong >= 50, "too few faults change something: {}", count.wrong);
     assert!(100 * count.found >= 95 * count.wrong, "{}", count.report);

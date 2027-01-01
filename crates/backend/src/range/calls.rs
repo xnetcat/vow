@@ -15,6 +15,7 @@
 
 use super::{wanted, Range, Walk, ALL};
 use crate::mir::{Block, Cfg, Fun, Inst, Op, Term, B, V};
+use crate::passes::Untold;
 use std::sync::Arc;
 
 /// What the calls of the program tell about a function. By default nothing.
@@ -25,6 +26,40 @@ pub(crate) struct Given {
     /// For each function of the program the intervals of its results, `None` if none of its calls
     /// ends. Or empty.
     pub(super) results: Arc<Vec<Option<Vec<Range>>>>,
+    /// The same for the parameters of all functions, and which one this is: for the validator (`passes.rs`).
+    pub(crate) all: Arc<Ranges>,
+    pub(crate) own: usize,
+    /// And for the results that others were told of.
+    gives: Arc<Vec<Option<Vec<Range>>>>,
+    /// Its parameters and the results of the others again, if the passes are told nothing of them: what it gives to others follows from these.
+    unused: Option<(Vec<Range>, Arc<Ranges>)>,
+}
+
+impl Given {
+    /// Of each parameter, for the validator.
+    pub(crate) fn params(&self) -> &[Range] {
+        self.unused.as_ref().map_or(&self.params, |(p, _)| p)
+    }
+
+    /// Of the results of each function, for the validator.
+    pub(crate) fn of_others(&self) -> &[Option<Vec<Range>>] {
+        self.unused.as_ref().map_or(&self.results, |(_, r)| r)
+    }
+
+    /// The same for a function whose passes are told nothing. What the others were told of it is still known, and what it was told, too.
+    pub(crate) fn untold(self) -> Given {
+        let unused = self.unused.or(Some((self.params, self.results)));
+        Given { all: self.all, own: self.own, gives: self.gives, unused, ..Given::default() }
+    }
+
+    pub(crate) fn is_untold(&self) -> bool {
+        self.unused.is_some()
+    }
+
+    /// What others were told of the results of this one.
+    pub(crate) fn gives(&self) -> &[Range] {
+        self.gives.get(self.own).and_then(Option::as_deref).unwrap_or_default()
+    }
 }
 
 /// What one walk found: the calls that are reached with the intervals of their arguments, and those
@@ -85,18 +120,27 @@ impl Known {
 }
 
 /// Finds out what is given for each function, and writes it there. `roots` are called from outside;
-/// `order` has callees first, and all but the functions of C.
-pub(crate) fn find(funs: &mut [Option<Fun>], roots: &[u32], order: &[usize]) {
-    let Some((params, results)) = solve(funs, roots, order) else { return };
-    let results = Arc::new(results);
-    for (f, params) in funs.iter_mut().zip(params) {
-        if let (Some(f), Some(params)) = (f, params) {
-            f.given = Given { params, results: results.clone() };
+/// `order` has callees first, and all but the functions of C. Those that are `untold` are given nothing.
+pub(crate) fn find(funs: &mut [Option<Fun>], roots: &[u32], order: &[usize], untold: Untold) {
+    let (mut params, mut results) = solve(funs, roots, order).unwrap_or_default();
+    for r in params.iter_mut().flatten().flatten().filter(|r| r.lo < 0 && r.hi >= 0) {
+        r.lo = if slip!(Params) { 0 } else { r.lo };
+    }
+    for r in results.iter_mut().flatten().flatten().filter(|r| r.lo < 0 && r.hi >= 0) {
+        r.lo = if slip!(Results) { 0 } else { r.lo };
+    }
+    let (results, all) = (Arc::new(results), Arc::new(params));
+    for (own, f) in funs.iter_mut().enumerate() {
+        if let Some(f) = f {
+            // One that no call reaches is told what its own calls give, and nothing of its parameters.
+            let params = all.get(own).cloned().flatten().unwrap_or_default();
+            let given = Given { params, results: results.clone(), all: all.clone(), own, gives: results.clone(), unused: None };
+            f.given = if untold.has(own) { given.untold() } else { given };
         }
     }
 }
 
-type Ranges = Vec<Option<Vec<Range>>>;
+pub(crate) type Ranges = Vec<Option<Vec<Range>>>;
 
 /// Whose intervals matter.
 struct Asked<'a> {
@@ -424,8 +468,17 @@ mod tests {
         c.params = vec![p];
         c.add_block(vec![], vec![Inst::Copy { dst: r, src: Op::V(p) }], Term::Ret(vec![Op::V(r)]));
         let mut funs = [Some(f), Some(c)];
-        find(&mut funs, &[0, 1], &[0]);
+        find(&mut funs, &[0, 1], &[0], Untold::These(&[]));
         assert_eq!(funs[0].as_ref().unwrap().given.results[1], Some(vec![]));
+    }
+
+    /// The passes of a function that is told nothing know nothing, and the validator still sees what it gives to others.
+    #[test]
+    fn a_function_that_is_told_nothing_keeps_it_for_the_validator() {
+        let (some, results) = (vec![Range { lo: 0, hi: 5 }], Arc::new(vec![Some(vec![Range { lo: 1, hi: 2 }])]));
+        let given = Given { params: some.clone(), results: results.clone(), ..Given::default() }.untold().untold();
+        assert_eq!((given.params(), given.of_others()), (&some[..], &results[..]));
+        assert!(given.is_untold() && given.params.is_empty() && given.results.is_empty());
     }
 
     #[test]

@@ -61,6 +61,7 @@ use crate::limits::MAX_PROGRAM_BYTES;
 use crate::middle::{each_of, in_func, middle};
 use crate::mir::{self, Addr, BinOp, Cc, Cfg, Class, Cond, ConvOp, Elem, FBinOp, FUnOp, Fun, Inst, Op, RtFn, Term, WideOp, B, NONE, V};
 use crate::mopt::{self, Traits};
+use crate::passes::{self, Compared, Passed};
 use crate::ra::{allocate, on_stack, registers, Alloc, Brief, Loc, Place, Save, Set};
 use crate::recent::Recent;
 use crate::single::SingleOp;
@@ -1647,22 +1648,72 @@ pub(crate) struct Way {
 
 /// An executable that does what `program` does, optimised.
 pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options, way: Way, nested: &Nested) -> Result<Native, BackendError> {
+    passes::with_promises(|untold| emit_told(program, validated, options, way, nested, untold))
+}
+
+/// `untold`: [`passes::with_promises`].
+fn emit_told(
+    program: &Program,
+    validated: &Validated,
+    options: &Options,
+    way: Way,
+    nested: &Nested,
+    untold: passes::Untold,
+) -> Result<Native, passes::Failed> {
     mopt::start_checks();
     // With bounds checks a loop has more than one exit in each turn, and stays as it is.
     let vectors = if options.bounds_checks { Vectors::Off } else { options.vectors };
-    let traits = Traits { pairs: vectors != Vectors::Off, ..Traits::arm64(options.bounds_checks) };
+    let traits = Traits { pairs: vectors != Vectors::Off, told: options.validate, untold, ..Traits::arm64(options.bounds_checks) };
     let records = Records::new(program, &validated.layout);
     let mut module = middle(program, validated, &records, &traits, &[program.main.0], options.workers)?;
     vector::run(&mut module, vector::arm64_isas(vectors), vector::MAX_ARGS, options.workers)?;
+    #[cfg(debug_assertions)]
+    crate::faults::quiet(&mut module.effects);
+    let make = |f: &mut Fun, effects: &[mopt::Effects]| {
+        let mut split = mopt::finish(f, effects, &traits);
+        let mut passed = passes::check(f, &Cfg::new(f), &ARM64, options.bounds_checks);
+        let was = passed.as_ref().map_or(true, |p| p.as_ref().is_some_and(Passed::was_told)).then(|| passes::before(f)).flatten();
+        // What cannot be followed is made with less. If that is another program, too, there is none.
+        let mut why = Vec::new();
+        for fewer in 1..=passes::LAST {
+            let (Some(was), Err(e)) = (&was, &passed) else { break };
+            why.push(passes::why(e));
+            *f = was.with(fewer);
+            split = passes::once_more(|| mopt::finish(f, effects, &Traits { fewer, ..traits }));
+            passed = passes::check(f, &Cfg::new(f), &ARM64, options.bounds_checks);
+            if let Ok(passed) = &mut passed {
+                passed.iter_mut().for_each(|p| p.with_fewer(why.clone()));
+            }
+        }
+        (split, passed, was)
+    };
     let functions = each_of(&mut module, options.workers, |f, effects| {
         if a64twins::run(f) {
             mopt::check(f, "twins");
         }
-        mopt::finish(f, effects, &traits)
+        make(f, effects)
     })?;
-    let functions = functions.into_iter().map(Ok);
+    let mut passed = Vec::with_capacity(functions.len());
+    let mut taken = Vec::with_capacity(functions.len());
+    let mut before: Vec<Option<Fun>> = Vec::with_capacity(functions.len());
+    for (i, f, (split, compared, was)) in functions {
+        passed.push(compared.map_err(|e| in_func(program, i, e))?);
+        taken.push((i, f, split));
+        before.push(was);
+    }
+    let mut again = |i: usize| {
+        let k = taken.iter().position(|(j, ..)| *j == i).expect("a function that was made");
+        let Some(mut f) = before[k].take() else { return Ok(None) };
+        f.knows_nothing();
+        let (split, passed, _) = passes::once_more(|| make(&mut f, &module.effects));
+        let passed = passed.map_err(|e| in_func(program, i, e))?;
+        taken[k] = (i, f, split);
+        Ok(Some(vec![passed]))
+    };
+    let compared = if options.validate { passes::settle(program, passed, options.workers, &mut again)? } else { Compared::NOTHING };
+    let functions = taken.into_iter().map(Ok);
     let way = (way, options.library.as_ref());
-    executable(program, validated, way, options.bounds_checks, true, (&records, nested), &module.imports, functions)
+    Ok(executable(program, validated, way, (options.bounds_checks, true), (&records, nested, compared), &module.imports, functions)?)
 }
 
 /// The same without optimisation, for every program that `validate` accepts.
@@ -1692,7 +1743,7 @@ pub(crate) fn emit_plain(
     });
     let imports: Vec<usize> = (0..foreign::stubs(program)).collect();
     let way = Way { shuffle: false, ..way };
-    executable(program, validated, (way, library), true, false, (&records, nested), &imports, functions)
+    executable(program, validated, (way, library), (true, false), (&records, nested, Compared::NOTHING), &imports, functions)
 }
 
 type Made = Result<(usize, Fun, Option<B>), BackendError>;
@@ -1702,14 +1753,15 @@ fn executable(
     program: &Program,
     validated: &Validated,
     (way, library): (Way, Option<&Library>),
-    checks: bool,
-    optimized: bool,
-    (records, nested): (&Records, &Nested),
+    (checks, optimized): (bool, bool),
+    // What was compared of the passes comes last.
+    (records, nested, compared): (&Records, &Nested, Compared),
     // The functions of C that are called.
     imports: &[usize],
     functions: impl Iterator<Item = Made>,
 ) -> Result<Native, BackendError> {
     let limit = if optimized { MAX_PROGRAM_BYTES } else { MOST_PLAIN };
+    let not_compared = compared.unknown;
     crate::symbols::restart();
     let mut asm = Asm::new(way.reach);
     asm.on_any_stack = way.library || way.os == Os::Windows;
@@ -1792,6 +1844,7 @@ fn executable(
                         vow_validate::Runtime { size: word(MEMORY, SIZE), size_7: word(MEMORY, SIZE_7), own, processor: Vec::new() }
                     },
                 },
+                compared,
             )
         }));
     }
@@ -1813,7 +1866,7 @@ fn executable(
     } else {
         stack::ROUTINES_SYSTEM
     };
-    let need = nested.need(&frames, program, routines);
+    let need = stack::StackUse { not_compared, ..nested.need(&frames, program, routines) };
     let bytes = runtime.finish(asm, limit, library, &need)?;
     Ok((bytes, need))
 }

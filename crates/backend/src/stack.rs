@@ -273,6 +273,9 @@ pub struct StackUse {
     pub runtime: u64,
     /// The functions that are left, in no particular order.
     pub frames: Vec<Frame>,
+    /// How many functions were too large to be compared with what they were before the passes ([`crate::Options::validate`]). It has nothing to do with the
+    /// stack, and is here since whoever keeps the code has to know it, also without [`crate::Options::counts`].
+    pub not_compared: usize,
 }
 
 impl StackUse {
@@ -321,7 +324,7 @@ impl StackUse {
         let threads = frames.made[n - 1].is_some().then(|| with(n - 1));
         let main = with(main.0 as usize);
         let frames = out.into_iter().enumerate().filter(|(i, _)| frames.made[*i].is_some()).filter_map(|(_, f)| f).collect();
-        StackUse { main, threads, runtime, frames }
+        StackUse { main, threads, runtime, frames, not_compared: 0 }
     }
 
     /// The stack of `main` stays the one that the system gave it: the program calls C, also if none of its code that is left does.

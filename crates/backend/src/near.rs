@@ -295,6 +295,11 @@ fn apply(f: &mut Fun, cfg: &Cfg, moved: &mut Vec<bool>) {
         let block = &mut f.blocks[b as usize];
         (block.insts, block.term) = (out, term);
     }
+    for b in &cfg.rpo {
+        for p in f.blocks[*b as usize].params.clone().into_iter().filter(|p| moved[*p as usize]) {
+            f.is_sum(p, &[(Op::V(p), 1), (Op::I(BASE), 1)]);
+        }
+    }
 }
 
 pub(crate) fn run(f: &mut Fun, cfg: &Cfg, freq: &[u64]) {

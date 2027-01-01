@@ -1,0 +1,21 @@
+proc clear(n: i64, a: Array(i64, n), i: i64) -> Array(i64, n) {
+  if i in 0..n {
+    if a[i] > 3 {
+      let a = Array.set(a, i, 0);
+      io.print_i64(i);
+      clear(a, i + 1)
+    } else {
+      clear(a, i + 1)
+    }
+  } else {
+    a
+  }
+}
+proc main() -> i64 {
+  let a = Array.new(5, 2);
+  let a = Array.set(a, 1, 9);
+  let a = clear(a, 0);
+  io.print_i64(a[0] *% 100 +% a[1] *% 10 +% a[2]);
+  Array.drop(a);
+  0
+}

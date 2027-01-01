@@ -147,7 +147,7 @@ fn walk(f: &Fun, cfg: &Cfg, done: &Done, l: u32) -> Option<Turns> {
         to = match term {
             Term::Jmp(e) => e,
             Term::Br { cond, t, f } => {
-                if cond.known()? {
+                if cond.known()? != slip!(Unroll) {
                     t
                 } else {
                     f
@@ -193,6 +193,7 @@ impl Turns {
         let rare = f.blocks[header as usize].rare;
         let new = f.add_block(Vec::new(), self.insts, Term::Jmp(self.to));
         f.blocks[new as usize].rare = rare;
+        f.is_loop(new, header);
         let edge = f.blocks[self.from.0 as usize].term.edges_mut().nth(self.from.1).expect("the edge into the loop");
         *edge = Edge { to: new, args: Vec::new() };
         done.new[l as usize] = new;
@@ -225,7 +226,7 @@ fn in_block(block: &mut Block) {
                     later.push((*a, e));
                 }
             }
-            Some((a, e)) => later.retain(|(b, g)| apart(a, e, b, *g)),
+            Some((a, e)) => later.retain(|(b, g)| apart(a, e, b, *g) || slip!(Overwritten)),
             None if i.pure() => {}
             None => later.clear(),
         }

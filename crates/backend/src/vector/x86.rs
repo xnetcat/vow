@@ -305,11 +305,16 @@ impl Kernels {
             .collect()
     }
 
-    /// Appends the routines, to code that starts at address `origin`.
+    /// Appends the routines that are `called`, in the order of their first calls, to code that starts at address `origin`.
     /// Returns the most bytes that one takes on the stack.
-    pub(crate) fn emit(self, asm: &mut Asm, origin: u64) -> u64 {
+    pub(crate) fn emit(self, called: &[u32], asm: &mut Asm, origin: u64) -> u64 {
         let mut most = 0;
-        for (k, label) in &self.all {
+        let mut there = vec![false; self.all.len()];
+        for &n in called {
+            if std::mem::replace(&mut there[n as usize], true) {
+                continue;
+            }
+            let (k, label) = &self.all[n as usize];
             asm.bind(*label);
             let mut b = Body::default();
             b.reach = asm.reach();

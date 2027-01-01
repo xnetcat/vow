@@ -86,6 +86,8 @@ pub fn limited(file: &Path, exe: &Path, optimize: bool, kib: u64) -> String {
 
 pub struct Out {
     pub status: Option<i32>,
+    /// What ended it, if it has no status.
+    pub signal: Option<i32>,
     pub stdout: String,
     pub stderr: String,
     pub timed_out: bool,
@@ -190,7 +192,11 @@ fn run_child(cmd: &mut Command, limit: Limit, started: impl FnOnce(&mut std::pro
     };
     let stdout = String::from_utf8_lossy(&t1.join().unwrap_or_default()).into_owned();
     let stderr = String::from_utf8_lossy(&t2.join().unwrap_or_default()).into_owned();
-    Out { status: status.code(), stdout, stderr, timed_out }
+    #[cfg(unix)]
+    let signal = std::os::unix::process::ExitStatusExt::signal(&status);
+    #[cfg(not(unix))]
+    let signal = None;
+    Out { status: status.code(), signal, stdout, stderr, timed_out }
 }
 
 /// The processor time of a process and of those that it waited for. A program without an end uses it up, and a machine with a lot to do gives

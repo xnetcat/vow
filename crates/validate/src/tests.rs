@@ -39,6 +39,7 @@ fn inst(does: Does, args: &[Value], results: &[Value]) -> Inst {
         steps: &[],
         words: &[],
         meaning: meaning::Meaning::Elsewhere,
+        touches: Touches { memory: true, size: true },
     }
 }
 
@@ -416,6 +417,7 @@ fn access_at(memory: (Option<Reg>, i64), gs: bool, text: &str, bytes: u16, load:
         load,
         store: !load,
         value,
+        shared: false,
     };
     let mut args = vec![base, v(1)];
     args.extend((!load).then_some(v(2)));
@@ -820,8 +822,18 @@ fn a_call_of_c_goes_to_the_code_of_that_function() {
 /// A load of `v` from the address in value 0 and `disp` bytes, or a store of it.
 fn word(load: bool, v: Value, disp: i64) -> Inst {
     let value = (!load).then_some(Arg::Value(v));
-    let at =
-        Access { base: Arg::Value(0), index: Arg::Const(0), shift: 0, disp, bytes: 8, extend: Extend::Whole, load, store: !load, value };
+    let at = Access {
+        base: Arg::Value(0),
+        index: Arg::Const(0),
+        shift: 0,
+        disp,
+        bytes: 8,
+        extend: Extend::Whole,
+        load,
+        store: !load,
+        value,
+        shared: false,
+    };
     let i = if load { inst(Does::Compute, &[0], &[v]) } else { inst(Does::Effect, &[0, v], &[]) };
     Inst { memory: Memory::Access(Box::new(at)), ..i }
 }

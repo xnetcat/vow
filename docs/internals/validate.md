@@ -1,7 +1,7 @@
 # The check of the machine code
 
-`crates/validate` compares the finished machine code of a program with the graph that the register allocator was
-given. It does so for x86-64 and ARM64, for programs for Linux, macOS, Windows and FreeBSD, programs that call C, and libraries. If the two do not fit, the build ends with `E4120` and writes
+`crates/validate` compares the graph of each function in front of the passes of the optimiser with the one behind them ([The passes](#the-passes)), and then the finished machine code of the
+program with the graph that the register allocator was given. It does so for x86-64 and ARM64, for programs for Linux, macOS, Windows and FreeBSD, programs that call C, and libraries. If the two do not fit, the build ends with `E4120` and writes
 nothing.
 
 What is not compared:
@@ -160,6 +160,85 @@ Knowledge is kept per block and dropped when the block is done, so memory grows 
 An instruction may have no code at all if its result is an operand that is in the same place already. A shift may have its count modulo the size of the word. A branch whose
 ways all lead to the same block needs no comparison.
 
+## The passes
+
+`crates/validate/src/passes.rs` gets two graphs of each function: a copy that the backend makes in front of the loop passes (`mopt::begin`), and what the register allocator gets. So one comparison
+covers `unroll.rs`, `lengths.rs`, `strength.rs`, `chain.rs`, `slp.rs`, `slp/short.rs`, `single.rs`, `near.rs`, `a64low.rs`, `tails.rs`, what `range.rs` finds out, and of `mopt.rs` all that runs there: `rotate`, `past_dispatch`,
+`spread_dispatch`, `hoist`, `lower`, `number_values`, `legalize`, `combine`, `sink`, `fold_memory`, `thread`, `merge_args`, `switches`, `convert_branches` and those that only tidy up.
+
+Each run of the new graph has to do what the run of the old one with the same arguments does: the same calls and system calls with the same arguments in the same order, the same bytes in the memory at
+each of them and at the end, the same results or the same end of the program, and no more turns of a loop. It may read an address only where the old one has read or written it, or surely will before anything that can be seen.
+
+How it goes (`walk.rs`): it goes through the new graph along the tree of dominators and lets the old one follow. At each branch of the new graph it notes what holds from there on, and the old one goes on as long as that says
+where to. Where ways meet, the values of both graphs that are the same on all ways stay so, and one that is not gets a new name; it begins again with what turned out to be different, until nothing changes.
+
+- **Terms** (`terms.rs`). A value is written in one form, whichever way it was computed: sums with factors, quotients by a constant however they were made, lanes as words, a load by what was stored there. The rules are of
+  the validator. `rules.rs` builds random terms and compares each with what the operations give for numbers near all ends, one after the other, and tries the rule for quotients with each divisor and multiplier in
+  turn. `bits.rs` compares two forms bit by bit where shifts, masks and exclusive ors are mixed.
+- **Facts** (`facts.rs`). Between which numbers a term lies, and which comparisons hold, from the branches in front.
+- **Memory.** A load gets what a store in front of it wrote only if both are at the same address, and passes a store only if the difference of the addresses says that they have no byte in common.
+  A store needs, as a load does, that the old graph has used the address before or surely will before anything that can be seen: a store in front of its bounds check is refused.
+- **Promises** (`settle.rs`). The optimiser lets a function know between which numbers its arguments and the results of its calls lie. Most functions are the same without that. For those that are not, each
+  promise that they depend on is looked at at every call or every return, with what is promised to the function where that is. One that may be broken is taken back, and so is one that somebody who has to
+  keep it was not asked about. The functions that depended on it are compared again without it. What a call may write is compared with what the called function does.
+
+- **Checks.** What ends the program if it does not hold, such as a sum that has to fit, is asked in the same order in both. The new graph may ask something before the old one does if the old one asks the same on each way from there before
+  anything else can be seen, or if it holds on the ways that do not ask. So a check may move in front of a branch or a loop.
+- **Places where ways meet.** Words of the memory that were written in front of such a place, or that the old graph reads right behind it, are compared on all ways, and those that are the same are known behind it. If nobody says what a
+  parameter is and it is as far from one of the old graph on all ways that are there, that is taken for a claim, and tested on each way like those that the passes make.
+- **Sizes of values.** Each result has as many words as its instruction makes, and each operand as many as it takes (`wide.rs`), in both graphs. So a value of two words never stands for one of four.
+- **Jump tables.** The code of a table with `exact` asks for no number without an edge. The new graph may have that only if the old one is at an exact table of the same number, or if the number is known to have an edge.
+
+#### Loops
+
+A block of the new graph with several ways to it has one state: the place where the old graph is then, which values of both are equal, what the memories have in common, and which facts hold. Three things are shown of it.
+
+- **The same values.** Every way into the block that a run can take is compared with that state, those that lead back among them, and so is one that only turns up after the block was looked at, as in a loop with two entrances. What is not so
+  on one of them is taken out of the state, and all that followed from it is done again. In the end the state holds on the first way in, and if it held at the start of a turn it holds at the start of the next one. So it holds at each turn, and
+  what is known at a way out is what the last turn has left.
+- **The same events.** Between two such places both graphs do the same calls and writes, give the same results, and stop in the same way.
+- **The same end.** Each round trip of the new graph has an edge that leads back in the order in which its blocks are looked at, whatever entrances the loop has. On the way to such an edge the old graph has to have gone along at least one edge of its own
+  since the new one was in that block. So if the new graph goes on for ever, the old one does, too. A block that says of itself that it goes on behind a value of the old graph (`Was::Behind`) does not count as such a step.
+
+The argument asks nothing of the order of the entrances, so a loop with two of them that stays as it is passes. One where the passes changed which block begins a turn mostly does not, and the function gets fewer passes.
+Where both ways of a branch of the old graph are brought together to go on behind it, no way may lead through a block that all ways go through once more: values behind the branch would be those of another turn.
+
+It is told three things, and believes none: which block of the old graph a block with several ways to it was (or that it is where a loop is entered, `Was::Entry`), what a parameter that a pass has made is in values of the
+old graph, and between which numbers the parameters of blocks lie. A wrong hint makes the comparison fail, or it is dropped.
+
+It believes this:
+
+- a value that is the length of something in the memory is not negative and at most 2^40 (`vow_ir::MAX_LEN`), since the program keeps its data so;
+- the first 65,536 bytes of the memory are there from the start to the end (`vow_ir::INITIAL_MEMORY`), and it has less than 2^63;
+- what a routine of the runtime and a vector loop may write, and that two vector loops do the same if their descriptions are equal.
+
+### If it cannot follow
+
+Two graphs that do the same can be too different for this. Then the backend makes the function again from the copy, with fewer passes: first without those that copy blocks or make pairs, then also without those that move
+code, then only with what code generation needs, and at last with that and without anything that it is told of other functions. The last two have the blocks of the copy. If the walk does not get through them either, `direct.rs` compares them one by one, without a word about the ways through
+them and without facts: each block has to do the same with the same values, and go on to the same blocks. All functions of `apps/vgrep`, `vjq`, `vdiff` and `vreplace` pass this comparison alone if they are made in this way. If a
+promise cannot be shown and a function does not do without it, that function is made again and its passes are told nothing. Then it has to be the same without any promise, or it gets fewer passes, too. Its callers have been made by then: if it destroys a register now that it did not destroy before, the whole
+program is made again.
+
+There are two ways to fail, and they end differently if the last try fails, too.
+
+- **A difference**: the comparison came to an end and a value, an address, an event or an edge is not what it was. The build ends with `E4120` and writes nothing. With the fewest passes the two graphs are so close that each difference is a mistake of the compiler or
+  of the validator.
+- **Nobody knows**: the comparison was given up, since the function is too large or a fault of the validator itself stopped it. The function is built as it is, `vow build` says on stderr how many of them there are (`--json` has them as `not_compared`), its callers may rely on
+  nothing that it promises, and the program is not kept in the cache. A right program must not be refused for its size. What was seen to be wrong is never built.
+  The last try still runs what code generation needs (`legalize`). If that comparison is given up, too, a mistake in there is in the program and this check has not seen it.
+
+The limit counts steps and not seconds: 8,000,000 for a function and 4,000 more for each instruction and each end of a block, in the copy and in the finished graph, so a program gives the same code on each machine. Each term that is made or looked at, each fact that is asked and each instruction that is followed costs steps.
+In the build of a release a panic of the validator is caught and counts as the second way; in the tests it ends the build.
+
+So a mistake of a pass that changes what a function does gives a function without that pass, and one of the checker costs speed in one function. `vow build --counts` says which functions have fewer passes, those whose passes are told nothing among them, and where the check stopped. In 119
+programs of `examples/`, `apps/` and `bench/` these are 12 of 5,752 functions for x86-64 and 12 of 5,548 for ARM64, and none is too large to be compared. None is in the programs that `bench/run.py` compares with C. What is left:
+
+- `calendar.day` and `mont.prepare` get a promise about their arguments that cannot be shown where they are called. They are made again without it;
+- `checksum.shorter`, a loop that is written out to more than a thousand instructions, and `vdu.start` take too many steps;
+- in `vdiff.row` the passes know of a call that it never returns, which the check is not told;
+- in `answer` of `examples/chat.vow`, `tls.record`, `http.attend`, `shared.use`, and `main` of `examples/handlers.vow` and `examples/samples.vow` a number is the same and was not found to be.
+
 ## What it does not check
 
 - **An instruction for all numbers.** The trial runs it for some. A mistake that shows at one number in the middle of the integers only passes.
@@ -169,10 +248,17 @@ ways all lead to the same block needs no comparison.
 - **A choice behind a comparison of two numbers that are known on the only way there.** It is checked which side it takes, and its code is not run.
 - **Vector loops.** They have no graph, so nothing says what they compute.
 - **That a number has an edge.** If the graph says of a `match` that there are no other numbers, the code asks nothing, and the check believes it.
+  `simplify` makes such tables before the copy, so if it is wrong about that, nobody finds it: both graphs say the same. Where a graph says so first (`exact` in `mir.rs`) the number of ways could be kept, and compared with the edges at
+  the copy. That would find an edge that got lost before. It would not find a table that `simplify` or another pass wrongly says it of.
 - **Which end a bounds check has.** Any routine that ends the program will do, whatever it prints.
-- **The passes before.** The graph is taken as it comes from the optimiser.
+- **What comes before the passes.** Lowering, the passes over the program (`opt.rs`), building the graph, the inliner and `simplify` in `middle.rs`, `thin.rs`, `same.rs`, the loops that `vector.rs` makes,
+  operations on vectors in lanes (`simd/lanewise.rs`) and `a64twins.rs`. The copy is made behind these. Some rules of `mopt.rs` run there, too: a mistake in `convert_branches` shows only where it changes
+  something behind the copy. For a vector loop the check would need the scalar loop as a second description of the routine: what one turn does to each running value and each element, and that so
+  many turns at once give the same.
+- **The passes for WebAssembly.**
 - **Bounds.** A load or store is where the graph has it. That this is within the memory comes from the proof and the passes before, and is not checked again.
-  Vector loops may touch any memory.
+  Vector loops may touch any memory. To check the bounds, each load and store would have to name the condition that was proved for it: the checkers would hand on the address, the size and the `where` with each access, lowering and
+  the inliner would keep them as an assumption in the graph, and the comparison above would show each access of the graph from the assumption and the branches in front of it. The proof itself would stay with the checkers.
 - **The runtime.** That a call goes to the right routine is checked, not what the routine does. The code between a program and C belongs to it. In a library, distances to its
   data are filled in after the check.
 - **The builds that are listed at the start.**
@@ -199,15 +285,36 @@ to be found. They are `the_validator_finds_mistakes_of_the_compiler` in `crates/
 `crates/cli/tests/validate.rs`, on the examples and some programs with sums that do not fit. `VOW_FAULTS=100` makes more of each kind. A third one makes them in programs for ARM64 and Windows, which it
 does not run: there 95 in 100 of those that change the code have to be found.
 
+The rules of the passes have three tests of their own in `crates/validate/src/passes/`.
+
+- `every.rs` goes over all rules. Each place in `terms.rs`, `bits.rs` and `facts.rs` that gives a term in another form is written in `rule!(..)`, which counts in tests how often it was used. Random terms, questions and facts about numbers near all ends are
+  put together, and each answer is compared with what the operations give. The test fails if a rule was used less than 500 times, and if a line of these files returns something and has no mark. `VOW_RULES=n` makes n times as many.
+- `graphs.rs` makes random graphs with loops, jump tables, calls, memory, pairs, lanes and floats of 32 and 64 bits, changes them in right and in wrong ways, with true and with wrong hints, and runs both for many arguments where the check says that they are the same. One more test does so for programs of several functions with promises, and a third
+  one gives it graphs that are broken in themselves: none with a missing block or value, an empty table or a wrong number of arguments may pass. `VOW_GRAPHS=n` tries n seeds, and `VOW_GRAPHS_FROM` says where they start.
+- `large.rs` has graphs that grow in one direction: rows of one operation, whole numbers of each other, stores, calls, branches, loops behind each other and in each other. Each comparison has to come to an end within the limit and with the stack of a
+  thread. `VOW_LARGE=n` makes them n times as large.
+
+`crates/validate/src/passes/tries.rs` has pairs of small graphs. Each pair that does not do the same is tried with many wrong hints, too. `crates/backend/src/faults/passes.rs` has 56 mistakes of the passes: a wrong multiplier for a
+division, a load that passes a store or a test, a store that is gone, a call that is there twice, a loop with a turn less, two lanes exchanged. `it_finds_mistakes_of_the_passes` in `crates/cli/tests/validate.rs` plants them in
+the examples and some benchmarks. A mistake counts as found if no program with it comes out, and of each kind at least one has to be found. Nine kinds find nothing or one single place to change in these programs, since `simplify` has done all of it
+before the copy is made; `a_wrong_rule_is_found_where_no_program_needs_it` gives a small graph for each of them to the pass itself. One of these, two questions that become one (`ranges`), is not followed at all: a function
+where that happens behind the copy has fewer passes.
+
 `crates/backend/tests/small.rs` looks for right programs that are refused: loops whose variables are small constants that become equal. It builds them for the five native targets, with and without the optimiser,
 and so do tests in `random.rs`, `simd.rs` and `vectors.rs` with the programs of those files.
 
 One mistake of the past has a test of its own in `x86opt.rs`: the allocator asked which registers a call destroys with a function that did
 not know the values with other names. It changes no byte of any program in `std/`, `bench/` and `examples/`, so tests that only run programs did not see it.
 
+`it_finds_the_mistakes_of_the_review` in `crates/cli/tests/validate.rs` has a program for each of eight mistakes that the first version of this check let through (`crates/cli/tests/passes/`): none may be missed.
+`a_program_that_took_long_to_compare_does_not` builds one of 63 lines that took 82 s.
+
+`hot_programs_keep_all_their_passes` builds the programs that `bench/run.py` compares with C, and the tuned ones, for both processors and for AVX2. None of their functions may have fewer passes.
+`programs_with_fewer_passes_do_the_same` in `crates/backend/tests/random.rs` and its like in `loops.rs` make random programs with each of the four levels, as if the check had refused all functions, and once as if all comparisons had been given up, and run them.
+
 The check has a limit of its own: in `crates/backend/tests/bench.rs` a build of 3,000 functions with it may take 1.75 times the processor time of one without.
 
-`vow build --counts` prints how many instructions were compared, and how many constants were found in the code. The number of constants that were not compared is
+`vow build --counts` prints how many instructions were compared, which functions have fewer passes and why, and how many constants were found in the code. The number of constants that were not compared is
 that of the exceptions above. With `--json` it prints neither.
 
 `vow check --stack` makes the machine code to see how much stack it takes, and checks it, too, unless it has `--no-validate`.

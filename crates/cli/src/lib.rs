@@ -1392,17 +1392,17 @@ pub fn build_tests(
     native_code(checked, program, &nesting, target, options)
 }
 
-/// The code of `program`, which was made before or which `make` makes. Everything that it depends on is in `program` and `options`.
+/// The code of `program`, which was made before or which `make` makes and says whether it may be kept. Everything that it depends on is in `program` and `options`.
 fn kept(
     checked: &Checked,
     program: &vow_ir::Program,
     target: Target,
     options: &vow_backend::Options,
-    make: impl FnOnce() -> Result<Vec<u8>, vow_backend::BackendError>,
+    make: impl FnOnce() -> Result<(Vec<u8>, bool), vow_backend::BackendError>,
 ) -> Result<Vec<u8>, vow_backend::BackendError> {
     match &checked.code {
         Some(code) => code.get_or(program, target, options, make),
-        None => make(),
+        None => make().map(|(code, _)| code),
     }
 }
 
@@ -1416,7 +1416,11 @@ fn native_code(
 ) -> Result<Vec<u8>, Vec<Diag>> {
     native_by(checked, program, nesting, target, options, |program, options| {
         // `options` have the depths of `nesting`, which decide how large the stacks are.
-        kept(checked, program, target, options, || Ok(vow_backend::emit_native_and_stack(program, options, target.backend())?.0))
+        kept(checked, program, target, options, || {
+            let (code, used) = vow_backend::emit_native_and_stack(program, options, target.backend())?;
+            // That functions were not compared is said each time, and who takes the code from the cache would not know it.
+            Ok((code, used.not_compared == 0))
+        })
     })
 }
 
@@ -1459,7 +1463,7 @@ fn emit_module(checked: &Checked, program: &vow_ir::Program, target: Target, opt
     if let Some(import) = program.imports.iter().find(|i| i.c.is_some()) {
         return Err(vec![foreign::no_c(checked, target, &import.module, &import.name)]);
     }
-    emit(checked, options, |options| kept(checked, program, target, options, || vow_backend::emit_wasm(program, options)))
+    emit(checked, options, |options| kept(checked, program, target, options, || Ok((vow_backend::emit_wasm(program, options)?, true))))
 }
 
 /// What `with` emits for a checked program.

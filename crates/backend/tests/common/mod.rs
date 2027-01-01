@@ -1195,6 +1195,35 @@ pub fn with_stops(p: &Program, rng: &mut Rng) -> Program {
     p
 }
 
+/// What the validator cannot follow is made again with fewer passes, at last with those only that code generation needs. Each
+/// of these levels has to do what the program does that has all of them.
+#[cfg(debug_assertions)]
+pub fn fewer_passes(programs: &[(String, Program)]) {
+    use vow_backend::faults::{with, Fault, EVERYWHERE};
+    let stopping = programs.iter().zip(0..).map(|((name, p), k)| (format!("{name}, with stops"), with_stops(p, &mut Rng(k))));
+    let all: Vec<_> = programs.iter().cloned().chain(stopping).collect();
+    let run = |elf: &[u8]| run_elf_timeout(elf, std::time::Duration::from_secs(20));
+    let changed = parallel(&all, |(name, p)| {
+        let make = |target| vow_backend::emit_native(p, &Options { most_memory: Some(1 << 30), ..Options::default() }, target);
+        let whole = make(host()).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let right = run(&whole);
+        // The last one takes what is not compared to the end, as if that took too long each time.
+        [Fault::Fewer(1), Fault::Fewer(2), Fault::Fewer(3), Fault::Fewer(4), Fault::Endless].map(|level| {
+            for target in Target::NATIVE.into_iter().filter(|t| *t != host()) {
+                let made = with(level, EVERYWHERE, || make(target)).0;
+                assert!(made.is_ok(), "{name}, {level:?}, {target:?}: {:?}", made.err());
+            }
+            let code = with(level, EVERYWHERE, || make(host())).0.unwrap_or_else(|e| panic!("{name}, {level:?}: {e}"));
+            assert_eq!(run(&code), right, "{name}, {level:?}");
+            code != whole
+        })
+    });
+    for level in 0..5 {
+        let changed = changed.iter().filter(|c| c[level]).count();
+        assert!(changed > all.len() / 10, "level {} changes only {changed} programs", level + 1);
+    }
+}
+
 /// What the messages of [`with_stops`] begin with.
 pub const STOPPED: &str = "stopped at ";
 

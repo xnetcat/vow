@@ -300,7 +300,7 @@ fn fits(op: Whole, a: u64, b: u64) -> bool {
 
 macro_rules! reals {
     ($real:ident, $one:ident, $f:ident, $u:ident) => {
-        fn $real(op: Real, x: $u, y: $u) -> $u {
+        pub(crate) fn $real(op: Real, x: $u, y: $u) -> $u {
             let (a, b) = ($f::from_bits(x), $f::from_bits(y));
             let none = a.is_nan() || b.is_nan();
             match op {
@@ -329,7 +329,7 @@ macro_rules! reals {
             }
         }
 
-        fn $one(op: RealOne, x: $u) -> $u {
+        pub(crate) fn $one(op: RealOne, x: $u) -> $u {
             let a = $f::from_bits(x);
             match op {
                 RealOne::Root => a.sqrt(),
@@ -655,7 +655,8 @@ impl Meaning {
 }
 
 impl LaneOp {
-    fn computes(self) -> bool {
+    /// Its result is a number, and not bits or an answer.
+    pub(crate) fn computes(self) -> bool {
         use LaneOp::*;
         matches!(self, Splat | Add | Sub | Mul | Div | Min | Max | Root | Neg | Abs | Narrow | WidenLow | WidenHigh | OfInt)
     }

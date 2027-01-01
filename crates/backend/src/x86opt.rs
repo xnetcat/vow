@@ -89,6 +89,7 @@ use crate::middle::{call_sites, each_of, in_func, middle, ENOUGH};
 use crate::mir::{min_max, Addr, BinOp, Cc, Cfg, Class, Cond, ConvOp, Elem, FBinOp, FUnOp, Fun, Inst, Op, RtFn, Term, WideOp, B, NONE, V};
 use crate::mopt::{self, Traits};
 use crate::near;
+use crate::passes::{self, Compared, Passed};
 use crate::ra::*;
 use crate::simd::lanewise::{self, Has};
 use crate::single::SingleOp;
@@ -2639,6 +2640,10 @@ struct Versions {
 struct Compiled {
     body: Body,
     told: Option<Told<u32>>,
+    /// What was compared of the passes.
+    passed: Option<Passed>,
+    /// The function before its passes and what they were for, if it takes something for granted of others.
+    was: Mutex<Option<(Box<Fun>, Has)>>,
     /// Which blocks have code, if `told` is there.
     has_code: Vec<bool>,
     /// The registers that a call of it destroys.
@@ -2648,6 +2653,28 @@ struct Compiled {
     /// The bytes of its frame without the return address.
     on_stack: u64,
     frame: Made,
+    /// The numbers of the loops in vector instructions that it calls.
+    loops: Vec<u32>,
+}
+
+/// Why a function has no code.
+#[derive(Debug)]
+enum Stopped {
+    /// The validator cannot follow its passes. It may have fewer.
+    Passes(BackendError),
+    /// Anything else, a mistake in the code of the machine too, which would only be hidden by another try.
+    Code(BackendError),
+}
+
+impl From<BackendError> for Stopped {
+    fn from(e: BackendError) -> Stopped {
+        Stopped::Code(e)
+    }
+}
+
+/// What callers know of a function: what it does about memory, and the registers that it destroys.
+fn known_of(versions: &[Compiled]) -> (Asks, Set) {
+    (versions.last().map_or(Asks::Never, |c| c.asks), versions.iter().fold(0, |all, c| all | c.destroys))
 }
 
 /// The executable, or the library that `options` describe.
@@ -2658,6 +2685,18 @@ pub(crate) fn emit(
     system: System,
     nested: &Nested,
 ) -> Result<Native, BackendError> {
+    passes::with_promises(|untold| emit_told(program, validated, options, system, nested, untold))
+}
+
+/// `untold`: [`passes::with_promises`].
+fn emit_told(
+    program: &Program,
+    validated: &Validated,
+    options: &Options,
+    system: System,
+    nested: &Nested,
+    untold: passes::Untold,
+) -> Result<Native, passes::Failed> {
     let (mac, windows, bsd) = (system.mac(), matches!(system, System::Windows(_)), matches!(system, System::FreeBsd(_)));
     let library = options.library.as_ref();
     mopt::start_checks();
@@ -2668,10 +2707,13 @@ pub(crate) fn emit(
         records.handler = crate::a64rt::HANDLER_STACK as i32;
     }
     let vectors = if options.bounds_checks { Vectors::Off } else { options.vectors };
-    let traits = Traits { pairs: vectors != Vectors::Off, ..Traits::x86(options.bounds_checks, ARG_REGS.len()) };
+    let traits =
+        Traits { pairs: vectors != Vectors::Off, told: options.validate, untold, ..Traits::x86(options.bounds_checks, ARG_REGS.len()) };
     let mut module = middle(program, validated, &records, &traits, &[program.main.0], options.workers)?;
     // On Windows a vector loop has one register less for what it is given.
     let detect = vector::run(&mut module, vector::x86_isas(vectors), vector::MAX_ARGS - usize::from(windows), options.workers)?;
+    #[cfg(debug_assertions)]
+    crate::faults::quiet(&mut module.effects);
     // A function with operations on vectors, or with four numbers that go the same way, has a second
     // body, for processors with AVX2; or its only one is for them.
     let only = vectors == Vectors::Avx2;
@@ -2844,16 +2886,24 @@ pub(crate) fn emit(
 
     let mut kernels = vector::x86::Kernels::default();
     for v in &ready {
-        [Some(&v.f), v.wide.as_ref()].into_iter().flatten().for_each(|(f, _)| kernels.add(f, &mut asm));
+        [Some(&v.f), v.wide.as_ref()].into_iter().flatten().for_each(|(f, _)| {
+            kernels.add(f, &mut asm);
+            // If it is made once more, nothing may be missing.
+            f.before.iter().for_each(|b| kernels.add(b.fun(), &mut asm));
+        });
     }
     let mut frames = Frames::new(program, first_stub);
     let name = |i: usize| program.funcs.get(i).map_or("run", |f| &f.name);
+    let effects = &module.effects[..];
     // Where each function is in the order, which has nearly all functions before their callers.
     let mut place = vec![usize::MAX; func_labels.len()];
     module.order.iter().enumerate().for_each(|(k, i)| place[*i] = k);
     let callees = |v: &Versions| {
         let mut all = Vec::new();
-        [Some(&v.f), v.wide.as_ref()].into_iter().flatten().for_each(|(f, _)| call_sites(f, |g| all.push(g as usize)));
+        [Some(&v.f), v.wide.as_ref()].into_iter().flatten().for_each(|(f, _)| {
+            call_sites(f, |g| all.push(g as usize));
+            f.before.iter().for_each(|b| call_sites(b.fun(), |g| all.push(g as usize)));
+        });
         all
     };
     let callees: Vec<Vec<usize>> = ready.iter().map(callees).collect();
@@ -2865,6 +2915,45 @@ pub(crate) fn emit(
     // The bytes of all code so far. When they are too many nothing else is made, and that is the error, whatever else there is.
     let total = AtomicU64::new(0);
     let unknown = || (vec![Asks::Never; func_labels.len()], vec![CALLER_SAVED; func_labels.len()]);
+    // One version of the function `i`, of `f`, whose passes are through, or of what it was before them. `known` is said of all functions.
+    let version = |i: usize, f: Result<(Fun, Option<B>), Box<Fun>>, has: Has, known: (&[Asks], &[Set])| -> Result<Compiled, BackendError> {
+        let vex = |f: &Fun| (has == Has::Avx2).then(|| (0..f.nv).any(|v| f.class(v) == Class::Quad));
+        let name = options.validate.then(|| name(i));
+        let around = (known.0, known.1, &frames);
+        let once = |was: &Fun, fewer: u8| {
+            passes::once_more(|| {
+                let mut f = was.with(fewer);
+                let frame = mopt::finish(&mut f, effects, &Traits { has, fewer, ..traits });
+                let wide = vex(&f);
+                function(f, frame, wide, options.bounds_checks, around, &func_labels, &kernels, rt, name)
+            })
+        };
+        let (was, mut code) = match f {
+            Ok((f, frame)) => {
+                let (was, wide) = (passes::before(&f), vex(&f));
+                (was.map(Box::new), function(f, frame, wide, options.bounds_checks, around, &func_labels, &kernels, rt, name))
+            }
+            Err(was) => {
+                let code = once(&was, 0);
+                (Some(was), code)
+            }
+        };
+        // What cannot be followed is made with less. If that is another program, too, there is none.
+        let mut why = Vec::new();
+        for fewer in 1..=passes::LAST {
+            let (Some(was), Err(Stopped::Passes(e))) = (&was, &code) else { break };
+            why.push(passes::why(e));
+            code = once(was, fewer);
+            if let Ok(code) = &mut code {
+                code.passed.iter_mut().for_each(|p| p.with_fewer(why.clone()));
+            }
+        }
+        let mut code = code.map_err(|(Stopped::Passes(e) | Stopped::Code(e))| in_func(program, i, e))?;
+        if code.passed.as_ref().is_some_and(Passed::was_told) {
+            code.was = Mutex::new(was.map(|f| (f, has)));
+        }
+        Ok(code)
+    };
     let make = |(asks, destroys): &mut (Vec<Asks>, Vec<Set>), k: usize, made: &Results<Result<Vec<Compiled>, BackendError>>| {
         let Versions { number: i, f, wide } = ready[k].lock().unwrap_or_else(PoisonError::into_inner).take()?;
         let versions = [Some((f, first)), wide.map(|f| (f, Has::Avx2))];
@@ -2872,41 +2961,67 @@ pub(crate) fn emit(
             (asks[g], destroys[g]) = (Asks::Never, CALLER_SAVED);
             if place[g] < k {
                 match made.get(place[g])? {
-                    Ok(codes) => {
-                        asks[g] = codes.last().map_or(Asks::Never, |c| c.asks);
-                        destroys[g] = codes.iter().fold(0, |all, c| all | c.destroys);
-                    }
+                    Ok(codes) => (asks[g], destroys[g]) = known_of(codes),
                     Err(e) => return Some(Err(e.clone())),
                 }
             }
         }
         (asks[i], destroys[i]) = (Asks::Never, CALLER_SAVED);
         let mut codes = Vec::with_capacity(2);
-        for ((f, frame), has) in versions.into_iter().flatten() {
-            let vex = (has == Has::Avx2).then(|| (0..f.nv).any(|v| f.class(v) == Class::Quad));
-            let name = options.validate.then(|| name(i));
-            let around = (&asks[..], &destroys[..], &frames);
-            match function(f, frame, vex, options.bounds_checks, around, &func_labels, &kernels, rt, name) {
+        for (f, has) in versions.into_iter().flatten() {
+            match version(i, Ok(f), has, (&asks[..], &destroys[..])) {
                 Ok(code) => {
                     // The second version knows this of the first one, which it stands for.
                     asks[i] = code.asks;
                     codes.push(code);
                 }
-                Err(e) => return Some(Err(in_func(program, i, e))),
+                Err(e) => return Some(Err(e)),
             }
         }
         let bytes = codes.iter().map(|c| c.body.code.len() as u64).sum();
         (total.fetch_add(bytes, Ordering::Relaxed) + bytes <= MAX_PROGRAM_BYTES).then_some(Ok(codes))
     };
     let made = workers::run(workers, results, unknown, make);
-    let too_large = || BackendError::limit("the optimised program exceeds the code size limit");
+    let too_large = || passes::Failed::from(BackendError::limit("the optimised program exceeds the code size limit"));
     if total.into_inner() > MAX_PROGRAM_BYTES {
         return Err(too_large());
     }
-    let made = made.all().ok_or_else(crate::panicked)?;
+    let mut made: Vec<Vec<Compiled>> = made.all().ok_or_else(crate::panicked)?.into_iter().collect::<Result<_, _>>()?;
+    let compared = if options.validate {
+        let passed = made.iter_mut().flatten().map(|c| c.passed.take()).collect();
+        let mut again = |i: usize| {
+            let k = place[i];
+            let (mut asks, mut destroys) = unknown();
+            for &g in callees[k].iter().filter(|g| place[**g] < k) {
+                (asks[g], destroys[g]) = known_of(&made[place[g]]);
+            }
+            (asks[i], destroys[i]) = (Asks::Never, CALLER_SAVED);
+            let mut codes = Vec::with_capacity(2);
+            for old in &mut made[k] {
+                let was = old.was.get_mut().unwrap_or_else(PoisonError::into_inner).take();
+                let Some((mut f, has)) = was else { return Ok(None) };
+                f.knows_nothing();
+                let code = version(i, Err(f), has, (&asks[..], &destroys[..]))?;
+                asks[i] = code.asks;
+                codes.push(code);
+            }
+            // Its callers have been made, and keep in registers what it did not destroy.
+            if known_of(&codes).1 & !known_of(&made[k]).1 != 0 {
+                return Ok(None);
+            }
+            let passed = codes.iter_mut().map(|c| c.passed.take()).collect();
+            made[k] = codes;
+            Ok(Some(passed))
+        };
+        passes::settle(program, passed, options.workers, &mut again)?
+    } else {
+        Compared::NOTHING
+    };
+    let not_compared = compared.unknown;
     let mut told = Vec::new();
+    // Of those that were known for making a function once more some may be left out.
+    let mut called: Vec<u32> = Vec::new();
     for (&i, codes) in module.order.iter().zip(made) {
-        let codes = codes?;
         let second = (codes.len() > 1).then(|| asm.label());
         for (k, code) in codes.into_iter().enumerate() {
             let here = origin + asm.code.len() as u64;
@@ -2922,6 +3037,7 @@ pub(crate) fn emit(
                 }
             }
             let marks = code.body.flush(&mut asm, origin);
+            called.extend(&code.loops);
             if let Some(t) = code.told {
                 let block = |b: B| code.has_code[b as usize].then(|| marks[b as usize]);
                 told.push(t.finish(i as u32, start, |l| marks[l as usize], block));
@@ -2934,7 +3050,7 @@ pub(crate) fn emit(
         }
     }
     let loops = kernels.routines();
-    frames.kernels = kernels.emit(&mut asm, origin);
+    frames.kernels = kernels.emit(&called, &mut asm, origin);
     if uses.foreign {
         x86c::code(&mut asm, program, &module.imports, &func_labels, first_stub, rt.io.quit);
     }
@@ -2990,10 +3106,11 @@ pub(crate) fn emit(
                     gs,
                     runtime: runtime_words(mac.is_some(), windows),
                 },
+                compared,
             )
         }));
     }
-    let need = nested.need(&frames, program, routines(&asm, library.is_some()));
+    let need = crate::StackUse { not_compared, ..nested.need(&frames, program, routines(&asm, library.is_some())) };
     emit_thread_stack(&mut asm, &need, threads);
     if windows {
         return Ok((x86win::finish(asm, &need, library)?, need));
@@ -3106,7 +3223,7 @@ fn function(
     rt: Runtime,
     // For the validator, which is told something if this is there.
     name: Option<&str>,
-) -> Result<Compiled, BackendError> {
+) -> Result<Compiled, Stopped> {
     let cfg = Cfg::new(&f);
     let mut order = layout(&f, &cfg);
     let (freq, rooms) = freq::with_rooms(&f, &cfg, asks);
@@ -3115,7 +3232,7 @@ fn function(
     let its_asks = freq::of_function(&f, &cfg, &freq, asks);
     if rt.reach == Reach::R15 {
         one_register(&mut f);
-    } else if !bounds_checks {
+    } else if !bounds_checks && f.before.as_ref().is_none_or(|b| !b.only_needed()) {
         near::run(&mut f, &cfg, &freq);
     }
     let f = &f;
@@ -3135,6 +3252,12 @@ fn function(
         _ => CALLER_SAVED,
     };
     let machine = if rt.reach == Reach::R15 { &X86_WITHOUT_R15 } else { &X86 };
+    let passed = passes::check(f, &cfg, machine, true).map_err(Stopped::Passes)?;
+    let loops = f.blocks.iter().flat_map(|b| &b.insts).filter_map(|i| match i {
+        Inst::Vector { kernel, .. } => Some(kernels.number(kernel)),
+        _ => None,
+    });
+    let loops = loops.collect();
     let told = name.map(|name| Told::new(f, &cfg, machine, name.to_owned(), true, &|k| kernels.number(k)));
     #[allow(unused_mut)]
     let (mut named, mut alloc) = split::allocate(f, &cfg, &order, &freq, frame, machine, &destroyed);
@@ -3188,7 +3311,7 @@ fn function(
     let saved: Vec<u8> = CALLEE_SAVED.iter().copied().filter(|r| used & (1 << r) != 0).collect();
     let slots = out as u64 + u64::from(alloc.slots) + saved.len() as u64;
     if slots > MAX_FRAME_SLOTS {
-        return Err(BackendError::limit("stack frame too large for the optimising x86 backend"));
+        return Err(BackendError::limit("stack frame too large for the optimising x86 backend").into());
     }
     let its_frame = frames.made(8 * slots + 8, f);
 
@@ -3313,7 +3436,18 @@ fn function(
     let destroys = writes & CALLER_SAVED;
     #[cfg(debug_assertions)]
     let destroys = crate::faults::fewer(crate::faults::Fault::Destroyed, destroys);
-    Ok(Compiled { body: gen.a, told: gen.told, has_code, destroys, asks: its_asks, on_stack: 8 * slots, frame: its_frame })
+    Ok(Compiled {
+        body: gen.a,
+        told: gen.told,
+        passed,
+        was: Mutex::default(),
+        has_code,
+        destroys,
+        asks: its_asks,
+        on_stack: 8 * slots,
+        frame: its_frame,
+        loops,
+    })
 }
 
 /// For [`Reach::R15`]: no access to the memory has an address of two registers. A sum that several
@@ -3926,6 +4060,7 @@ mod tests {
                 gs: false,
                 runtime: runtime_words(false, false),
             },
+            vow_validate::passes::Compared::NOTHING,
         )
     }
 

@@ -77,6 +77,8 @@ fn keys(program: &Program, target: Target, options: &vow_backend::Options) -> Ke
         pieces.push((k, bytes));
     }
     let mut h = Bytes { sum: Sha256::new(), waiting: Vec::new() };
+    // What was counted so far makes no other code.
+    let options = vow_backend::Options { counts: None, ..options.clone() };
     (COMPILER, target.name(), format!("{options:?}")).hash(&mut h);
     (types, funcs, main, imports, exports).hash(&mut h);
     for (k, (at, bytes)) in data.iter().enumerate() {
@@ -103,13 +105,13 @@ impl Code {
         crate::usable(Shelf::open(cache, DIR, MARK)).map(|shelf| Code { shelf })
     }
 
-    /// What was kept of `program`, or else what `make` makes, which is kept.
+    /// What was kept of `program`, or else what `make` makes, which is kept if it says so.
     pub fn get_or<E>(
         &self,
         program: &Program,
         target: Target,
         options: &vow_backend::Options,
-        make: impl FnOnce() -> Result<Vec<u8>, E>,
+        make: impl FnOnce() -> Result<(Vec<u8>, bool), E>,
     ) -> Result<Vec<u8>, E> {
         let keys = keys(program, target, options);
         if let Some(bytes) = self.shelf.get(&keys.without).and_then(|entry| filled(entry, program, &keys, target)) {
@@ -118,7 +120,10 @@ impl Code {
         if let Some(bytes) = self.shelf.get(&keys.with) {
             return Ok(bytes);
         }
-        let bytes = make()?;
+        let (bytes, may_be_kept) = make()?;
+        if !may_be_kept {
+            return Ok(bytes);
+        }
         let places: Option<Vec<usize>> = keys.pieces.iter().map(|(k, _)| once(&bytes, &program.data[*k].1)).collect();
         match places {
             Some(places) => {
@@ -192,5 +197,24 @@ mod tests {
         assert_eq!(once(&[file(&first), file(&first)].concat(), &first.data[0].1), None);
         // A text that is no message is a part of the program.
         assert!(keys(&program("hallo", "a.vow:9:1: no")).without != of.without);
+    }
+
+    /// Code with a function that nobody has compared is made each time, so that each build can say so.
+    #[test]
+    fn what_was_not_compared_is_not_kept() {
+        let dir = std::env::temp_dir().join(format!("vow-code-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a directory");
+        // One that is there already may be open to others, and then it is none.
+        let code = Code::open(&dir.join("cache")).expect("a cache");
+        let (p, options) = (program("hello", "a.vow:9:1: no"), vow_backend::Options::default());
+        let mut made = 0;
+        for (kept, times) in [(false, 1), (false, 2), (true, 3), (true, 3), (false, 3)] {
+            let bytes = code.get_or(&p, Target::LinuxX86_64, &options, || {
+                made += 1;
+                Ok::<_, ()>((b"code".to_vec(), kept))
+            });
+            assert_eq!((bytes, made), (Ok(b"code".to_vec()), times));
+        }
+        std::fs::remove_dir_all(&dir).expect("it is there");
     }
 }
