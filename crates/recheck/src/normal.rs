@@ -388,7 +388,8 @@ mod tests {
         let Ok(written) = written else { return };
         let mut around: Vec<usize> = (base..n).filter(|l| crate::env::var_occurs(&written, n - 1 - l)).collect();
         let mut said = named.around.clone();
-        (around.sort_unstable(), said.sort_unstable());
+        around.sort_unstable();
+        said.sort_unstable();
         assert_eq!(around, said, "{written:?}");
         // The variables of the context by functions that are named after their places, and those around the part by their index. So the terms
         // of all contexts can be compared.
