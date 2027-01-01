@@ -647,7 +647,7 @@ fn wrong_procs_and_loops_are_refused() {
                 })
             });
             assert_eq!(n, 1, "nothing is changed: {what}");
-            add(format!("right{i}."), "", format!("{what}, before: {good}"), &[right.clone()]);
+            add(format!("right{i}."), "", format!("{what}, before: {good}"), std::slice::from_ref(right));
             add(format!("damaged{i}."), code, format!("{what}: {good}"), &[bad]);
         }
         let pairs = cases.len() + DAMAGED.len();

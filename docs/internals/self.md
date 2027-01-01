@@ -74,7 +74,7 @@ Of the 13,234 procs, 1,317 have no body. Of the other 11,917 the checker proves 
 | an `auto` without a plan | 455 |
 | a measure of the proc itself | 116 |
 | it uses something that is not judged at all | 84 |
-| linear values, nearly all a loop that gives a view | 69 |
+| linear values: the rules of ownership do not say. Most of these procs hand a `proc(..) => ..` to another one | 69 |
 | threads | 25 |
 | `forever` | 10 |
 | a group | 9 |
@@ -312,7 +312,8 @@ has to be one, or one of which only the type is known, or nothing (`tt.due`, `tt
 
 These derivations are in `crates/cli/tests/vcheck/forged.txt`, written for the rules of today, with others. A test asks that `vow check` refuses each of the 59. It also takes the condition on steps out of the rules, and then four of them are accepted,
 the condition on what follows a data type, and then two others are, the condition that an `auto` whose sides are not equal has a plan, and then eight others are, the condition that `f.unfold` says what the body is, and then one other is,
-the condition on ownership, and then six others are, and the one on types that differ in marks, and then one other is.
+the condition on ownership, and then six others are, and the one on types that differ in marks, and then one other is. Seven conditions on [statements and loops](#procs-and-loops) are taken out one at a time in the same way: no proc in a proof, no `ghost` name for what a statement gives, no name for `proc(..)`, no loop in a proof, where `continue` and `break` stand, and the two behind `ends`.
+Each time one or two others are accepted.
 
 ### What the rules of ownership had wrong
 
@@ -397,7 +398,7 @@ program, with written rules, looks at the same declarations.
   dropped with an owned value in it, a `ghost` place taken for a use, a field left behind by `_`, and types behind computed types and type parameters. The first is refused by both, the second accepted by both;
 - 98 pairs of procs and loops, made in the same way: a value from outside that a loop consumes, an owned variable that `continue` or `break` leaves behind, a `ref` variable that gets a part of something else, `continue` with an argument of another type, one too few or a condition that does not hold, `break` in an argument or an `fn`, a proc in a proof, a type or a `ghost` place,
   and `ends` on what does not end. Some of them are damaged core terms that the parser cannot make. The first of each pair is refused by both, the second accepted by both;
-- each type in 24 procs, hidden in the same three ways as in the `fn`s below: none is refused that the second takes, and none is proved that it refuses;
+- each type in 24 procs, hidden in the same three ways as in the `fn`s below: 807 declarations. The second takes all of them, and the third proves 774 and refuses none;
 - procs whose claim to end is not judged, each once as it is and once with a result of another type: the first is `not judged` with its reason, the second refused;
 - nine pairs with [a type that hides a function](#what-the-rules-of-ownership-had-wrong), and each type in a program of 20 declarations hidden in three ways, one at a time. Of the 771 declarations that this gives the second refuses 299, and the third proves none of these. It refuses none that the second takes;
 - each mark that a variable of an arm can have, on ten kinds of fields: only the right one is accepted, by both;
@@ -410,7 +411,7 @@ program, with written rules, looks at the same declarations.
 - a declaration that cannot be read among others, and files with a name twice or a line feed in a name;
 - damaged files, files with a depth of 40,000, and terms of 2^60 nodes in a small file.
 
-Of 2,261 damaged declarations of the test in the CI 344 were accepted by both, 917 refused by both, 998 not judged, and 2 accepted only by the second. In a long run before procs (20 seeds, 329,093 damaged declarations: 45,608, 143,148 and 140,303) the third accepted none that the second refuses. The other 34 only the second accepted.
+Of 2,261 damaged declarations of the test in the CI 347 were accepted by both, 917 refused by both, and 997 not judged. In a long run (20 seeds, 393,669 damaged declarations: 55,601, 172,379 and 165,661) the third accepted none that the second refuses. The other 28 only the second accepted, none of them a proc.
 
 Differences that remain:
 
@@ -418,7 +419,7 @@ Differences that remain:
   against `Own` itself, and not against a name of it.
 - **Two `fn` that differ only in `ghost` or `ref` on a parameter** are equal for the second checker, as arguments of a type for example. For the third they are not.
 
-They make the third checker refuse what the second takes: 34 of the damaged declarations of the long run, and none of the library or the examples.
+They make the third checker refuse what the second takes: 28 of the damaged declarations of the long run, and none of the library or the examples.
 
 The comparison found one mistake in the rules of typing: they allowed `let ref` for a value that is copied, and `ref` parameters of data types, which are `E2625` in the language. Nothing false followed from it. The rules say so now.
 
@@ -591,6 +592,7 @@ one of these.
 - **Why the measure of a loop falls** has to be in the file, as it is for a `fn`: two proofs at each `continue`, each an `auto` with its plan, and the same for a proc with a measure. That is version 5 of the format. In the rules `continue` then has the type of `rec` [above](#recursion-on-a-measure), with the measure of the round that it stands in, and `tt.all_end` lets such a loop pass.
 - **`auto` without a plan**: mostly declarations of `vec`, `text` and `table`, about places in a part of a vector or in a hash table.
 - **`par let` and `spawn`** are marks on a `let`: two branches are joined like the arguments of one call, with `held` for all that they borrow.
+- **A `proc(..) => ..` as an argument**: for 41 or more of the 69 procs with linear values in `examples/`, such as `chan.drop` and `net.lookup_until`, `tt.owns` ends in `unknown`. Why has not been looked at.
 - **A loop that gives a view** needs a rule for what its `break` lends: what `tt.comes` says of each `break`, with the `ref` variables standing for their first values.
 - **`io.print_i64`** can be one more of the first declarations.
 
