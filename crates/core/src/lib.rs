@@ -21,8 +21,8 @@ pub mod workers;
 pub mod written;
 
 pub use decl::{
-    Assumed, AxiomDecl, Between, CtorDecl, DataDecl, Decl, Ends, ExternDecl, FnDecl, FnKind, Lends, Link, MemberOf, NoFunction, Param,
-    RecDecl, Sort, TypeConstDecl,
+    Assumed, AxiomDecl, Between, CtorDecl, DataDecl, Decl, Ends, ExternDecl, FnDecl, FnKind, Lends, Limit, Link, MemberOf, NoFunction, Not,
+    Nth, Param, RecDecl, Sort, TypeConstDecl, With,
 };
 pub use diag::{Diag, Inside, Span};
 pub use term::{canonical_f64, Arith, Arm, Form, LoopVar, Motive, Mult, Name, Overflow, Rounds, Run, Term, TermRef, CANONICAL_NAN};

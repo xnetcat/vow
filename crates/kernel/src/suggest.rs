@@ -596,6 +596,7 @@ impl Checker<'_> {
             decreases: None,
             ends: Ends::Unsaid,
             assumes: Vec::new(),
+            limits: Vec::new(),
             span,
             lends: None,
         })

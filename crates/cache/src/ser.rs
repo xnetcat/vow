@@ -21,8 +21,8 @@ use std::rc::Rc;
 
 use vow_core::foreign::Foreign;
 use vow_core::{
-    Arith, Arm, Assumed, AxiomDecl, Between, CtorDecl, DataDecl, Decl, Ends, ExternDecl, FnDecl, FnKind, Form, Lends, Link, LoopVar,
-    MemberOf, Motive, Mult, Name, NoFunction, Param, RecDecl, Rounds, Run, Sort, Span, Term, TermRef, TypeConstDecl,
+    Arith, Arm, Assumed, AxiomDecl, Between, CtorDecl, DataDecl, Decl, Ends, ExternDecl, FnDecl, FnKind, Form, Lends, Limit, Link, LoopVar,
+    MemberOf, Motive, Mult, Name, NoFunction, Not, Nth, Param, RecDecl, Rounds, Run, Sort, Span, Term, TermRef, TypeConstDecl, With,
 };
 
 /// The deepest term nesting the reader accepts. Equal to the kernel's own limit, so
@@ -237,6 +237,13 @@ impl<'b> W<'b> {
         }
     }
 
+    /// The mark `tag`, and a parameter of a function.
+    fn nth(&mut self, tag: u8, n: Nth) {
+        self.u8(tag);
+        self.u8(u8::from(n.on));
+        self.u32(n.n);
+    }
+
     fn function(&mut self, f: &FnDecl) {
         self.kind(f.kind);
         self.str(&f.name);
@@ -254,6 +261,27 @@ impl<'b> W<'b> {
             self.u32(a.param);
             self.u8(a.what as u8);
             self.span(a.at);
+        }
+        self.len(f.limits.len());
+        for l in &f.limits {
+            self.u32(l.param);
+            match l.not {
+                Not::Borrow => self.u8(0),
+                Not::Lend(n) => self.nth(1, n),
+                Not::Keep(n) => self.nth(2, n),
+            }
+            match l.with {
+                None => self.u8(0),
+                Some(With::Type(t)) => {
+                    self.u8(1);
+                    self.u32(t);
+                }
+                Some(With::Keeps(k, n)) => {
+                    self.nth(2, n);
+                    self.u32(k);
+                }
+            }
+            self.span(l.at);
         }
         self.term(&f.body);
         self.u8(u8::from(f.export));
@@ -767,6 +795,10 @@ impl<'a> Reader<'a> {
         Ok(Some(of))
     }
 
+    fn nth(&mut self) -> R<Nth> {
+        Ok(Nth { on: self.flag()?, n: self.u32()? })
+    }
+
     fn function(&mut self) -> R<FnDecl> {
         let kind = self.kind()?;
         let name = self.name()?;
@@ -789,6 +821,34 @@ impl<'a> Reader<'a> {
             let what = if self.flag()? { NoFunction::Inside } else { NoFunction::Itself };
             assumes.push(Assumed { param, what, at: self.span()? });
         }
+        let mut limits: Vec<Limit> = Vec::new();
+        for _ in 0..self.count()? {
+            let param = self.u32()?;
+            let not = match self.u8()? {
+                0 => Not::Borrow,
+                1 => Not::Lend(self.nth()?),
+                2 => Not::Keep(self.nth()?),
+                _ => return Err(Bad::Malformed),
+            };
+            let (with, of) = match self.u8()? {
+                0 => (None, 0),
+                1 => {
+                    let t = self.u32()?;
+                    (Some(With::Type(t)), t)
+                }
+                2 => {
+                    let (n, k) = (self.nth()?, self.u32()?);
+                    (Some(With::Keeps(k, n)), k)
+                }
+                _ => return Err(Bad::Malformed),
+            };
+            // The number of the parameters is that of the result.
+            let known = param as usize <= params.len() && (with.is_none() || (of as usize) < params.len());
+            if !known || limits.last().is_some_and(|l| (l.param, l.not, l.with) >= (param, not, with)) {
+                return Err(Bad::Malformed);
+            }
+            limits.push(Limit { param, not, with, at: self.span()? });
+        }
         let body = self.term()?;
         let export = self.flag()?;
         let compile = self.flag()?;
@@ -800,7 +860,7 @@ impl<'a> Reader<'a> {
             None
         };
         let span = self.span()?;
-        Ok(FnDecl { kind, name, params, ret, lends, body, export, compile, constant, member, decreases, ends, assumes, span })
+        Ok(FnDecl { kind, name, params, ret, lends, body, export, compile, constant, member, decreases, ends, assumes, limits, span })
     }
 
     fn decl(&mut self) -> R<Decl> {

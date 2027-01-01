@@ -25,8 +25,12 @@ pub fn repo() -> PathBuf {
 /// ones; `std/NAME.vow` stands for that module). Returns the environment or every
 /// diagnostic.
 pub fn check_files(files: &[&str]) -> Result<Env, Vec<Diag>> {
+    check_in(Env::new(), files).map(|(_, env)| env)
+}
+
+/// The same with what is known of the names, in an environment that can be set to go on behind some errors.
+pub fn check_in(mut env: Env, files: &[&str]) -> Result<(Globals, Env), Vec<Diag>> {
     let mut globals = Globals::with_builtins();
-    let mut env = Env::new();
     let builtins = std::fs::read_to_string(repo().join("std/builtins.vow")).expect("std/builtins.vow");
     let std = std::fs::read_to_string(repo().join("std/std.vow")).expect("std/std.vow");
     let mut all: Vec<(String, bool)> = vec![(builtins, true), (std, true)];
@@ -53,7 +57,7 @@ pub fn check_files(files: &[&str]) -> Result<Env, Vec<Diag>> {
             return Err(diags);
         }
     }
-    Ok(env)
+    Ok((globals, env))
 }
 
 pub fn check(src: &str) -> Env {

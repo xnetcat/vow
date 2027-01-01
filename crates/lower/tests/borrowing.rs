@@ -4,6 +4,7 @@
 mod common;
 
 use common::*;
+use vow_kernel::Env;
 
 const FILES: [&str; 2] = ["std/vec.vow", "std/fun.vow"];
 
@@ -24,10 +25,12 @@ fn run(src: &str) -> String {
     out
 }
 
-/// The checker accepts the program, and lowering refuses it with this code. The message.
+/// Both the checker and lowering refuse the program, each on its own, with `E2521`. The message of lowering.
 fn kept(src: &str) -> String {
     let src = format!("{TOOLS}{src}");
-    let env = check_files(&[FILES[0], FILES[1], &src]).unwrap_or_else(|d| panic!("check failed: {src}\n{d:#?}"));
+    let (_, env) = check_in(Env::new().with_ownership_aside(), &[FILES[0], FILES[1], &src]).unwrap_or_else(|d| panic!("{src}\n{d:#?}"));
+    let found = env.take_ownership();
+    assert!(!found.is_empty() && found.iter().all(|d| d.code == "E2521" && d.span.end > d.span.start), "{src}\n{found:#?}");
     match vow_lower::lower(&env) {
         Ok(_) => panic!("not refused: {src}"),
         Err(d) => {

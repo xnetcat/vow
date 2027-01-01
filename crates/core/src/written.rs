@@ -557,6 +557,7 @@ mod tests {
             let body: TermRef = Rc::new(Term::Var { idx: 0, span: Span::NONE });
             Decl::Fn(FnDecl {
                 assumes: Vec::new(),
+                limits: Vec::new(),
                 member: None,
                 kind: FnKind::Total,
                 name: "f".into(),
@@ -626,6 +627,7 @@ mod tests {
         let body = term(Term::Lam { mult: Mult::Many, name: "p".into(), dom: own(), body: call.clone(), span: Span::NONE });
         let f = FnDecl {
             assumes: Vec::new(),
+            limits: Vec::new(),
             member: None,
             kind: FnKind::Total,
             name: "f".into(),

@@ -78,11 +78,37 @@ pub trait Signatures {
         None
     }
 
+    /// How the arguments `args` of `head` are passed, as its type says when it is computed. It is asked only where the type that is written
+    /// down does not show all of them, as that of `k(F, f, 1)` with `k: (ghost R: Type, a: R) -> R`. Fewer, or `None`, if nobody knows.
+    fn passed(&self, _scope: &dyn Scope, _head: &Term, _args: &[&Term]) -> Option<Vec<Mult>> {
+        None
+    }
+
     /// Whether `global` can run on its own (docs/THREADS.md): the kind of a `fn` or
     /// `proc` that is declared with a body, and `None` for anything else.
     fn runs(&self, _global: &str) -> Option<FnKind> {
         None
     }
+}
+
+/// The variables that are in scope where [`Signatures::passed`] is asked.
+pub trait Scope {
+    fn depth(&self) -> usize;
+    /// The one at this level.
+    fn variable(&self, level: usize) -> Variable<'_>;
+}
+
+/// A variable, and what is written down about its type.
+pub struct Variable<'a> {
+    /// No other variable of this declaration has the same. One that is bound again has another.
+    pub id: u64,
+    pub name: &'a Name,
+    pub mult: Mult,
+    pub ty: Option<&'a Term>,
+    /// Of a field, instead of `ty`: the type that is matched on, the constructor, and the number of the field.
+    pub field: Option<(Option<&'a Term>, &'a str, usize)>,
+    /// The value of a `let`.
+    pub val: Option<&'a Term>,
 }
 
 /// Checks the ownership rules in the bodies of `decl`. A declaration without a body has
@@ -157,13 +183,15 @@ enum Status {
 enum Origin<'a> {
     /// A parameter or a loop variable, with its type.
     Named(Option<&'a Term>),
-    /// A `let`, with the type and the span of its value, and the function whose call the value is.
-    Let(Option<&'a Term>, Span, Option<&'a str>),
+    /// A `let`, with its type and its value, and the function whose call the value is.
+    Let(Option<&'a Term>, &'a Term, Option<&'a str>),
     /// A field bound by an arm: the type matched on, the constructor and the field's index. `short` is for a written `e.name`.
     Field { data: Option<&'a Term>, ctor: &'a str, index: usize, short: bool },
 }
 
 struct Binder<'a> {
+    /// No other one has the same.
+    id: u64,
     mult: Mult,
     /// For messages.
     name: Name,
@@ -313,6 +341,8 @@ struct Checker<'a> {
     /// The name of the function that is checked, which no hint tells to call.
     within: &'a str,
     binders: Vec<Binder<'a>>,
+    /// How many variables were bound so far.
+    bound: u64,
     status: Vec<Status>,
     /// False after `continue`, `break` or a match without arms: nothing is checked on a
     /// path that cannot be taken.
@@ -406,12 +436,29 @@ fn hint_consume(ty: &str) -> Option<String> {
     }
 }
 
+impl Scope for Checker<'_> {
+    fn depth(&self) -> usize {
+        self.binders.len()
+    }
+
+    fn variable(&self, level: usize) -> Variable<'_> {
+        let b = &self.binders[level];
+        let (ty, field, val) = match b.origin {
+            Origin::Named(ty) => (ty, None, None),
+            Origin::Let(ty, val, _) => (ty, None, Some(val)),
+            Origin::Field { data, ctor, index, .. } => (None, Some((data, ctor, index)), None),
+        };
+        Variable { id: b.id, name: &b.core, mult: b.mult, ty, field, val }
+    }
+}
+
 impl<'a> Checker<'a> {
     fn new(sigs: &'a dyn Signatures, within: &'a str) -> Self {
         Checker {
             sigs,
             within,
             binders: Vec::new(),
+            bound: 0,
             status: Vec::new(),
             reachable: true,
             depth: 0,
@@ -463,7 +510,8 @@ impl<'a> Checker<'a> {
     fn push_binder(&mut self, mult: Mult, core: Name, span: Span, origin: Origin<'a>) {
         let name = if core.starts_with('%') { vow_core::shown::name(&core).into() } else { core.clone() };
         let owners = if mult == Mult::Ref { vec![self.binders.len()] } else { Vec::new() };
-        self.binders.push(Binder { mult, name, core, span, origin, depth: self.depth, quiet: false, owners, held: None });
+        self.bound += 1;
+        self.binders.push(Binder { id: self.bound, mult, name, core, span, origin, depth: self.depth, quiet: false, owners, held: None });
         self.status.push(Status::Unconsumed);
     }
 
@@ -540,7 +588,7 @@ impl<'a> Checker<'a> {
                 let hint = self.hint_free(&[ty.as_deref(), result.as_deref()], if &*b.name == "_" { "x" } else { &b.name });
                 let msg = format!("this {} value is discarded", of(&ty));
                 let note = "a linear value must be consumed exactly once; a statement `e;` and `let _ = e;` throw it away";
-                (val, msg, vec![note.into(), format!("hint: bind it with `let x = ..;`, then {hint}{ELSEWHERE}")])
+                (val.span(), msg, vec![note.into(), format!("hint: bind it with `let x = ..;`, then {hint}{ELSEWHERE}")])
             }
             Origin::Named(_) => {
                 let hint = self.hint_free(&[ty.as_deref(), result.as_deref()], if &*b.name == "_" { "x" } else { &b.name });
@@ -640,7 +688,7 @@ impl<'a> Checker<'a> {
                     Term::Global { name, .. } => Some(&**name),
                     _ => None,
                 };
-                self.push_binder(mult, name.clone(), span, Origin::Let(ty, val.span(), called));
+                self.push_binder(mult, name.clone(), span, Origin::Let(ty, val, called));
                 if let (Mult::Ref, Some(b)) = (mult, self.binders.last_mut()) {
                     b.owners = owners.into_iter().map(|(l, ..)| l).collect();
                 }
@@ -926,7 +974,7 @@ impl<'a> Checker<'a> {
         };
         let sig = match head {
             Term::Global { name, .. } => self.sigs.params(name).map(|ps| (name.clone(), ps)),
-            Term::Var { idx, span } => self.called(*idx, *span, args.len()),
+            Term::Var { idx, span } => self.called(*idx, *span, &args),
             _ => None,
         };
         if let Term::Lam { .. } = head {
@@ -956,7 +1004,7 @@ impl<'a> Checker<'a> {
                     // its arguments is a new function value, which would hold the same.
                     plan.push(if functions { Task::Function(head, For::Call) } else { Task::Eval(head, false) });
                 }
-                let more = if args.len() > ps.len() { self.returned(head, ps.len()) } else { Vec::new() };
+                let more = if args.len() > ps.len() { self.all_returned(head, ps.len(), &args) } else { Vec::new() };
                 for (i, a) in args.iter().enumerate() {
                     match ps.get(i).or(more.get(i - ps.len().min(i))).copied().unwrap_or(Mult::Linear) {
                         Mult::Many if functions && self.is_function(a) => plan.push(Task::Function(a, For::Call)),
@@ -973,7 +1021,7 @@ impl<'a> Checker<'a> {
                 if !matches!(head, Term::Global { .. }) {
                     plan.push(Task::Eval(head, false));
                 }
-                let mults = self.returned(head, 0);
+                let mults = self.all_returned(head, 0, &args);
                 let ghost = |i: usize| mults.get(i) == Some(&Mult::Ghost);
                 plan.extend(args.iter().enumerate().filter(|(i, _)| !ghost(*i)).map(|(_, a)| Task::Eval(a, false)));
             }
@@ -985,10 +1033,10 @@ impl<'a> Checker<'a> {
         self.tasks.extend(plan.into_iter().rev());
     }
 
-    /// The name of the function variable `idx`, called with `n` arguments, and the
+    /// The name of the function variable `idx`, called with `args`, and the
     /// multiplicities of its parameters, from its type. `None` for a function that cannot
     /// exist at run time, such as a field: its arguments are taken for consumed.
-    fn called(&mut self, idx: u32, span: Span, n: usize) -> Option<(Name, Vec<Mult>)> {
+    fn called(&mut self, idx: u32, span: Span, args: &[&Term]) -> Option<(Name, Vec<Mult>)> {
         let b = &self.binders[self.level(idx)?];
         let mut t = match b.origin {
             Origin::Named(t) | Origin::Let(t, ..) => t?,
@@ -1000,10 +1048,29 @@ impl<'a> Checker<'a> {
             mults.push(*mult);
             t = cod;
         }
-        if mults.len() < n {
-            self.internal(span, format!("the type of `{name}` does not show how its arguments are passed"));
+        if mults.len() < args.len() {
+            // It gives a `T` that is a function here. The rest is for that one.
+            match self.passed(&Term::Var { idx, span }, args) {
+                Some(all) if all.len() == args.len() => mults = all,
+                _ => self.internal(span, format!("the type of `{name}` does not show how its arguments are passed")),
+            }
         }
         Some((name, mults))
+    }
+
+    fn passed(&self, head: &Term, args: &[&Term]) -> Option<Vec<Mult>> {
+        self.sigs.passed(self, head, args)
+    }
+
+    /// The same as `returned` for all of `args`, also where the type is not written out.
+    fn all_returned(&self, f: &Term, n: usize, args: &[&Term]) -> Vec<Mult> {
+        let mut mults = self.returned(f, n);
+        if n + mults.len() < args.len() {
+            if let Some(all) = self.passed(f, args).filter(|all| all.len() > n + mults.len()) {
+                mults = all[n..].to_vec();
+            }
+        }
+        mults
     }
 
     /// The multiplicities of the parameters that `f` has after its first `n` arguments, as far as its type is
@@ -1242,7 +1309,7 @@ impl<'a> Checker<'a> {
                     self.status[level] = Status::Consumed { span, seq: self.seq };
                     self.seq += 1;
                     if let Some(moves) = &mut self.moves {
-                        let value = if let Origin::Let(_, v, _) = b.origin { Some(v) } else { None };
+                        let value = if let Origin::Let(_, v, _) = b.origin { Some(v.span()) } else { None };
                         moves.push(Moved { name, declared: b.span, value, at: span });
                     }
                 }

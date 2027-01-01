@@ -181,7 +181,49 @@ pub struct FnDecl {
     /// For which types given to it the body is right, by the parameter, ascending (LANGUAGE.md 7.2, rule 9). The parser writes nothing
     /// down, the kernel what it found in the body, and the second checker looks whether that is enough.
     pub assumes: Vec<Assumed>,
+    /// Which functions may not be given to it (LANGUAGE.md 7.2, rule 9), by `(param, not, with)`, each once. Written down and looked at as
+    /// `assumes`.
+    pub limits: Vec<Limit>,
     pub span: Span,
+}
+
+/// What a function given for the parameter `param` may not be: the body keeps it after the call, or hands it to one that could. With the
+/// number of the parameters for `param` it says what the result may be, which is a function then.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limit {
+    pub param: u32,
+    pub not: Not,
+    /// Only if this is so, too.
+    pub with: Option<With>,
+    /// The place in the body because of which it is so.
+    pub at: Span,
+}
+
+/// What a function may not be, or may do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Not {
+    /// It borrows something.
+    Borrow,
+    /// It gives a function that borrows, or one that lends or keeps, to the function that it is given for this parameter.
+    Lend(Nth),
+    /// It keeps the function that it is given for this parameter.
+    Keep(Nth),
+}
+
+/// A parameter of a function that nobody knows more of: the one with the number `n`, and with `on` all behind it, too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Nth {
+    pub n: u32,
+    pub on: bool,
+}
+
+/// A condition of a [`Limit`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum With {
+    /// The type given for this parameter of the declaration is that of a function.
+    Type(u32),
+    /// The function given for this parameter of the declaration keeps what it is given for that one.
+    Keeps(u32, Nth),
 }
 
 /// What a type given for the parameter `param` has not: the call at `at` in the body could keep something in it.

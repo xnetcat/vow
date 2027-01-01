@@ -922,6 +922,7 @@ impl<'a> Resolver<'a> {
             ret,
             lends,
             assumes: Vec::new(),
+            limits: Vec::new(),
             body,
             export,
             compile,

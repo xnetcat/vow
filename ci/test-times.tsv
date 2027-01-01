@@ -61,6 +61,7 @@ vow-backend:test:vectors	88	68
 vow-backend:test:shorts	22	22
 vow-backend:test:lengths	16	16
 vow-backend:test:wide	30	30
+vow-recheck:test:hidden	16	16
 vow-backend:test:chains	15	15
 vow-cli:test:order	22	16
 vow-cli:test:robust	22	13
@@ -181,7 +182,6 @@ vow-linear:test:random	4	4
 vow-lower:test:nested_random	4	5
 vow-lower:test:shared	4	5
 vow-recheck:lib:vow_recheck	4	4
-vow-recheck:test:hidden	4	4
 vow-recheck:test:kernel_suite	4	4
 vow-recheck:test:narrow	4	4
 vow-recheck:test:own	4	4
@@ -204,6 +204,8 @@ vow-lower:test:vec	3	4
 vow-play:test:answers	3	5
 vow-recheck:test:floats	3	3
 vow-syntax:test:light	3	3
+vow-lower:test:kept	3	3
+vow-cli:test:kept	3	3
 vow-arith:test:known	2	2
 vow-arith:test:robust	2	3
 vow-backend:test:crypt	2	2

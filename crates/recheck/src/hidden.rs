@@ -21,7 +21,7 @@ const MOST: usize = 40_000;
 
 /// What a variable may stand for, if it is a type or has one in it.
 #[derive(Clone, Copy, PartialEq)]
-enum Who {
+pub(crate) enum Who {
     /// Whatever callers give for this parameter of the declaration. They are asked.
     Caller(u32),
     /// Something that is asked about by itself, or a parameter of what is looked into, whose arguments are.
@@ -47,6 +47,27 @@ struct Search<'m, 'g> {
     /// Where type functions are looked into, those that were met: they are next.
     met: Option<Vec<Name>>,
     asked: usize,
+    /// If somebody wants to know it: the parameters that would have to be without a function, too, of which the declaration does not say so.
+    lacks: Option<Vec<u32>>,
+}
+
+/// For which parameters, next to those of which `assumes` says so, it has to be known that they are without a function for `t` to be;
+/// `None` if that is not enough. `who`: what each variable of `ctx` may be. Both are as before afterwards.
+pub(crate) fn lacking(
+    m: &Machine,
+    (ctx, who): (&mut Ctx, &mut Vec<Who>),
+    assumes: &[Assumed],
+    t: &TermRef,
+    what: NoFunction,
+) -> R<Option<Vec<u32>>> {
+    let (ctx_, who_) = (std::mem::take(ctx), std::mem::take(who));
+    let before = who_.len();
+    let mut s =
+        Search { m, ctx: ctx_, who: who_, what, assumes: Some(assumes), opened: Vec::new(), met: None, asked: 0, lacks: Some(Vec::new()) };
+    let found = s.clean(t);
+    s.back_to(before);
+    (*ctx, *who) = (s.ctx, s.who);
+    Ok(if found? { s.lacks } else { None })
 }
 
 /// Whether what has the type `ty` may be a type, give one or have one in it.
@@ -105,7 +126,17 @@ fn nothing_known() -> TermRef {
 impl<'m, 'g> Search<'m, 'g> {
     /// A search in what is looked into by itself, with variables for `params`.
     fn inside(m: &'m Machine<'g>, what: NoFunction, params: &[TermRef]) -> Search<'m, 'g> {
-        let mut s = Search { m, ctx: Ctx::default(), who: Vec::new(), what, assumes: Some(&[]), opened: Vec::new(), met: None, asked: 0 };
+        let mut s = Search {
+            m,
+            ctx: Ctx::default(),
+            who: Vec::new(),
+            what,
+            assumes: Some(&[]),
+            opened: Vec::new(),
+            met: None,
+            asked: 0,
+            lacks: None,
+        };
         params.iter().for_each(|p| s.push(p.clone(), Who::Asked));
         s
     }
@@ -221,7 +252,14 @@ impl<'m, 'g> Search<'m, 'g> {
             return Ok(true);
         }
         let ty = self.m.shift(&e.ty, idx + 1)?;
-        Ok(!has_types(self.m, &mut self.ctx, &ty)?)
+        let none = !has_types(self.m, &mut self.ctx, &ty)?;
+        if let (Who::Caller(p), Some(lacks), false) = (who, &mut self.lacks, none) {
+            if !lacks.contains(&p) {
+                lacks.push(p);
+            }
+            return Ok(true);
+        }
+        Ok(none)
     }
 
     /// Brings what the arm `a` of a match on something of the type `of` binds into scope.
@@ -345,7 +383,7 @@ impl<'g, 'a> Owner<'g, 'a> {
         let (assumes, params) = (self.assumes, self.params);
         let (ctx, m) = self.context()?;
         let who = (0..ctx.len()).map(|l| if l < params { Who::Caller(level_of(l)) } else { Who::Anything }).collect();
-        Search { m, ctx, who, what, assumes: (!visible).then_some(assumes), opened: Vec::new(), met: None, asked: 0 }.clean(t)
+        Search { m, ctx, who, what, assumes: (!visible).then_some(assumes), opened: Vec::new(), met: None, asked: 0, lacks: None }.clean(t)
     }
 
     /// Whether the value of the call `t` may have a function in it that was given to it.

@@ -7,9 +7,10 @@
 
 use std::rc::Rc;
 
-use vow_core::{Assumed, Decl, Diag, FnDecl, FnKind, Name, NoFunction, Term, TermRef};
+use vow_core::{Assumed, Decl, Diag, FnDecl, FnKind, Limit, Name, NoFunction, Not, Term, TermRef};
 
 use crate::codes::E_COMPILE;
+use crate::kept::{follows, forbids};
 use crate::pretty::{render, unrefined};
 use crate::{Budget, Checker, Ctx, Env};
 
@@ -65,6 +66,19 @@ impl Env {
             return refuse(
                 message,
                 &format!("change `{to}` so that it does not need this, or write both for the type that they are used with"),
+            );
+        }
+        // And only for what `from` may not be given.
+        let said = |w: &Limit| a.limits.iter().any(|h| h.param == w.param && forbids(h.not, w.not) && follows(h.with, w.with));
+        if let Some(w) = b.limits.iter().find(|w| !said(w)) {
+            let message = match (b.params.get(w.param as usize).map(|p| &p.name), w.not) {
+                (None, _) => format!("`{to}` gives a function that keeps what it is given"),
+                (Some(p), Not::Keep(_)) => format!("`{to}` gives `{p}` a function that borrows"),
+                (Some(p), _) => format!("`{to}` may keep the function given for `{p}`"),
+            };
+            return refuse(
+                format!("{message} (7.2, rule 9), and callers of `{from}` are not asked for that"),
+                &format!("change `{to}` so that it only calls the function, or takes what it keeps as a value"),
             );
         }
         Ok(())

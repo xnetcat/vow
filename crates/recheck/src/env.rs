@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use vow_core::later::{brings, Later};
 use vow_core::written::Reasons;
-use vow_core::{Assumed, DataDecl, Ends, Lends, Mult, Name, NoFunction, Param, Sort, Span, Term, TermRef};
+use vow_core::{Assumed, DataDecl, Ends, Lends, Limit, Mult, Name, NoFunction, Param, Sort, Span, Term, TermRef};
 
 use crate::eval::Constant;
 
@@ -116,6 +116,8 @@ pub(crate) struct Global {
     pub lends: Lends,
     /// For which types given to it a declaration is right, as it says: its body was checked against this (hidden.rs).
     pub assumes: Vec<Assumed>,
+    /// Which functions may not be given to it, as it says and as its body was checked against (kept.rs).
+    pub limits: Vec<Limit>,
 }
 
 type Table = HashMap<Name, Global, Fast>;

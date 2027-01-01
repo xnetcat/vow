@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use common::{read, repo, with_functions};
-use vow_core::{Assumed, Decl, Mult, Name, NoFunction, Term, TermRef};
+use vow_core::{Assumed, Decl, Limit, Mult, Name, NoFunction, Not, Nth, Term, TermRef, With};
 use vow_kernel::Env;
 use vow_recheck::Rechecker;
 use vow_syntax::{parse_file, Globals, ParseOptions};
@@ -28,6 +28,9 @@ enum Value {
     Lambda(Mult, TermRef, Vec<Value>),
     /// A global function with its first arguments.
     Named(Name, Vec<Value>),
+    /// The next round of a loop, and its end.
+    Again(Vec<Value>),
+    Done(Rc<Value>),
 }
 
 /// What went wrong.
@@ -42,7 +45,16 @@ struct Run<'a> {
     decls: &'a HashMap<Name, Decl>,
     /// For each text whether it is still there.
     texts: Vec<bool>,
+    /// What was kept: a function, with what it is called with in the end.
+    kept: Vec<(Value, Kept)>,
     steps: u32,
+}
+
+enum Kept {
+    Number,
+    /// A function that borrows a text, which is there for this call.
+    Lent,
+    Value(Value),
 }
 
 fn truth(b: bool) -> Value {
@@ -50,6 +62,28 @@ fn truth(b: bool) -> Value {
 }
 
 impl Run<'_> {
+    /// Runs the program, and then what it kept: whether a text was used that was gone.
+    fn frees_too_early(mut self) -> bool {
+        let mut said = self.named(&"run".into(), Vec::new()).err();
+        while let (None, Some((f, with))) = (&said, self.kept.pop()) {
+            let with = match with {
+                Kept::Number => Value::Int(1),
+                Kept::Lent => {
+                    self.texts.push(true);
+                    Value::Named("view".into(), vec![Value::Text(self.texts.len() - 1)])
+                }
+                Kept::Value(v) => v,
+            };
+            let text = self.texts.len();
+            said = self.apply(f, with).err();
+            // One that was lent is gone after the call.
+            if text > 0 {
+                self.texts[text - 1] = false;
+            }
+        }
+        said == Some(Stop::Freed)
+    }
+
     fn text(&self, v: &Value) -> Result<usize, Stop> {
         let Value::Text(i) = v else { panic!("no text") };
         if self.texts[*i] {
@@ -90,6 +124,22 @@ impl Run<'_> {
                 let more = vec![Value::Ghost; usize::from(eq_name.is_some())];
                 self.eval(&[env, &fields, &more].concat(), &arm.body)?
             }
+            Term::Loop { vars, body, .. } => {
+                let mut now = Vec::new();
+                for v in vars {
+                    let x = if v.mult == Mult::Ghost { Value::Ghost } else { self.eval(env, &v.init)? };
+                    now.push(x);
+                }
+                loop {
+                    match self.eval(&[env, &now].concat(), body)? {
+                        Value::Again(next) => now = next,
+                        Value::Done(v) => break (*v).clone(),
+                        _ => panic!("a round without an end"),
+                    }
+                }
+            }
+            Term::Continue { args, .. } => Value::Again(args.iter().map(|a| self.eval(env, a)).collect::<Result<_, _>>()?),
+            Term::Break { value, .. } => Value::Done(Rc::new(self.eval(env, value)?)),
             _ => Value::Ghost,
         })
     }
@@ -147,6 +197,20 @@ impl Run<'_> {
                 Value::Data("unit".into(), Vec::new())
             }
             ("i64.add", _) => Value::Int(int(&args[0]).wrapping_add(int(&args[1]))),
+            ("i64.sub", _) => Value::Int(int(&args[0]).wrapping_sub(int(&args[1]))),
+            ("i64.le", _) => truth(int(&args[0]) <= int(&args[1])),
+            ("stow", _) => {
+                self.kept.push((args[0].clone(), Kept::Number));
+                Value::Int(1)
+            }
+            ("stow2", _) => {
+                self.kept.push((args[0].clone(), Kept::Lent));
+                Value::Int(1)
+            }
+            ("later", _) => {
+                self.kept.push((args[2].clone(), Kept::Value(args[1].clone())));
+                Value::Int(1)
+            }
             ("i64.eq", _) => truth(int(&args[0]) == int(&args[1])),
             (_, Some(Decl::Fn(f))) => self.eval(&args, &f.body.clone())?,
             (_, Some(Decl::Data(d))) => Value::Data(name.rsplit('.').next().expect("a name").into(), args[d.params.len()..].to_vec()),
@@ -192,6 +256,23 @@ impl Ty {
         }
     }
 
+    /// Whether it, or a function in it, gives a `v`.
+    fn gives(&self, v: &str) -> bool {
+        match self {
+            Ty::Fun(a, b) => a.gives(v) || b.gives(v) || **b == name(v),
+            Ty::All(_, b) => b.gives(v),
+            Ty::Two(a, b) => a.gives(v) || b.gives(v),
+            _ => false,
+        }
+    }
+
+    fn params(&self) -> usize {
+        match self {
+            Ty::Fun(_, b) | Ty::All(_, b) => 1 + b.params(),
+            _ => 0,
+        }
+    }
+
     fn put(&self, v: &str, x: &Ty) -> Ty {
         match self {
             Ty::Name(n) if n == v => x.clone(),
@@ -221,7 +302,7 @@ impl Ty {
                             params.push(format!("ghost {v}: Type"));
                             rest = b;
                         }
-                        _ => return format!("(({}) -> {})", params.join(", "), rest.show()),
+                        _ => return format!("(§({}) -> {})", params.join(", "), rest.show()),
                     }
                     i += 1;
                 }
@@ -235,6 +316,10 @@ struct Maker {
     names: u32,
     /// How many parts the program may still get.
     parts: i32,
+    /// Whether there are things that keep a function, functions of the program's own, and loops.
+    keeps: bool,
+    /// Whether all functions are procs; only these have loops.
+    procs: bool,
 }
 
 /// What can be used at a place.
@@ -319,10 +404,17 @@ impl Maker {
             return Some(format!("fn(n: i64) => Str.len({text}) + n"));
         }
         // The last ones are the more interesting.
-        let ready: Vec<&String> = s.vars.iter().filter(|(_, ty)| ty == goal).map(|(x, _)| x).collect();
+        // The name of a proc stands only for an argument.
+        let may = |x: &str| passed || !self.procs || x.starts_with(['x', 'r', 'v', 'l', 'k']) && !matches!(x, "lent" | "later" | "view");
+        let ready: Vec<&String> = s.vars.iter().filter(|(x, ty)| ty == goal && may(x)).map(|(x, _)| x).collect();
         if !ready.is_empty() && !self.one_in(3) {
             let back = self.below(ready.len()).min(self.below(ready.len()));
             return Some(ready[ready.len() - 1 - back].clone());
+        }
+        if self.procs && depth > 0 && goal.small() && self.one_in(6) {
+            if let Some(t) = self.rounds(s, goal, depth) {
+                return Some(t);
+            }
         }
         if depth > 0 && !matches!(goal, Ty::All(..)) && self.one_in(4) {
             if let Some(t) = self.block(s, goal, depth) {
@@ -344,6 +436,9 @@ impl Maker {
     fn made(&mut self, s: &Scope, goal: &Ty, depth: usize) -> Option<String> {
         match goal {
             Ty::Name(n) if n == "i64" => {
+                if self.keeps && !s.texts.is_empty() && self.one_in(4) {
+                    return Some(format!("Str.len({})", s.texts[self.below(s.texts.len())]));
+                }
                 let functions: Vec<&(String, Ty)> = s.vars.iter().filter(|(_, t)| *t == f() || *t == name("Hold")).collect();
                 if functions.is_empty() {
                     return Some("1".into());
@@ -367,52 +462,89 @@ impl Maker {
                 Some(format!("Two.two({}, {}, {x}, {y})", a.show(), b.show()))
             }
             Ty::Fun(..) | Ty::All(..) => {
-                let (mut s, mut params, mut rest, mut owned) = (s.clone(), Vec::new(), goal.clone(), Vec::new());
-                loop {
-                    rest = match &rest {
-                        Ty::Fun(a, b) => {
-                            let x = self.fresh("x");
-                            match **a {
-                                Ty::Text(true) => {
-                                    params.push(format!("{x}: Str"));
-                                    owned.push(format!("Str.drop({x}); "));
-                                }
-                                Ty::Text(false) => {
-                                    params.push(format!("ref {x}: Str"));
-                                    s.texts.push(x);
-                                }
-                                _ => {
-                                    params.push(format!("{x}: {}", a.show()));
-                                    s.vars.push((x, (**a).clone()));
-                                }
-                            }
-                            (**b).clone()
-                        }
-                        Ty::All(v, b) => {
-                            let x = self.fresh("S");
-                            params.push(format!("ghost {x}: Type"));
-                            s.types.push(name(&x));
-                            b.put(v, &name(&x))
-                        }
-                        _ => break,
-                    };
-                    // `(a) -> ((b) -> c)` is `(a, b) -> c`, and may be written with one lambda in the other.
-                    if matches!(rest, Ty::Fun(..)) && self.one_in(4) {
-                        break;
-                    }
-                }
+                let (s, params, rest, owned) = self.params(s, goal);
                 let body = self.term(&s, &rest, depth.saturating_sub(1), false)?;
                 Some(format!("fn({}) => {{ {}{body} }}", params.join(", "), owned.concat()))
             }
         }
     }
 
+    /// Names for the parameters of the function type `ty`, what can be used behind them, what the function gives, and what it has to free.
+    fn params(&mut self, s: &Scope, ty: &Ty) -> (Scope, Vec<String>, Ty, Vec<String>) {
+        let (mut s, mut params, mut rest, mut owned) = (s.clone(), Vec::new(), ty.clone(), Vec::new());
+        loop {
+            rest = match &rest {
+                Ty::Fun(a, b) => {
+                    let x = self.fresh("x");
+                    match **a {
+                        Ty::Text(true) => {
+                            params.push(format!("{x}: Str"));
+                            owned.push(format!("Str.drop({x}); "));
+                        }
+                        Ty::Text(false) => {
+                            params.push(format!("ref {x}: Str"));
+                            s.texts.push(x);
+                        }
+                        _ => {
+                            params.push(format!("{x}: {}", a.show()));
+                            s.vars.push((x, (**a).clone()));
+                        }
+                    }
+                    (**b).clone()
+                }
+                Ty::All(v, b) => {
+                    let x = self.fresh("S");
+                    params.push(format!("ghost {x}: Type"));
+                    s.types.push(name(&x));
+                    b.put(v, &name(&x))
+                }
+                _ => break,
+            };
+            // `(a) -> ((b) -> c)` is `(a, b) -> c`, and may be written with one lambda in the other.
+            if !self.procs && matches!(rest, Ty::Fun(..)) && self.one_in(4) {
+                break;
+            }
+        }
+        (s, params, rest, owned)
+    }
+
+    /// A function of the program, which can use those before it.
+    fn helper(&mut self, s: &Scope) -> Option<(String, Ty, String)> {
+        let ty = self.service(2, &[]);
+        if !matches!(ty, Ty::Fun(..) | Ty::All(..)) {
+            return None;
+        }
+        let name = self.fresh("h");
+        let (inner, params, rest, owned) = self.params(s, &ty);
+        let body = (0..4).find_map(|_| self.term(&inner, &rest, 3, false))?;
+        Some((name.clone(), ty, format!("fn {name}({}) -> {} {{ {}{body} }}", params.join(", "), rest.show(), owned.concat())))
+    }
+
+    /// A loop of two rounds with a variable of any type.
+    fn rounds(&mut self, s: &Scope, goal: &Ty, depth: usize) -> Option<String> {
+        let (x, i) = (self.fresh("v"), self.fresh("j"));
+        let ty = if self.one_in(2) { f() } else { self.plain(1, &s.types) };
+        let first = self.term(s, &ty, depth - 1, false)?;
+        let inner = s.and(&x, ty.clone()).and(&i, name("i64"));
+        let (end, next) = (self.term(&inner, goal, depth - 1, false)?, self.term(&inner, &ty, depth - 1, false)?);
+        Some(format!(
+            "(loop ({i}: i64 = 0, {x}: {} = {first}) -> {} {{ if 2 <= {i} {{ break({end}) }} else {{ continue({i} + 1, {next}) }} }})",
+            ty.show(),
+            goal.show()
+        ))
+    }
+
     /// Something of the type `goal` from a call of `x`, or a part of what that gives.
     fn call(&mut self, s: &Scope, x: &str, ty: &Ty, goal: &Ty, depth: usize) -> Option<String> {
         let (mut args, mut rest) = (Vec::new(), ty.clone());
+        // A proc gets all its arguments at once, and no more.
+        let all = if self.procs { ty.params() } else { usize::MAX };
         loop {
-            if rest == *goal && !args.is_empty() {
+            if rest == *goal && !args.is_empty() && (args.len() == all || !self.procs) {
                 return Some(format!("{x}({})", args.join(", ")));
+            }
+            if args.len() == all && !matches!(rest, Ty::Two(..)) {
+                return None;
             }
             rest = match &rest {
                 Ty::Fun(a, b) => {
@@ -430,6 +562,8 @@ impl Maker {
                         2 => f(),
                         _ => self.plain(1, &s.types),
                     };
+                    // `(a: i64) -> R` would be a proc of more parameters.
+                    let given = if self.procs && given.params() > 0 && b.gives(v) { name("i64") } else { given };
                     args.push(given.show());
                     b.put(v, &given)
                 }
@@ -454,7 +588,7 @@ impl Maker {
         let mut held = String::new();
         if self.one_in(5) {
             let h = self.fresh("h");
-            held = format!("let {h} = fn(n: i64) => Str.len({text}) + n; ");
+            held = format!("let {h}: §(n: i64) -> i64 = fn(n: i64) => Str.len({text}) + n; ");
             inner = inner.and(&h, f());
         }
         let val = self.term(&inner, &ty, depth - 1, false)?;
@@ -474,7 +608,7 @@ impl Maker {
             if told { f() } else { [f(), f(), name("Hold"), name("i64"), Ty::Two(Rc::new(f()), Rc::new(f()))][self.below(5)].clone() };
         let of = |v: &str, b: Ty| Ty::All(v.into(), Rc::new(b));
         let (a, b) = (name("A"), name("B"));
-        let common = Scope {
+        let mut common = Scope {
             vars: vec![
                 ("same".into(), of("A", fun(a.clone(), a.clone()))),
                 ("ap".into(), of("A", of("B", fun(fun(a.clone(), b.clone()), fun(a, b.clone()))))),
@@ -484,6 +618,30 @@ impl Maker {
             ],
             ..Scope::default()
         };
+        let mut own = Vec::new();
+        if self.keeps {
+            let n = name("i64");
+            let to = |ty: Ty| fun(ty, name("i64"));
+            for (x, ty) in [
+                ("stow", to(f())),
+                ("stow2", to(to(f()))),
+                ("later", of("A", fun(name("A"), fun(to(name("A")), n.clone())))),
+                ("first", fun(f(), to(f()))),
+                ("hand", fun(f(), to(to(f())))),
+                ("turns", fun(n.clone(), fun(f(), to(f())))),
+                ("keeper", fun(n, to(f()))),
+            ] {
+                if self.one_in(2) && !(self.procs && x == "keeper") {
+                    common.vars.push((x.into(), ty));
+                }
+            }
+            for _ in 0..self.below(4) {
+                if let Some((x, ty, src)) = self.helper(&common) {
+                    common.vars.push((x, ty));
+                    own.push(src);
+                }
+            }
+        }
         let mut s = common.clone().and("use", fun(t.clone(), name("i64"))).and("k", k.clone());
         s.types.push(t.clone());
         if told {
@@ -498,23 +656,44 @@ impl Maker {
             (more, proof) = (format!("ghost e: Eq(Type, {f}, T), "), format!("refl(Type, {f}), "));
             body = body.replace("told(", "conv(T, e, ").replace("told", &format!("(fn(f: {f}) => conv(T, e, f))"));
         }
-        let parts = [
-            format!("fn g(ghost T: Type, {more}use: (a0: T) -> i64, k: {}) -> i64 {{ {body} }}", k.show()),
+        own.extend([
+            format!("fn g(ghost T: Type, {more}use: §(a0: T) -> i64, k: {}) -> i64 {{ {body} }}", k.show()),
             format!("fn run() -> i64 {{ g({}, {proof}{after}, {value}) }}", given.show()),
-        ];
-        Some(parts.join("\n"))
+        ]);
+        Some(written(&own.join("\n"), self.procs))
     }
 }
 
-const HEAD: &str = "type Hold { hold(f: (n: i64) -> i64) }
+/// In the programs `§` stands before the parameters of a function type and `λ` is a pure function among the types: with `procs` all others are procs,
+/// the types too.
+fn written(src: &str, procs: bool) -> String {
+    let src = if procs {
+        src.replace('§', "proc").replace("fn ", "proc ").replace("fn(", "proc(").replace(" decreases n", "")
+    } else {
+        src.replace('§', "")
+    };
+    src.replace('λ', "fn")
+}
+
+const HEAD: &str = "type Hold { hold(f: §(n: i64) -> i64) }
 type Two(A: Type, B: Type) { two(a: A, b: B) }
 fn same(ghost A: Type, a: A) -> A { a }
-fn ap(ghost A: Type, ghost B: Type, f: (a: A) -> B, a: A) -> B { f(a) }
-fn lent(ghost B: Type, k: (f: (n: i64) -> i64) -> B) -> B { let s = Str.from_i64(3); let r = k(fn(n: i64) => Str.len(s) + n); Str.drop(s); r }
+fn ap(ghost A: Type, ghost B: Type, f: §(a: A) -> B, a: A) -> B { f(a) }
+fn lent(ghost B: Type, k: §(f: §(n: i64) -> i64) -> B) -> B { let s = Str.from_i64(3); let r = k(fn(n: i64) => Str.len(s) + n); Str.drop(s); r }
 fn own(s: Str, n: i64) -> i64 { let m = Str.len(s); Str.drop(s); m + n }
 fn view(ref s: Str, n: i64) -> i64 { Str.len(s) + n }
-fn conv(ghost T: Type, ghost h: Eq(Type, (n: i64) -> i64, T), f: (n: i64) -> i64) -> T {
-  Eq.elim(Type, (n: i64) -> i64, T, fn(X: Type, e: Eq(Type, (n: i64) -> i64, X)) => X, h, f) }
+fn conv(ghost T: Type, ghost h: Eq(Type, §(n: i64) -> i64, T), f: §(n: i64) -> i64) -> T {
+  Eq.elim(Type, §(n: i64) -> i64, T, λ(X: Type, e: Eq(Type, §(n: i64) -> i64, X)) => X, h, f) }
+";
+
+/// What keeps a function, as `fun.new` does and a thread. Here these are no procs, so that the same functions can be handed to them as to others.
+const KEEPERS: &str = "builtin fn stow(f: §(n: i64) -> i64) -> i64;
+builtin fn stow2(f: §(g: §(n: i64) -> i64) -> i64) -> i64;
+builtin fn later(ghost A: Type, a: A, f: §(a: A) -> i64) -> i64;
+fn first(f: §(n: i64) -> i64, g: §(n: i64) -> i64) -> i64 { stow(f) + g(1) }
+fn hand(f: §(n: i64) -> i64, k: §(f: §(n: i64) -> i64) -> i64) -> i64 { k(f) }
+fn turns(n: i64, f: §(n: i64) -> i64, g: §(n: i64) -> i64) -> i64 decreases n { if n <= 0 { stow(f) } else { turns(n - 1, g, f) } }
+fn keeper(n: i64) -> §(f: §(n: i64) -> i64) -> i64 { fn(f: §(n: i64) -> i64) => stow(f) }
 ";
 
 /// What the two checkers say of each other apart, and what happens.
@@ -532,6 +711,13 @@ struct Counts {
     apart: usize,
 }
 
+/// With `VOW_WHY=1` what else was wrong with a program.
+fn why(part: &str, e: &[vow_core::Diag]) {
+    if std::env::var_os("VOW_WHY").is_some() {
+        println!("{part}: {}: {} {:?}", e[0].code, e[0].message, e[0].span);
+    }
+}
+
 #[derive(Clone)]
 struct Base {
     globals: Globals,
@@ -546,12 +732,14 @@ struct Base {
 impl Base {
     /// Declares `src`; what the two ownership checkers say about it, by their codes. `None` if something else is wrong.
     fn add(&mut self, file: u32, src: &str, builtin: bool) -> Option<[Option<String>; 2]> {
-        let decls = parse_file(&mut self.globals, file, src, &ParseOptions { allow_builtin: builtin, visible: None }).ok()?;
+        let decls = parse_file(&mut self.globals, file, src, &ParseOptions { allow_builtin: builtin, visible: None })
+            .map_err(|e| why("parse", &e))
+            .ok()?;
         let mut said = [None, None];
         self.added.clear();
         self.steps = [0; 2];
         for d in &decls {
-            let e = self.env.check_decl(d).ok()?;
+            let e = self.env.check_decl(d).map_err(|e| why("kernel", &e)).ok()?;
             self.added.push(e.clone());
             let first = self.env.take_ownership().first().map(|d| format!("{}: {}", d.code, d.message));
             let second = self.second.add(&e).err().and_then(|e| e.first().map(|d| format!("{}: {}", d.code, d.message)));
@@ -596,32 +784,34 @@ fn number(name: &str, or: u64) -> u64 {
     std::env::var(name).ok().and_then(|n| n.parse().ok()).unwrap_or(or)
 }
 
-#[test]
-fn no_program_that_is_accepted_uses_what_was_freed() {
-    let (want, seed) = (number("VOW_HIDDEN", 3_000) as usize, number("VOW_SEED", 1));
+/// `want` random programs, each run and given to both checkers.
+fn try_programs(want: usize, seed: u64, keeps: bool) -> Counts {
     let (counts, wrong) = vow_kernel::with_big_stack(move || {
-        let mut base = base();
-        assert_eq!(base.add(8, HEAD, false), Some([None, None]));
-        let all = base.decls();
-        let mut maker = Maker { seed: seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1, names: 0, parts: 0 };
+        let bases = [false, true].map(|procs| {
+            let mut base = base();
+            assert_eq!(base.add(8, &written(HEAD, procs), false), Some([None, None]));
+            assert_eq!(base.add(9, &written(KEEPERS, procs), true), Some([None, None]));
+            let all = base.decls();
+            (base, all)
+        });
+        let mut maker = Maker { seed: seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1, names: 0, parts: 0, keeps, procs: false };
         let (mut counts, mut wrong) = (Counts::default(), Vec::new());
         while counts.made < want && wrong.len() < 5 {
+            maker.procs = keeps && counts.made % 2 == 1;
             let Some(src) = maker.program() else { continue };
+            let (base, all) = &bases[usize::from(maker.procs)];
             counts.made += 1;
             let mut b = base.clone();
-            let Some([first, second]) = b.add(9, &src, false) else {
+            let Some([first, second]) = b.add(10, &src, false) else {
                 counts.other += 1;
+                if std::env::var_os("VOW_WHY").is_some() {
+                    println!("SRC {}", src.replace('\n', " "));
+                }
                 continue;
             };
-            // `k(F, f, 1)` for a `k: (ghost R: Type, a: R) -> R`: the first ownership checker does not take a call with more arguments
-            // than the type of `k` shows.
-            if first.as_ref().is_some_and(|f| f.starts_with("E2549")) {
-                counts.other += 1;
-                continue;
-            }
             let mut decls = all.clone();
-            decls.extend(["g", "run"].map(|n| (Name::from(n), b.env.decl(n).expect("declared").clone())));
-            let freed = Run { decls: &decls, texts: Vec::new(), steps: 0 }.named(&"run".into(), Vec::new()).err() == Some(Stop::Freed);
+            decls.extend(b.added.iter().map(|d| (d.name().clone(), d.clone())));
+            let freed = Run { decls: &decls, texts: Vec::new(), kept: Vec::new(), steps: 0 }.frees_too_early();
             match (&first, &second) {
                 (None, None) => counts.accepted += 1,
                 (Some(_), Some(_)) if freed => counts.caught += 1,
@@ -630,7 +820,7 @@ fn no_program_that_is_accepted_uses_what_was_freed() {
             }
             if freed && (first.is_none() || second.is_none()) {
                 wrong.push(format!("it uses what was freed: the first says {first:?}, the second {second:?}\n{src}"));
-            } else if first.is_none() != second.is_none() {
+            } else if first.is_none() != second.is_none() || first.as_ref().is_some_and(|f| f.starts_with("E2549")) {
                 wrong.push(format!("the first says {first:?}, the second {second:?}\n{src}"));
             }
         }
@@ -639,6 +829,18 @@ fn no_program_that_is_accepted_uses_what_was_freed() {
     println!("{counts:?}");
     assert!(wrong.is_empty(), "{counts:?}\n\n{}", wrong.join("\n\n"));
     assert!(counts.accepted > want / 20 && counts.caught > want / 100, "too few of a kind: {counts:?}");
+    counts
+}
+
+#[test]
+fn no_program_that_is_accepted_uses_what_was_freed() {
+    try_programs(number("VOW_HIDDEN", 3_000) as usize, number("VOW_SEED", 1), false);
+}
+
+/// The same with functions that are kept, for which the program is wrong if they borrow.
+#[test]
+fn no_program_that_is_accepted_keeps_what_borrows() {
+    try_programs(number("VOW_HIDDEN", 3_000) as usize, number("VOW_SEED", 1), true);
 }
 
 // ----- single programs --------------------------------------------------------------------
@@ -667,7 +869,9 @@ fn programs_that_hide_a_function() {
         let mut wrong = Vec::new();
         for (name, refused, near, src) in cases() {
             let said = base.clone().add(9, &with_functions(&src), false);
-            if !matches!((&said, refused), (Some([None, None]), false) | (Some([Some(_), Some(_)]), true)) {
+            if !matches!((&said, refused), (Some([None, None]), false) | (Some([Some(_), Some(_)]), true))
+                || format!("{said:?}").contains("E2549")
+            {
                 wrong.push(format!("{name}: {said:?}"));
             }
             if near {
@@ -724,6 +928,59 @@ fn what_a_body_assumes_cannot_be_left_out() {
     assert!(tried > 50, "{tried}");
 }
 
+/// Nor what it writes down of the functions that may not be given: a list that says less than the body needs is refused.
+#[test]
+fn what_a_body_keeps_cannot_be_left_out() {
+    let (tried, wrong) = vow_kernel::with_big_stack(|| {
+        let base = base();
+        let (mut tried, mut wrong) = (0, Vec::new());
+        for (name, _, _, src) in cases() {
+            let mut b = base.clone();
+            if b.add(9, &with_functions(&src), false).is_none() {
+                continue;
+            }
+            let mut second = base.second.clone();
+            for d in &b.added {
+                let lists: Vec<Vec<Limit>> = d.fns().map(|f| f.limits.clone()).collect();
+                // One that is refused anyway says nothing here. And where a type is assumed to be none of functions, what is said for the case
+                // that it is one can be left out.
+                let counts = second.clone().add(d).is_ok() && d.fns().all(|f| f.assumes.is_empty());
+                for (i, j) in lists.iter().enumerate().flat_map(|(i, l)| (0..l.len()).map(move |j| (i, j))) {
+                    let with = |change: &dyn Fn(&mut Vec<Limit>)| {
+                        let mut d = d.clone();
+                        match &mut d {
+                            Decl::Fn(f) => change(&mut f.limits),
+                            Decl::Rec(r) if i == 0 => change(&mut r.first.limits),
+                            Decl::Rec(r) => change(&mut r.rest[i - 1].limits),
+                            _ => unreachable!(),
+                        }
+                        second.clone().add(&d).is_err_and(|e| e[0].code == "E4107")
+                    };
+                    // Left out, of another parameter, of less parameters of what is given, and only under a condition.
+                    let mut said = vec![with(&|l| _ = l.remove(j)), with(&|l| l[j].param += 1)];
+                    if let Not::Keep(Nth { n, on: true }) | Not::Lend(Nth { n, on: true }) = lists[i][j].not {
+                        said.push(with(&|l| {
+                            let less = Nth { n: n + 1, on: true };
+                            l[j].not = if let Not::Keep(_) = l[j].not { Not::Keep(less) } else { Not::Lend(less) };
+                        }));
+                    }
+                    if lists[i][j].with.is_none() {
+                        said.push(with(&|l| l[j].with = Some(With::Type(99))));
+                    }
+                    tried += usize::from(counts);
+                    if counts && said.contains(&false) {
+                        wrong.push(format!("{name}: `{}`, {:?}: {said:?}", d.name(), lists[i][j]));
+                    }
+                }
+                let _ = second.assume(d);
+            }
+        }
+        (tried, wrong)
+    });
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(tried > 100, "{tried}");
+}
+
 /// Builtins that have a result of a type which they do not know, and give a part of what they were given: with a function for that type it
 /// could hold another argument. Whoever calls one with a `T` is asked for it, as it is where a parameter is called.
 const COMPUTED: [&str; 2] = ["fun.call", "fun.run"];
@@ -732,6 +989,9 @@ const ELEMENTS: [&str; 3] = ["Array.get", "arc.at", "vec.at"];
 /// Those that are given a function at run time. The first two keep it, and only `fun.call` and `fun.run` give back what it gives. `task.threads`
 /// gives a number.
 const TAKES: [&str; 3] = ["fun.new", "fun.once", "task.threads"];
+/// Those that could be given a function, as what they take or as a `T`, and do not keep it. `fun.call` and `fun.run` give it to a function that
+/// was stored, which keeps nothing. `task.threads` waits for its threads. All others keep it, for both checkers.
+const CALLS: [&str; 3] = ["fun.call", "fun.run", "task.threads"];
 
 /// The declarations of the modules of the library that have builtins, in order, as far as the builtins need them.
 fn with_all_builtins() -> Base {
@@ -808,9 +1068,9 @@ fn head(t: &TermRef) -> TermRef {
 /// that gives a `T` fails here until somebody has looked at what it does.
 #[test]
 fn what_is_known_of_each_builtin() {
-    let (number, asked, gives, takes) = vow_kernel::with_big_stack(|| {
+    let (number, asked, gives, takes, calls) = vow_kernel::with_big_stack(|| {
         let b = with_all_builtins();
-        let (mut asked, mut gives, mut takes) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut asked, mut gives, mut takes, mut calls) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let decls = b.env.decls();
         let builtins: Vec<_> = decls.iter().filter_map(|d| if let Decl::Extern(e) = d { Some(e) } else { None }).collect();
         for e in &builtins {
@@ -844,11 +1104,25 @@ fn what_is_known_of_each_builtin() {
                 ends: vow_core::Ends::Unsaid,
                 member: None,
                 assumes: Vec::new(),
+                limits: Vec::new(),
                 span,
             };
             let d = b.env.clone().check_decl(&Decl::Fn(caller)).unwrap_or_else(|d| panic!("{name}: {d:?}"));
             b.second.clone().add(&d).unwrap_or_else(|d| panic!("{name}: {d:?}"));
             let Decl::Fn(mut f) = d else { unreachable!() };
+            // Each parameter that could be a function may not be one that borrows, if the builtin keeps it.
+            let could = |p: &vow_core::Param| p.mult != Mult::Ghost && matches!(&*head(&p.ty), Term::Var { .. } | Term::Pi { .. });
+            let kept = |i: usize| f.limits.iter().any(|l| l.param as usize == i && l.not == Not::Borrow && l.with.is_none());
+            let could: Vec<usize> = e.params.iter().enumerate().filter(|(_, p)| could(p)).map(|(i, _)| i).collect();
+            if !could.iter().all(|i| kept(*i)) {
+                assert!(!could.iter().any(|i| kept(*i)), "{name}: some of them");
+                calls.push(name.clone());
+            } else if !could.is_empty() {
+                let mut f = f.clone();
+                f.limits.clear();
+                let second = b.second.clone().add(&Decl::Fn(f));
+                assert!(second.is_err_and(|e| e[0].code == "E4107"), "{name}: the second checker does not know that it keeps them");
+            }
             if f.assumes.is_empty() {
                 continue;
             }
@@ -858,7 +1132,7 @@ fn what_is_known_of_each_builtin() {
             let second = b.second.clone().add(&Decl::Fn(f));
             assert!(second.is_err_and(|e| e[0].code == "E4107"), "{name}: the second checker believes it");
         }
-        (builtins.len(), asked, gives, takes)
+        (builtins.len(), asked, gives, takes, calls)
     });
     let sorted = |mut all: Vec<String>| {
         all.sort();
@@ -868,6 +1142,7 @@ fn what_is_known_of_each_builtin() {
     assert_eq!(sorted(asked), COMPUTED);
     assert_eq!(sorted(gives), sorted([&COMPUTED[..], &ELEMENTS].concat().iter().map(|s| (*s).to_string()).collect()));
     assert_eq!(sorted(takes), TAKES);
+    assert_eq!(sorted(calls), CALLS);
 }
 
 /// Types that are big when they are written out, given to code that assumes something of them. The steps are those of the kernel and of the
@@ -934,4 +1209,22 @@ fn a_big_type_costs_no_more_than_its_declarations() {
         wrong
     });
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A proc is given many functions and hands all of them on at once, so that each could get to each other one. The list stays about as long as the
+/// declaration, and behind a number of them it makes no difference between them.
+#[test]
+fn a_list_grows_no_faster_than_its_declaration() {
+    let lengths = vow_kernel::with_big_stack(|| {
+        let base = base();
+        [40, 80, 160, 320].map(|n| {
+            let all = |one: &dyn Fn(usize) -> String| (0..n).map(one).collect::<Vec<_>>().join(", ");
+            let params = all(&|i| format!("f{i}: proc(h: $F) -> i64"));
+            let src = format!("proc a({params}, k: proc({params}) -> i64) -> i64 {{ k({}) }}", all(&|i| format!("f{i}")));
+            let mut b = base.clone();
+            assert_eq!(b.add(9, &with_functions(&src), false), Some([None, None]));
+            b.added.iter().flat_map(|d| d.fns()).map(|f| f.limits.len()).sum::<usize>()
+        })
+    });
+    assert!(lengths[3] <= 320 * 4 * 65 && lengths[3] < lengths[2] * 3, "{lengths:?}");
 }

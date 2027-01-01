@@ -47,6 +47,13 @@ enum Wants {
     Member(Name, u32),
 }
 
+impl Claim {
+    /// That the type given for `param` is no function, because of the place `at`.
+    pub(crate) fn of_type(param: u32, at: Span) -> Claim {
+        Claim { of: Wants::Known(NoFunction::Itself), itself: Some(vec![param]), inside: None, at }
+    }
+}
+
 /// A variable under those of the context.
 struct Under {
     ty: V,
@@ -292,7 +299,7 @@ impl Checker<'_> {
         look(&mut l, &env)
     }
 
-    fn needs(&self, ctx: &Ctx, v: &V, what: NoFunction) -> Needs {
+    pub(crate) fn needs(&self, ctx: &Ctx, v: &V, what: NoFunction) -> Needs {
         let mut look = Look::new(self, ctx, what);
         look.free(v).then_some(look.needs)
     }
