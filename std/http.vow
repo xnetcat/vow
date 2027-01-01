@@ -6120,8 +6120,8 @@ proc http.take_in(
           continue(http.seat(s, h, until, size, http.Rest.greeting(x)), sent, coming)
         },
         leaving(h) => {
-          let end = time.after(now, 1000000000);
-          let s = http.seat(s, h, time.after(now, 200000000), 0, http.Rest.leaving(end));
+          let end = time.after(now, tls.LONGEST_END);
+          let s = http.seat(s, h, time.after(now, tls.QUIET_END), 0, http.Rest.leaving(end));
           continue(s, sent, coming)
         },
         whole(c) => {
@@ -6182,7 +6182,7 @@ proc http.drain(s: watch.Set(http.Rest), h: io.Handle, end: i64, now: i64) -> wa
         io.close(h);
         s
       } else {
-        let until = http.sooner(end, time.after(now, 200000000));
+        let until = http.sooner(end, time.after(now, tls.QUIET_END));
         http.seat(s, h, until, 0, http.Rest.leaving(end))
       }
     },
