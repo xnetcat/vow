@@ -585,7 +585,7 @@ proc main() -> i64 {
       vloc.out(vloc.usage())
     } else if 0 < posix.given(options, "version") {
       posix.free_given(options, rest);
-      vloc.out("vloc 0.3.1\n")
+      vloc.out("vloc 0.4.0\n")
     } else if 0 < posix.given(options, "languages") {
       posix.free_given(options, rest);
       vloc.out(vloc.list())

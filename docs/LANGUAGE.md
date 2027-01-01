@@ -1735,7 +1735,7 @@ Without `compile` this program would need a place on the stack for each of the t
 
 - The statement has to be `Eq(T, f(a, b), g(a, b))`, where `a, b` are all parameters of the lemma in their order. The lemma has no condition of its own: it has to hold for
   every call of `f`. `f` and `g` are `fn`s with a body and have the same type, with `ghost` and `ref` at the same places. A condition that `f` has as a `ghost` parameter
-  is one of `g` and of the lemma, too, and so is what `f` asks of a type with `where T: std.Ord`. `T` is the type of the results as it is declared, also if it is a refinement. Anything else is `E2720`.
+  is one of `g` and of the lemma, too, and so is what `f` asks of a type with `where T: std.Ord`. If `g` is right only for types without a function (7.2, rule 9), `f` has to be, too, because callers are asked for what `f` needs. `T` is the type of the results as it is declared, also if it is a refinement. Anything else is `E2720`.
 - The lemma is checked like every other. A proof that is missing or wrong is the error that it always is, and then there is no program.
 - Proofs, types and `ghost` values keep seeing `f`. Nothing gets easier or harder to prove by it.
 - It holds for the whole program, in every file, also where `f` is given to a function or is an `export`. The lemma can stand in any file of the
@@ -2176,15 +2176,16 @@ positions are ignored. Evaluation order is left to right.
    A call whose result is a function takes no linear or borrowed argument either: the result might
    keep it (`E2509`). In a generic call the result is what the type given for `T` says. A result counts as a function
    if its type may still become a function type, as `if b { (a: i64) -> i64 } else { i64 }` with an unknown `b`, or if
-   it is that of a proc that returns one.
+   it is that of a proc that returns one. Nor may a lambda that borrows and has a name give one: with `let g: proc(n: i64) -> (m: i64) -> i64 = ..` the result of
+   `g(1)` is `g`, waiting for `m`.
 
    In generic code the result may be a `T`, and the code does not see that this is a function type, or a type with a function in it. There the call
    is accepted, and the declaration is right only for a `T` without a function: where it is called with another one is `E2509`. This is so for a `T`
    that is the result, or a part of the type of the result, of
 
    - a call that is given a function which borrows: no function may be in the type given for `T`;
-   - a call that is given something linear or borrowed, of a function that is not known, as the parameter `k: (a: Str) -> T`: the type given for `T`
-     may be no function type.
+   - a call that is given something linear or borrowed, of a function that is not known, as the parameter `k: (a: Str) -> T`, or of `fun.call`,
+     `fun.run` or an axiom: the type given for `T` may be no function type.
 
    If a caller gives its own `T`, the same holds for that one. A generic function that makes no such call takes every type, and so does
    every one that is only used in proofs. Two things are refused in the generic code itself: such a call whose result has a type that is no
@@ -2227,7 +2228,7 @@ positions are ignored. Evaluation order is left to right.
    proc main() -> i64 { 0 }
    ```
 
-   Or write the code once more for the function type, where it is checked with what it knows. `vec.fold` is such a generic function: what
+   Or write the code once more for the function type, where it is checked with what it knows. `vec.fold` is such a generic function, since it borrows the vector: what
    it collects is no function, whatever the vector holds. It may be a data type with a function in it. No program is built from one that collects
    either (`E3003`, `E3004`). [`internals/hidden.md`](internals/hidden.md) has the exact rule and why it is enough.
 
@@ -3608,7 +3609,7 @@ code is missing here):
 | `E2708` | An `order.run`, or a shape of threads such as `order.pool`, that a thread may reach while it has a turn of `std/order.vow` |
 | `E2709` | A turn, a lock or an end of a channel of `std/order.vow` that a program makes or takes apart itself, or another part of that file that THREADS.md 4 does not name |
 | `E2710` | A turn of `order.run`, or an end of a channel with one in it, that is given to another thread or kept |
-| `E2720` | A `compile fn` whose statement is not `Eq(T, f(x), g(x))` for two functions of the same type (5.15) |
+| `E2720` | A `compile fn` whose statement is not `Eq(T, f(x), g(x))` for two functions of the same type, or whose `g` is not right for all types that `f` takes (5.15) |
 | `E2721` | The second checker: a `compile fn` whose statement does not say that one function is another of the same type |
 | `E3001` | The program has no `main`; only a WebAssembly module may have `export`s alone |
 | `E3002` | `main` is not `proc main() -> i64` |
