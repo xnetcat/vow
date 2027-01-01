@@ -340,6 +340,7 @@ impl<'a> Walk<'a> {
     pub(super) fn new(both: &Both<'a>, apart: &'a mut Apart, most_work: u64) -> Walk<'a> {
         let Both { said, old, new, hints, claims, old_shape, new_shape, meets, alone } = *both;
         let mut t = Terms::new();
+        t.reserve(old.words.len() + new.words.len());
         t.has_at_most(most_work);
         let secret = std::array::from_fn(|_| t.leaf());
         let fixed = Fixed { secret, held: t.leaf() };

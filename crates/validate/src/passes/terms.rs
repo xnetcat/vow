@@ -249,6 +249,13 @@ impl Terms {
         t
     }
 
+    /// So many terms will probably be needed.
+    pub(crate) fn reserve(&mut self, terms: usize) {
+        self.nodes.reserve(terms);
+        self.ones.reserve(terms);
+        self.known.reserve(terms);
+    }
+
     pub(crate) fn work(&self) -> u64 {
         self.work.get()
     }
@@ -295,14 +302,13 @@ impl Terms {
     }
 
     fn put(&mut self, node: Node) -> T {
-        if let Some(t) = self.known.get(&node) {
-            return *t;
+        let next = T(self.nodes.len() as u32);
+        let t = *self.known.entry(node).or_insert(next);
+        if t == next {
+            let ones = self.bits(node);
+            self.nodes.push(node);
+            self.ones.push(ones);
         }
-        let ones = self.bits(node);
-        let t = T(self.nodes.len() as u32);
-        self.nodes.push(node);
-        self.ones.push(ones);
-        self.known.insert(node, t);
         t
     }
 

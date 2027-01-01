@@ -223,8 +223,8 @@ There are two ways to fail, and they end differently if the last try fails, too.
 The limit counts steps and not seconds: 8,000,000 for a function and 4,000 more for each of its instructions, so a program gives the same code on each machine. Each term that is made or looked at, each fact that is asked and each instruction that is followed costs steps.
 In the build of a release a panic of the validator is caught and counts as the second way; in the tests it ends the build.
 
-So a mistake of a pass that changes what a function does gives a function without that pass, and one of the checker costs speed in one function. `vow build --counts` says how many functions have fewer passes, those whose passes are told nothing among them. In the
-89 programs of `examples/`, `apps/` and `bench/` these are 152 of 5,604 functions for x86-64 and 137 of 5,421 for ARM64. Rounds of a hash with a byte order of its own, long loops that were
+So a mistake of a pass that changes what a function does gives a function without that pass, and one of the checker costs speed in one function. `vow build --counts` says how many functions have fewer passes, those whose passes are told nothing among them. In 179
+programs of `examples/`, `apps/` and `bench/` these are 141 of 8,436 functions for x86-64 and 152 of 8,166 for ARM64, and none is too large to be compared. Rounds of a hash with a byte order of its own, long loops that were
 written out several times and searches in several nested loops are among them.
 
 ## What it does not check
@@ -292,8 +292,11 @@ and so do tests in `random.rs`, `simd.rs` and `vectors.rs` with the programs of 
 One mistake of the past has a test of its own in `x86opt.rs`: the allocator asked which registers a call destroys with a function that did
 not know the values with other names. It changes no byte of any program in `std/`, `bench/` and `examples/`, so tests that only run programs did not see it.
 
+`it_finds_the_mistakes_of_the_review` in `crates/cli/tests/validate.rs` has a program for each of eight mistakes that the first version of this check let through (`crates/cli/tests/passes/`): none may be missed.
+`a_program_that_took_long_to_compare_does_not` builds one of 63 lines that took 82 s.
+
 `hot_programs_keep_all_their_passes` builds some of the benchmarks for both processors. None of their functions may have fewer passes.
-`programs_with_fewer_passes_do_the_same` in `crates/backend/tests/random.rs` and its like in `loops.rs` make random programs with each of the three levels, as if the check had refused all functions, and run them.
+`programs_with_fewer_passes_do_the_same` in `crates/backend/tests/random.rs` and its like in `loops.rs` make random programs with each of the four levels, as if the check had refused all functions, and once as if all comparisons had been given up, and run them.
 
 The check has a limit of its own: in `crates/backend/tests/bench.rs` a build of 3,000 functions with it may take 1.75 times the processor time of one without.
 

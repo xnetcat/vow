@@ -284,14 +284,16 @@ impl Runs {
         let exe = self.dir.path(&self.files.fetch_add(1, Ordering::Relaxed).to_string());
         std::fs::write(&exe, code).expect("write");
         std::fs::set_permissions(&exe, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("chmod");
-        // While another thread starts a program, that one has the file open for writing, and the shell says 126.
-        let start = || run_until(std::process::Command::new("sh").args(["-c", limits]).arg(&exe).current_dir(&self.dir.0), LIMIT);
-        let mut out = start();
-        while out.status == Some(126) && out.stderr.contains("busy") {
-            out = start();
-        }
         let printed = exe.with_extension("out");
-        let stdout = std::fs::read(&printed).expect("what it printed");
+        let start = || {
+            let out = run_until(std::process::Command::new("sh").args(["-c", limits]).arg(&exe).current_dir(&self.dir.0), LIMIT);
+            (out, std::fs::read(&printed).expect("what it printed"))
+        };
+        let (mut out, mut stdout) = start();
+        // While another thread starts a program, that one has the file open for writing. The shell says so where the output goes, and ends with 126.
+        while out.status == Some(126) && String::from_utf8_lossy(&stdout).contains("busy") {
+            (out, stdout) = start();
+        }
         let _ = (std::fs::remove_file(&exe), std::fs::remove_file(&printed));
         // What it was ended by counts, too.
         (!out.timed_out).then(|| (stdout, out.status.unwrap_or_else(|| -out.signal.unwrap_or(1))))
