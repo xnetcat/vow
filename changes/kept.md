@@ -5,7 +5,7 @@
   - Inside a lambda, a call of a parameter of that lambda with both a function that borrows and one that keeps: `fn(h) => h(fn(n) => n + Str.len(s), keep)`. Call the two apart, or offer both with a `service` and `provide`.
     A parameter of a declaration can be called so, but then the declaration can't be given on as a value.
   - A declaration that is wrong in this way and that nothing calls. `vow build` left it out.
-  - Some functions with three parameters that are functions, of which one is given to another only together with the third.
+  - A declaration with a parameter that gets two others, `proc h(x: .., body: .., k: ..) -> i64 { body(x, k) }`, called with an `x` that borrows and a `k` that keeps, also if this `body` does not give the one to the other.
 
   In all other cases give what is kept its own copy, or let it take what it needs as its environment (`docs/LANGUAGE.md` 5.7).
 - A function in a data value, a vector or the variable of a loop may not be one that borrows or keeps, also where the program puts it there by way of another function. Such programs could not be built either (`E3003`).

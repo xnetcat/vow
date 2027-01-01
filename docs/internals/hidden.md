@@ -200,13 +200,33 @@ given for the parameter `p` of the declaration, or of a lambda around, does; and
 
 Whether something brings two together is looked up only where it is called or given to a declaration. It is not followed through results, data or the parameters of a lambda: there the answer is that it could.
 
-If two things meet in any case, this is an error (`E2521`). If it depends on parameters, it goes into the list, and if on a type alone, into what the declaration
-assumes of it. Of three conditions one is left out: then more is refused, not less. An entry with 64 conditions of one kind or more has none. For a group the kernel goes around until no list gets longer.
+### The least list
 
-Each pair of reasons that is compared is a step, in both checkers, and there are at most as many as for everything else (`E2038`). The first one brings the reasons for a parameter of
-a lambda together before it compares, and compares nothing with what is refused already without a condition. The second one keeps sets of reasons, and compares each two sets once.
+A *way* in which two things meet is three reasons: one for which the first brings something, one for which the second keeps it, and one for which the two are brought together, which
+mostly is so in any case. Where there are several reasons for one of the three, there is a way for each. In `body(x, proc(f) => { keep(f); k(f) })` the lambda keeps `f` in any case and if `k` keeps. So there are two
+ways: `x` borrows and `body` brings the two together, and `x` borrows, `k` keeps and `body` brings the two together.
 
-The second checker takes the list for a claim. It finds what can meet with its own code, and each of these has to be in the list (`E4107`). It first takes the
+Each way says one thing, and it does not matter which other ways there are:
+
+- **In a lambda with one of its parameters** in it: what the lambda does (3). The reason for that is what is left of the way. With two of its parameters that is why the two are brought
+  together. So `proc(exec, later) => body(exec, later)` brings together what `body` does, and a wrapper around `with_tx` asks the same of its own `body`.
+- **Without a condition**: the program is wrong (`E2521`).
+- **With one that is a type**: the declaration assumes that it is no function.
+- **With one that is of a parameter**: an entry for it, with the type as its condition, if there is one. The same condition twice is one: in `b(fn(n) => Str.len(s) + n, proc(f) => b(f, keep))` the second function keeps if `b` brings two together, and `b` gets it with one that borrows.
+- **With more of parameters**: an entry for the first two, in the order *brings*, *keeps*, *brings together*. Where only one can be written down, as in a lambda, it is the first one. What is left
+  out makes that more is refused, not less.
+
+The least list has all that the ways say and nothing else, but for entries that follow from another one. A declaration in a group uses the lists of the others, and its own. More entries there
+make more ways, and never fewer, for no rule says *unless*. So there is one least list for each of them, in whatever order bodies, branches and members are looked at, and the kernel finds it by going
+around until no list gets longer. An entry with 64 conditions of one kind or more has none.
+
+The second checker makes the same ways with its own code. It asks of a list that for each way there is an entry with no more conditions than this way has. That is enough, and it is so for the least list, and for each that forbids more.
+
+A checker may skip a way only if it says what another one says. It was a mistake to skip "if `k` keeps" because the lambda keeps in any case: with a third reason the two say different entries.
+
+Each way is a step, in both checkers, and there are at most as many as for everything else (`E2038`). Both keep sets of reasons, and look at the same three sets once in each lambda.
+
+The second checker takes the list for a claim. If a way is not in it, that is `E4107`. It first takes the
 types of parameters as they are written. If the list falls short by these, it computes them and judges the body once more: `n: Number` with
 `fn Number() -> Type { i64 }` is no function, and nothing is asked of it.
 
@@ -251,7 +271,8 @@ The build still looks on its own ([`kept.rs`](../../crates/lower/src/kept.rs)). 
   `outer(fn(h) => h(fn(n) => Str.len(s) + n, keep))`. The same for a function that was read from somewhere or that a call gave. Call them
   apart, or offer both with a `service` and `provide`. A parameter of a declaration is accepted, as in `proc with_tx(f: .., body: proc(exec: .., later: ..) -> i64) -> i64 { body(f, keep) }`.
 - Such a `with_tx` as a value, `outer(with_tx)`: who gets it could give it any `body`.
-- What two conditions together would allow and one does not, for a function with three parameters that are functions.
+- What three conditions together would allow and two do not: `proc h(x: .., body: .., k: ..) -> i64 { body(x, k) }` may not be given an `x` that borrows together with a `k` that keeps, also if this `body` does not
+  bring them together.
 - Code that is never reached, such as a proc that nothing calls. The build leaves it out. Both checkers judge every declaration.
 
 ## How it was tried
@@ -259,11 +280,17 @@ The build still looks on its own ([`kept.rs`](../../crates/lower/src/kept.rs)). 
 `crates/recheck/tests/hidden.rs` makes random programs, all well typed, in which functions that borrow are handed on behind types that the
 code between does not know. In half of them there are also things that keep a function, functions of their own that hand on, wrap and keep, and
 loops. Each is run by a small interpreter that knows which texts were freed, and calls in the end what was kept. In 900,000 none that reads or frees such a text
-was accepted by either checker; 263,000 were of this kind. The two never said different things. Those were made before *gives a keeper* and *brings together* were told apart; 200,000 after that gave the same result. `hidden.txt` has 396 programs by hand. Those that are
+was accepted by either checker; 263,000 were of this kind. Those were made before *gives a keeper* and *brings together* were told apart; 200,000 after that gave the same result.
+
+These did not often have a function that does something in any case and also if another one does, and in that the two checkers said different things (`E4107`), which was found by reading. A third kind of
+programs is made of such bodies, in both orders and in groups, and of functions like `with_tx` and wrappers around them. They are compared for each declaration. Before the repair one of 30 showed the mistake. In 225,000 none did
+after it, and none that reads or frees what is gone was accepted. `hidden.txt` has 406 programs by hand. Those that are
 refused are accepted when the function borrows nothing, where there is such a form.
 
 `crates/lower/tests/kept.rs` makes programs that can be built, and compares the checker with the build, which follows each function to where it is used. In 40,000 the checker
 accepted none that the build refuses. It refused 234 of 18,028 that could be built (1.3 %). Of those in which functions take functions that take functions it is 2 %, and nine of ten of these are
 a call of a parameter of a lambda, as above.
+
+One mistake no random program found, for none has two types: if something is so for either of two types, a pair in a lambda had only the first one as its condition, in both checkers. `hidden.txt` has the program ("if the second of two types is that of a function").
 
 These tests found a mistake in an earlier version of rule 6: the result of `ap(f, x)` kept its second argument where it keeps the first one.

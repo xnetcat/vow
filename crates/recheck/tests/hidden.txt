@@ -1632,6 +1632,40 @@ proc run() -> i64 { let s = Str.from_i64(1); let r = pair($L, calls, proc(exec: 
 //// refused also for a type that is given
 proc pair(ghost A: Type, ghost B: Type, a: A, b: B, body: proc(a: A, b: B) -> i64) -> i64 { body(a, b) }
 proc run() -> i64 { let s = Str.from_i64(1); let r = pair($F, $K, $L, keep, proc(a: $F, b: $K) => b(a)); Str.drop(s); r }
+//// ok and keeps in any case and if another one does
+proc h(x: $F, body: proc(e: $F, l: $K) -> i64, k: $K) -> i64 { body(x, proc(f: $F) => { let a = keep(f); a + k(f) }) }
+proc run() -> i64 { h(fn(n: i64) => n, proc(e: $F, l: $K) => { let a = e(1); a + l(e) }, calls) }
+//// ok and keeps if another one does and in any case
+proc h(x: $F, body: proc(e: $F, l: $K) -> i64, k: $K) -> i64 { body(x, proc(f: $F) => { let a = k(f); a + keep(f) }) }
+proc run() -> i64 { let s = Str.from_i64(1); let r = h($L, proc(e: $F, l: $K) => { let a = e(1); a + l(fn(n: i64) => n) }, calls); Str.drop(s); r }
+//// refused and keeps in any case and if another one does
+proc h(x: $F, body: proc(e: $F, l: $K) -> i64, k: $K) -> i64 { body(x, proc(f: $F) => { let a = keep(f); a + k(f) }) }
+proc run() -> i64 { let s = Str.from_i64(1); let r = h($L, proc(e: $F, l: $K) => l(e), calls); Str.drop(s); r }
+//// ok and lends in any case and if another one does
+proc h(x: proc(k: $K) -> i64, body: proc(e: proc(k: $K) -> i64, l: $K) -> i64, k: $K) -> i64 {
+  let t = Str.from_i64(1); let r = body(proc(g: $K) => { let a = g(fn(n: i64) => n + Str.len(t)); a + x(g) }, k); Str.drop(t); r }
+proc run() -> i64 { h(proc(k: $K) => 1, proc(e: proc(k: $K) -> i64, l: $K) => l(fn(n: i64) => n), calls) }
+//// ok a wrapper around one that gives both
+proc logged(body: proc(exec: $F, later: $K) -> i64, f: $F) -> i64 { with_tx(f, proc(exec: $F, later: $K) => { let a = exec(1); a + body(exec, later) }) }
+proc run() -> i64 { let s = Str.from_i64(1); let r = logged(proc(exec: $F, later: $K) => { let a = exec(1); a + later(fn(n: i64) => n) }, $L); Str.drop(s); r }
+//// refused a wrapper around one that gives both
+proc logged(body: proc(exec: $F, later: $K) -> i64, f: $F) -> i64 { with_tx(f, proc(exec: $F, later: $K) => { let a = exec(1); a + body(exec, later) }) }
+proc run() -> i64 { let s = Str.from_i64(1); let r = logged(proc(exec: $F, later: $K) => later(exec), $L); Str.drop(s); r }
+//// refused a wrapper that gives them in another order
+proc turned(body: proc(later: $K, exec: $F) -> i64, f: $F) -> i64 { with_tx(f, proc(exec: $F, later: $K) => body(later, exec)) }
+proc run() -> i64 { let s = Str.from_i64(1); let r = turned(proc(later: $K, exec: $F) => later(exec), $L); Str.drop(s); r }
+//// ok and is used twice, once for what the other one does
+proc nested(body: proc(exec: $F, later: $K) -> i64, f: $F) -> i64 { let s = Str.from_i64(1); let r = body(fn(n: i64) => n + Str.len(s), proc(g: $F) => body(g, keep)); Str.drop(s); r + f(1) }
+proc run() -> i64 { nested(proc(exec: $F, later: $K) => { let a = exec(1); a + later(fn(n: i64) => n) }, fn(n: i64) => n) }
+//// refused: alone and is used twice, once for what the other one does
+proc nested(body: proc(exec: $F, later: $K) -> i64, f: $F) -> i64 { let s = Str.from_i64(1); let r = body(fn(n: i64) => n + Str.len(s), proc(g: $F) => body(g, keep)); Str.drop(s); r + f(1) }
+proc run() -> i64 { nested(proc(exec: $F, later: $K) => later(exec), fn(n: i64) => n) }
+//// refused if the second of two types is that of a function
+proc store(ghost T: Type, b: T, n: i64) -> i64 { let v = vec.push(vec.new(T), b); let m = vec.len(v); vec.drop(v); m + n }
+proc both(ghost S: Type, ghost T: Type, x: $F, body: proc(e: $F, l: proc(a: S, b: T) -> i64) -> i64) -> i64 { body(x, proc(a: S, b: T) => store(T, b, 1)) }
+proc dec(ghost S: Type, ghost T: Type, x: $F, make: proc(u: i64) -> proc(e: $F, l: proc(a: S, b: T) -> i64) -> i64) -> i64 {
+  both(S, T, x, proc(e: $F, l: proc(a: S, b: T) -> i64) => { let h = make(1); h(e, l) }) }
+proc run() -> i64 { let s = Str.from_i64(1); let r = dec(i64, $F, $L, proc(u: i64) => proc(e: $F, l: proc(a: i64, b: $F) -> i64) => l(1, e)); Str.drop(s); r }
 
 #### More arguments than the type of a function shows
 fn same(ghost T: Type, x: T) -> T { x }
