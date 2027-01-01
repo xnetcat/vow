@@ -310,7 +310,7 @@ if __name__ == '__main__':
     work = 'work'
     os.makedirs(work, exist_ok=True)
     seed, budget = int(sys.argv[1]), float(sys.argv[2])
-    modes = sys.argv[3].split(',') if len(sys.argv) > 3 else ['native', 'noopt', 'avx2', 'wasm']
+    modes = modes_or(['native', 'noopt', 'avx2', 'wasm'])
     t0 = time.time()
     n = found = rejected = 0
     while time.time() - t0 < budget:

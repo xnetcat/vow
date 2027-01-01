@@ -9,7 +9,7 @@ def main(gen, prefix):
     work = 'work'
     os.makedirs(work, exist_ok=True)
     seed, seconds = int(sys.argv[1]), float(sys.argv[2])
-    modes = sys.argv[3].split(',') if len(sys.argv) > 3 else ['native', 'noopt', 'wasm']
+    modes = modes_or(['native', 'noopt', 'wasm'])
     mean = bool(os.environ.get('MEAN'))
     t0 = time.time()
     n = found = rejected = 0

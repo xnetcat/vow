@@ -295,7 +295,7 @@ if __name__ == '__main__':
     work = 'work'
     os.makedirs(work, exist_ok=True)
     start, seed = float(sys.argv[2]), int(sys.argv[1])
-    modes = sys.argv[3].split(',') if len(sys.argv) > 3 else ['native', 'noopt', 'avx2', 'wasm', 'nosimd']
+    modes = modes_or(['native', 'noopt', 'avx2', 'wasm', 'nosimd'])
     t0 = time.time()
     n = found = rejected = 0
     while time.time() - t0 < start:

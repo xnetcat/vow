@@ -1,4 +1,4 @@
-import os, subprocess, sys
+import os, platform, subprocess, sys
 
 # VOW: the compiler; CAP: a command in front of each program that limits its memory, `ci/capped.sh 3`, or nothing (macOS).
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -47,6 +47,16 @@ MODES = {
 }
 
 
+# `--cpu avx2` is for x86-64 only.
+if platform.machine().lower() not in ('x86_64', 'amd64'):
+    del MODES['avx2']
+
+
+def modes_or(usual):
+    """The modes of the command line, or the usual ones that this computer has."""
+    return sys.argv[3].split(',') if len(sys.argv) > 3 else [m for m in usual if m in MODES]
+
+
 def run(cmd, t=60, cwd=None):
     try:
         p = subprocess.run(CAP + cmd, capture_output=True, env=ENV, cwd=cwd, timeout=t)
@@ -79,9 +89,11 @@ def build_run(src, work, name, modes):
     return res
 
 
-def judge(res, want_out, want_abort=False):
+def judge(res, want_out, stops=False):
+    """The modes whose build, output or end is wrong. With `stops` the program has to end at a sum that does not fit."""
     bad = []
     for m, (rc, so, se) in res.items():
-        if so != want_out or (not want_abort and rc != 0) or (want_abort and rc == 0):
+        ended = rc == 134 and 'does not fit' in se if stops else rc == 0
+        if so != want_out or not ended:
             bad.append(m)
     return bad

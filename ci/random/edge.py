@@ -33,6 +33,7 @@ src += '''proc main() -> i64 {
   0
 }
 '''
+os.makedirs('work', exist_ok=True)
 open('work/edge.vow', 'w').write(src)
 modes = ['native', 'noopt', 'wasm']
 for m in modes:
@@ -69,7 +70,7 @@ with ThreadPoolExecutor(2) as ex:
         for (m, i, a), rc, so in ex.map(one, jobs):
             v = cases[i][1](a); fits = MIN <= v < 1 << 63
             done += 1
-            if (fits and (rc != 0 or so != '%d\n' % v)) or (not fits and (rc == 0 or so)):
+            if (fits and (rc != 0 or so != '%d\n' % v)) or (not fits and (rc != 134 or so)):
                 bad += 1
                 if bad < 8: print('BAD', m, cases[i][0], 'a =', a, 'rc', rc, so, 'want', v if fits else 'stop')
 print('done', done, 'bad', bad)

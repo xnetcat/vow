@@ -13,7 +13,7 @@ def gen(seed):
     for _ in range(r.randint(2, 30)):
         base = stem[:r.randint(0, len(stem))]
         pool.add(base + bytes(r.choice(alpha) for _ in range(r.choice([0, 0, 1, 2, 3, 5, 8]))))
-    pats = list(pool); r.shuffle(pats)
+    pats = sorted(pool); r.shuffle(pats)
     probes = list(pats)
     for p in pats:
         probes += [p + bytes([r.choice(alpha)]), p[:-1], bytes([r.choice(alpha)]) + p]
