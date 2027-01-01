@@ -148,6 +148,8 @@ struct Constants {
     parts: Cell<u32>,
     /// Which parameters of a function are proofs that two truth values are equal (auto.rs). It takes no steps to find out.
     proofs: RefCell<HashMap<Name, Rc<[bool]>, Fast>>,
+    /// Whether a value of a data type may have a function in it, whatever its arguments are (hidden.rs).
+    functions: RefCell<HashMap<Name, bool, Fast>>,
 }
 
 impl Clone for Constants {
@@ -279,6 +281,16 @@ impl Globals {
         let Some(g) = self.get(name) else { return Rc::from([]) };
         let found = find(g);
         self.constants.proofs.borrow_mut().insert(name.into(), found.clone());
+        found
+    }
+
+    /// Whether a value of the data type `name` may have a function in it, as `find` says the first time.
+    pub fn has_functions(&self, name: &Name, find: impl FnOnce() -> bool) -> bool {
+        if let Some(known) = self.constants.functions.borrow().get(name) {
+            return *known;
+        }
+        let found = find();
+        self.constants.functions.borrow_mut().insert(name.clone(), found);
         found
     }
 

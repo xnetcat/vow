@@ -195,6 +195,9 @@ pub(crate) struct Ctx {
     pub functions: Vec<usize>,
     /// The functions among the variables of a `let` that borrow what is around them, ascending (returned.rs).
     pub borrowing: Vec<usize>,
+    /// The types, and the functions that give types, among the variables that were read from a field or that a proc gave, ascending
+    /// (hidden.rs).
+    pub types: Vec<usize>,
     /// The sums that were tested in front of a statement around this place (ran.rs).
     pub ran: Vec<Ran>,
 }
@@ -231,6 +234,9 @@ impl Ctx {
         while self.borrowing.last().is_some_and(|l| *l >= self.depth()) {
             self.borrowing.pop();
         }
+        while self.types.last().is_some_and(|l| *l >= self.depth()) {
+            self.types.pop();
+        }
     }
 
     /// Takes the innermost `n` variables out.
@@ -244,6 +250,7 @@ impl Ctx {
             lets: self.lets.split_off(at),
             functions: self.functions.split_off(self.functions.partition_point(|l| *l < at)),
             borrowing: self.borrowing.split_off(self.borrowing.partition_point(|l| *l < at)),
+            types: self.types.split_off(self.types.partition_point(|l| *l < at)),
             ran: Vec::new(),
         }
     }
@@ -257,6 +264,7 @@ impl Ctx {
         self.lets.append(&mut other.lets);
         self.functions.append(&mut other.functions);
         self.borrowing.append(&mut other.borrowing);
+        self.types.append(&mut other.types);
     }
 }
 
@@ -1318,7 +1326,7 @@ impl<'g> Checker<'g> {
         if mode == Mode::Runtime {
             self.projection_ok(ctx, head, nargs, &fty, t.span(), pos)?;
             self.no_function_keeps(ctx, head, nargs, &owned, &fty);
-            self.no_result_keeps(ctx, &borrowing, &fty);
+            self.no_result_keeps(ctx, (head, nargs), &borrowing, &fty);
             self.call_hides(ctx, &whole, &vals, t.span());
         }
         let fty = self.proc_call(ctx, t, head, nargs, fty, (mode, pos))?;
@@ -1449,6 +1457,9 @@ impl<'g> Checker<'g> {
         let vv = if opaque { vvar(ctx.depth()) } else { self.eval(ctx, &ve) };
         if mode == Mode::Runtime && m == Mult::Many && borrows_around(ctx, val) {
             ctx.borrowing.push(ctx.depth());
+        }
+        if opaque && self.is_of_types(ctx, &tv) {
+            ctx.types.push(ctx.depth());
         }
         ctx.push(name.clone(), m, tv, vv, true);
         // What follows is a statement of its own.
@@ -1814,6 +1825,9 @@ impl<'g> Checker<'g> {
             self.find(arm.span, Slot::Pattern(mults.len()), |me| me.write(ctx, &fty));
             if matches!(*fty, Val::Pi(..)) {
                 ctx.functions.push(ctx.depth());
+            }
+            if self.is_of_types(ctx, &fty) {
+                ctx.types.push(ctx.depth());
             }
             ctx.push_var(x.clone(), mult, fty);
             fenv.push(v);

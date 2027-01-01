@@ -480,6 +480,24 @@ fn listed(ref v: vec.Vec(i64), title: Str) -> Str {
 }
 ```
 
+The same code stands at a call that gives a type with a function in it to generic code. `keep` sees only `T`. It could call `k` with a
+function that borrows a text, free the text, and call what it got:
+
+```vow-error
+// expect: E2509
+fn keep(ghost T: Type, k: (f: (n: i64) -> i64) -> T, use: (x: T) -> i64) -> i64 { use(k(fn(n) => n + 1)) }
+
+fn two() -> i64 { keep((n: i64) -> i64, fn(f) => f, fn(f) => f(1)) }
+```
+
+Let the function that is given call the other one, and return what comes out:
+
+```vow
+fn keep(ghost T: Type, k: (f: (n: i64) -> i64) -> T, use: (x: T) -> i64) -> i64 { use(k(fn(n) => n + 1)) }
+
+fn two() -> i64 { keep(i64, fn(f) => f(1), fn(x) => x) }
+```
+
 ## E2510: a part used after the whole was used up
 
 `x` names the text inside of `p`. When `p` is taken apart or freed, `x` would show memory that is not there any more. The same holds

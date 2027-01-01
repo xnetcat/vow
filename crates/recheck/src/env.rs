@@ -125,9 +125,19 @@ type Table = HashMap<Name, Global, Fast>;
 pub(crate) struct Constants {
     known: RefCell<HashMap<Name, Constant, Fast>>,
     parts: Cell<u32>,
+    /// Whether a value of a data type may have a function in it, whatever its arguments are (hidden.rs).
+    functions: RefCell<HashMap<Name, bool, Fast>>,
 }
 
 impl Constants {
+    pub fn function_in(&self, data: &Name) -> Option<bool> {
+        self.functions.borrow().get(data).copied()
+    }
+
+    pub fn keep_function_in(&self, data: &Name, found: bool) {
+        self.functions.borrow_mut().insert(data.clone(), found);
+    }
+
     pub fn get(&self, name: &Name) -> Option<Constant> {
         self.known.borrow().get(name).cloned()
     }

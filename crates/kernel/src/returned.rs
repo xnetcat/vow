@@ -3,13 +3,13 @@
 //! another call, a field), so that `vow-linear` does not see how it passes its arguments. A result whose type
 //! may still become a function type counts as one (hidden.rs).
 
-use vow_core::{Decl, Diag, Mult, Name, Span, Term};
+use vow_core::{Diag, Mult, Span, Term};
 use vow_linear::codes::E_CAPTURED;
 
 use crate::check::{Checker, Ctx};
 use crate::globals::Kind;
 use crate::term_util::walk;
-use crate::value::{vvar, Head, Val, V};
+use crate::value::{Val, V};
 
 const KEEPS: &str = "the result of this call is a function, which might keep this argument";
 const MAY_KEEP: &str = "the result of this call may be a function, which might keep this argument";
@@ -45,19 +45,12 @@ pub(crate) fn borrows_around(ctx: &Ctx, t: &Term) -> bool {
     }
 }
 
-/// A data type that [`Checker::has_function`] looks into: its arguments are values under `under` variables.
-struct Opened {
-    data: Name,
-    args: Vec<V>,
-    under: usize,
-}
-
 impl Checker<'_> {
     /// Checks the call of what gets functions that borrow, at `borrowing`: its result, of the type `result`, is there
     /// for longer than the call, so it must have no place for one of them.
-    pub(crate) fn no_result_keeps(&mut self, ctx: &Ctx, borrowing: &[Span], result: &V) {
+    pub(crate) fn no_result_keeps(&mut self, ctx: &Ctx, (head, n): (&Term, usize), borrowing: &[Span], result: &V) {
         let Some(span) = borrowing.first() else { return };
-        if self.has_function(result, ctx.depth(), &mut Vec::new()) {
+        if self.has_function(ctx, result, self.parameters_of(head) == Some(n)) {
             let d = Diag::new(E_CAPTURED, *span, "the result of this call may keep this function, which borrows a variable")
                 .note(format!("result: {}", self.show(ctx, result)))
                 .note("hint: a function that borrows is there for the call that it is given to; call it there and return what it gives");
@@ -68,42 +61,15 @@ impl Checker<'_> {
         }
     }
 
-    /// Whether a value of the type `v` may have a function in it that is not ghost. (What `fun.Proc` keeps is known
-    /// when its instance is made: `kept.rs` in `vow-lower`.) `seen` are the data types that are looked into, with their arguments.
-    fn has_function(&self, v: &V, d: usize, seen: &mut Vec<Opened>) -> bool {
-        if self.may_be_function(v, d) {
-            return true;
+    /// How many arguments the declaration `head` has, if it is one that has them.
+    fn parameters_of(&self, head: &Term) -> Option<usize> {
+        let Term::Global { name, .. } = head else { return None };
+        match &self.ev.g.get(name)?.kind {
+            Kind::Fn { arity, .. } | Kind::Proc { arity, .. } => Some(*arity),
+            Kind::Ctor { params, fields, .. } => Some(params + fields),
+            Kind::Builtin(op) => Some(op.arity()),
+            _ => None,
         }
-        let Val::Neu(Head::Global(name), args) = &**v else { return false };
-        if args.iter().any(|a| self.has_function(a, d, seen)) {
-            return true;
-        }
-        let Some(Decl::Data(data)) = self.ev.g.get(name).and_then(|g| g.decl.as_deref()) else { return false };
-        if *data.name != **name {
-            return false;
-        }
-        // `A(0)` may have in it what `A(1)` has not. A type that comes again with other arguments is looked into once more, with
-        // arguments that nothing is known of. That tells what any others can do to it, so there is no third time, however many
-        // there are. (What they are themselves was looked at above.)
-        let mut before = seen.iter().filter(|o| o.data == *name);
-        let args = match (before.next(), before.next()) {
-            (None, _) => args.clone(),
-            // A variable is the same at any depth below it.
-            (Some(o), None) if !args.iter().zip(&o.args).all(|(a, b)| self.ev.conv(d.max(o.under), a, b)) => {
-                (d..d + args.len()).map(vvar).collect()
-            }
-            _ => return false,
-        };
-        seen.push(Opened { data: name.clone(), args: args.clone(), under: d + args.len() });
-        let d = d + args.len();
-        data.ctors.iter().any(|c| {
-            let mut env = args.clone();
-            c.fields.iter().enumerate().any(|(i, f)| {
-                let found = f.mult != Mult::Ghost && self.has_function(&self.ev.eval(&env, &f.ty), d + c.fields.len(), seen);
-                env.push(vvar(d + i));
-                found
-            })
-        })
     }
 
     /// Checks the call of `head` with `n` arguments, among them `given`, whose result has the type `result`.
@@ -111,15 +77,10 @@ impl Checker<'_> {
         // How many arguments go to a function that has a name.
         let named = match head {
             Term::Var { idx, .. } if !ctx.functions.contains(&(ctx.depth() - 1 - *idx as usize)) => usize::MAX,
-            Term::Global { name, .. } => match self.ev.g.get(name).map(|g| &g.kind) {
-                Some(Kind::Fn { arity, .. } | Kind::Proc { arity, .. }) => *arity,
-                Some(Kind::Ctor { params, fields, .. }) => params + fields,
-                Some(Kind::Builtin(op)) => op.arity(),
-                _ => usize::MAX,
-            },
+            Term::Global { .. } => self.parameters_of(head).unwrap_or(usize::MAX),
             _ => 0,
         };
-        let function = self.may_be_function(result, ctx.depth());
+        let function = self.may_be_function(ctx, result, self.parameters_of(head) == Some(n));
         // The partial application of a name, which `vow-linear` refuses.
         if n < named && matches!(**result, Val::Pi(..)) {
             return;

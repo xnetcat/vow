@@ -374,3 +374,36 @@ proc main() -> i64 {{ f("abc") }}
     // One that borrows nothing may come back.
     check_files(&[&back("(x: i64) -> i64", "same((x: i64) -> i64, fn(x: i64) => x + 1)")]).expect("accepted");
 }
+
+/// Code that is generic over `T` cannot see that a `T` keeps a function. The message names the type that is given, what it is given
+/// for, and what to write instead.
+#[test]
+fn a_type_that_hides_a_function_is_named() {
+    let keep = "fn keep(ghost T: Type, k: (f: (n: i64) -> i64) -> T, use: (x: T) -> i64) -> i64 { use(k(fn(n) => n + 1)) }";
+    let lent = "fn lent(ghost T: Type, s: Str, k: (s: Str) -> T, use: (x: T) -> i64) -> i64 { use(k(s)) }";
+    let told = "fn told(ghost T: Type, ghost h: Eq(Type, T, (n: i64) -> i64)) -> i64 { 0 }";
+    let cases = [
+        (
+            keep,
+            "keep((n: i64) -> i64, fn(f) => f, fn(f) => f(1))",
+            "for: k: (i64 -> i64) -> T",
+            "let the function that is given call the other one",
+        ),
+        (
+            lent,
+            "lent((n: i64) -> i64, \"a\", fn(s) => { Str.drop(s); fn(n) => n }, fn(f) => f(1))",
+            "for: k: Str -> T",
+            "let this call give a value that is no function",
+        ),
+        (told, "told((n: i64) -> i64, refl(Type, (n: i64) -> i64))", "for: h: ", "leave out the equation"),
+    ];
+    for (code, call, place, hint) in cases {
+        let p = format!("{code}\nfn f() -> i64 {{ {call} }}\nproc main() -> i64 {{ f() }}\n");
+        let refused = check_files(&[&p]).err().unwrap_or_else(|| panic!("accepted: {p}"));
+        let d = refused.iter().find(|d| d.code == "E2509").unwrap_or_else(|| panic!("{refused:#?}"));
+        assert_eq!(d.notes[0], "given: T = i64 -> i64", "{d:#?}");
+        assert!(d.notes[1].starts_with(place) && d.notes[2].starts_with(&format!("hint: {hint}")), "{d:#?}");
+    }
+    check_files(&[&format!("{keep}\nfn f() -> i64 {{ keep(i64, fn(f) => f(1), fn(x) => x) }}\nproc main() -> i64 {{ f() }}\n")])
+        .expect("accepted");
+}

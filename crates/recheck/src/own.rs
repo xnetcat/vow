@@ -28,6 +28,7 @@ use vow_core::{Diag, FnDecl, LoopVar, Mult, Name, Run, Sort, Span, Term, TermRef
 
 use crate::codes::*;
 use crate::env::*;
+use crate::hidden::Who;
 use crate::machine::{Ctx, Entry, Machine, R};
 use crate::FUEL;
 
@@ -646,7 +647,7 @@ impl<'g, 'a> Owner<'g, 'a> {
             }
         }
         self.kept(t, (head, &args), &how)?;
-        if functions && self.result_has_function(t)? {
+        if functions && self.result_has_function(t, self.is_whole(head, args.len()))? {
             let msg = "the result of a call may keep a function that borrows what is around it".to_string();
             return self.refuse(E_OWN_FUNCTION, t.span(), msg);
         }
@@ -977,6 +978,23 @@ impl<'g, 'a> Owner<'g, 'a> {
         self.scope.iter().rev().nth(idx as usize).is_some_and(|b| b.def.is_some())
     }
 
+    /// Whether the variable `idx` was read from a field.
+    pub(crate) fn is_field(&self, idx: u32) -> bool {
+        self.scope.iter().rev().nth(idx as usize).is_some_and(|b| matches!(b.ty, Ty::Field { .. }))
+    }
+
+    /// For each variable of the scope who says what type it is, if it is one (hidden.rs).
+    pub(crate) fn says(&mut self) -> Vec<Who> {
+        let of = |m: &Machine, b: &Binder| match (b.ty, b.def) {
+            (Ty::Field { .. }, _) => Who::Nobody,
+            (_, Some(v)) if m.opaque_value(v) => Who::Nobody,
+            _ => Who::Outside,
+        };
+        self.machine();
+        let m = self.machine.as_ref();
+        self.scope.iter().map(|b| m.map_or(Who::Nobody, |m| of(m, b))).collect()
+    }
+
     /// The data type `ty` and its arguments.
     fn data(&mut self, ty: &TermRef) -> R<(Option<Rc<vow_core::DataDecl>>, Vec<TermRef>)> {
         let (mut head, mut args) = spine(ty);
@@ -1062,6 +1080,18 @@ impl<'g, 'a> Owner<'g, 'a> {
         may_copy(m, &mut ctx, ty)
     }
 
+    /// Whether `head` is a declaration with `n` parameters.
+    fn is_whole(&self, head: &TermRef, n: usize) -> bool {
+        let Term::Global { name, .. } = &**head else { return false };
+        let arity = match self.kind_of(name) {
+            Some(Kind::Fn { arity, .. } | Kind::Proc { arity, .. } | Kind::BuiltinFn { arity }) => *arity,
+            Some(Kind::Ctor { data, index }) => data.params.len() + data.ctors.get(*index).map_or(0, |c| c.fields.len()),
+            Some(Kind::Prim(op)) => op.arity(),
+            _ => return false,
+        };
+        arity == n
+    }
+
     /// How a call of `head` with `args` passes them and what it gives, from the computed type of `head`.
     fn computed(&mut self, head: &TermRef, args: &[&TermRef]) -> R<Computed> {
         let (mut ctx, m) = self.context()?;
@@ -1075,7 +1105,8 @@ impl<'g, 'a> Owner<'g, 'a> {
             ty = m.subst1(cod, a)?;
         }
         let more = matches!(&*m.whnf(&ctx, &ty)?, Term::Pi { .. });
-        Ok(Computed { mults, more, function: more || self.is_function_type(&ty)? })
+        let whole = self.is_whole(head, args.len());
+        Ok(Computed { mults, more, function: more || self.is_function_type(&ty, whole)? })
     }
 
     /// Whether the parameter for argument `i` of a call has a type whose values may be copied.
