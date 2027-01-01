@@ -1007,7 +1007,7 @@ impl<'g> Machine<'g> {
                 if let Some(p) = rec_arg {
                     let Some(a) = args.get(*p) else { return Ok(None) };
                     let Some(a) = self.decided(ctx, a)?.filter(|a| self.ctor_app(a).is_some()) else { return Ok(None) };
-                    first = Some((*p, a)).filter(|_| far && p < arity);
+                    first = (far && p < arity).then_some((*p, a));
                 }
                 let opened =
                     if *arity == 0 { Opened::of(body.clone()) } else { self.opened(ctx, body, args[..*arity].to_vec(), first, far)? };

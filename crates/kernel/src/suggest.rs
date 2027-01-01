@@ -66,6 +66,9 @@ impl Mentions {
     }
 }
 
+/// Values, and the steps that making them took.
+type Made = (Rc<[V]>, u64);
+
 /// What the values are made of that are tried in place of the variables of one statement.
 struct Samples {
     numbers: Vec<i64>,
@@ -74,7 +77,7 @@ struct Samples {
     /// and the globals, and the last two are the same for the whole statement. A type with arguments is made anew: they are what it is
     /// about. The steps are taken again, so that the work that a statement may take is over at the same one; after that nothing is found
     /// ([`Checker::refute`]), so a list that was cut short by it does no harm.
-    made: RefCell<HashMap<(Name, usize), (Rc<[V]>, u64), Fast>>,
+    made: RefCell<HashMap<(Name, usize), Made, Fast>>,
 }
 
 /// The [`Mentions`] of the bodies of functions. Each search asks what its goal reaches ([`Checker::that_run`]), and a body can be as large
@@ -85,7 +88,9 @@ struct Samples {
 /// A body is known by the address of its declaration, which does not change and is held here, so that no other one can have that address.
 /// Whatever name it has, and in whatever copy of the globals, it says the same.
 #[derive(Default)]
-pub(crate) struct Mentioned(RefCell<HashMap<*const Decl, (Rc<Decl>, Rc<Mentions>), Fast>>);
+pub(crate) struct Mentioned(RefCell<HashMap<*const Decl, Known, Fast>>);
+
+type Known = (Rc<Decl>, Rc<Mentions>);
 
 impl Mentioned {
     /// Those of `body`, which is the body of the function `d`.
