@@ -240,6 +240,7 @@ impl<'a> Bits<'a> {
         }
         let mut k = sum.k;
         let mut all = Vec::new();
+        let mut less = Vec::new();
         for (f, by) in &parts {
             // `k - x` again.
             let bits = ones(f).checked_shl(by.trailing_zeros()).unwrap_or(0);
@@ -249,10 +250,20 @@ impl<'a> Bits<'a> {
                 all.push(either(&[&rotated(f, by.trailing_zeros(), bits), &constant(bits)])?);
                 continue;
             }
+            if by.wrapping_neg().is_power_of_two() {
+                less.push(rotated(f, by.trailing_zeros(), u64::MAX << by.trailing_zeros()));
+                continue;
+            }
             if by.count_ones() > 3 {
                 return None;
             }
             all.extend((0..64).filter(|k| by >> k & 1 == 1).map(|k| rotated(f, k, u64::MAX << k)));
+        }
+        // `x - y` again, for one of them.
+        for f in &less {
+            let (at, without) = (all.iter().enumerate())
+                .find_map(|(at, g)| both(f, g).filter(|c| c == f).and_then(|_| either(&[f, g])).map(|without| (at, without)))?;
+            rule!(all[at] = without);
         }
         all.push(constant(k));
         let mut taken = 0;

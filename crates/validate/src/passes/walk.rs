@@ -739,12 +739,19 @@ impl<'a> Walk<'a> {
         if a == b {
             return true;
         }
-        // Then one by one.
+        // Then one by one, those first that were written first: what comes later may have read what they wrote.
         let (x, y) = (list(self, a), list(self, b));
         x.len() == y.len()
-            && x.iter().zip(&y).all(|(x, y)| match (self.t.node(*x), self.t.node(*y)) {
+            && x.iter().zip(&y).rev().all(|(x, y)| match (self.t.node(*x), self.t.node(*y)) {
                 _ if x == y => true,
-                (Node::Store(_, at, n, val), Node::Store(_, to, m, other)) => n == m && self.same(at, to) && self.same(val, other),
+                (Node::Store(_, at, n, val), Node::Store(_, to, m, other)) => {
+                    let same = n == m && self.same(at, to) && self.same(val, other);
+                    if same {
+                        // All in front of them is the same, too.
+                        self.facts.same_memory(*x, *y);
+                    }
+                    same
+                }
                 _ => false,
             })
     }

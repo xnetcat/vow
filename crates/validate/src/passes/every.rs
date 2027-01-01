@@ -366,7 +366,17 @@ impl World {
         let small = self.by(Whole::And, &a, mask);
         let (coin, few) = (self.d.below(2) == 0, self.d.below(20));
         let question = self.question();
-        match self.d.below(29) {
+        match self.d.below(30) {
+            29 => {
+                // A word without some of its bits, next to others, and written otherwise.
+                let (up, mask) = (8 * (1 + few as u64 % 4), if coin { 0xff00 } else { 0xff_ffff });
+                let some = self.by(Whole::And, &a, if few == 19 { mask << 1 } else { mask });
+                let less = self.whole(Whole::Sub, &a, &some);
+                let less = self.by(Whole::Shl, &less, up);
+                let low = self.by(Whole::And, &b, (1 << up) - 1);
+                let op = self.of(&[Whole::Add, Whole::Or, Whole::Xor]);
+                self.whole(op, &less, &low)
+            }
             26 | 27 => {
                 // Two rests that are mended, each some times, and something else.
                 let (one, two) = (self.of(&[3, 7, 60, 1440, 86400]), self.of(&[3, 24, 1440]));
