@@ -5,9 +5,9 @@
 //! that is too much for [`super::walk`] still passes if it was made in this way.
 
 use super::sem::{Around, Did, Event, Fixed, Sem, What};
-use super::shape::{edges, Shape};
+use super::shape::{edges, Shape, NO};
 use super::terms::{Map, Terms, NONE, ONE, T, ZERO};
-use super::{ends_of, Ends, Promise, Said};
+use super::{ends, ends_of, uses, Ends, Promise, Said, Was};
 use crate::{Arg, Does, Edge, End, Function, Value};
 
 type Result<X> = std::result::Result<X, String>;
@@ -16,18 +16,26 @@ struct Block<'a> {
     t: &'a mut Terms,
     fixed: &'a Fixed,
     /// In both graphs: what each value is, and what is around.
-    values: [Vec<T>; 2],
+    values: &'a mut [Vec<T>; 2],
     around: [Around; 2],
-    /// What the old one has read or written since the last event, and what it has divided by.
+    /// What the old one has read or written since the last event, and what held when it divided.
     good: Vec<(T, u8)>,
     divided: Vec<T>,
-    /// Between which numbers a term lies, where that was said.
-    lie: Map<T, Ends>,
+    /// Between which numbers a term lies, where that was said, and the promise that says it.
+    lie: &'a mut Map<T, (Ends, Option<Promise>)>,
 }
 
-/// Whether both do the same in each block. Gives the promises that nobody has looked at.
-pub(super) fn check(old: &Function, new: &Function, said: &Said, shapes: [&Shape; 2]) -> Result<Vec<Promise>> {
+/// What is not known to be kept, and what is as long as those promises are.
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct Kept {
+    pub(super) broken: Vec<Promise>,
+    pub(super) given: Vec<(Promise, Vec<Promise>)>,
+}
+
+/// Whether both do the same in each block.
+pub(super) fn check(old: &Function, new: &Function, said: &Said, shapes: [&Shape; 2], most_work: u64) -> Result<Kept> {
     let mut t = Terms::new();
+    t.has_at_most(most_work);
     let secret = std::array::from_fn(|_| t.leaf());
     let fixed = Fixed { secret, held: t.leaf() };
     // The same name stands for the same number. For that it has to be so in the block that defines it, which is looked at, too.
@@ -35,11 +43,20 @@ pub(super) fn check(old: &Function, new: &Function, said: &Said, shapes: [&Shape
     if old.params != new.params {
         return Err("the parameters have other names".into());
     }
-    let homes = [homes(old), homes(new)];
+    let homes = [shapes[0].homes(old), shapes[1].homes(new)].map(|all| all.into_iter().map(|b| (b != NO).then_some(b)).collect::<Vec<_>>());
     // The new graph may have the address of the memory in a value of its own, which is the same everywhere.
     let all = new.blocks.iter().flat_map(|b| &b.insts).filter(|i| matches!(i.does, Does::Held(_)));
     let held: Vec<Value> = all.flat_map(|i| i.results.iter().copied()).filter(|v| *v as usize >= names.len()).collect();
-    let mut broken = Vec::new();
+    let mut broken = Kept::default();
+    let mut lie = Map::default();
+    for (v, ends) in &said.loads {
+        lie.insert(names[*v as usize], (*ends, None));
+    }
+    for ((v, ends), k) in old.params.iter().zip(&said.params).zip(0..) {
+        lie.insert(names[*v as usize], (*ends, Some(Promise::Param(said.own, k, super::End::Least))));
+    }
+    // Of each block only those values that it asks for, or else all of this would take as long as there are blocks for each value.
+    let mut values = [vec![NONE; old.words.len()], vec![NONE; new.words.len()]];
     let mut twin: Vec<Option<u32>> = vec![None; new.blocks.len()];
     twin[0] = Some(0);
     let mut work = vec![(0, 0)];
@@ -49,33 +66,48 @@ pub(super) fn check(old: &Function, new: &Function, said: &Said, shapes: [&Shape
             return Err(format!("block {n} has other parameters"));
         }
         // What is defined in blocks in front of this one.
-        let mut values = [vec![NONE; old.words.len()], vec![NONE; new.words.len()]];
-        let mut lie = Map::default();
-        for (v, x) in names.iter().enumerate() {
-            let [before, after] = [0, 1].map(|k| homes[k].get(v).copied().flatten());
-            let (Some(before), Some(after)) = (before, after) else { continue };
-            let given = o != before || was.params.contains(&(v as Value)) || old.params.contains(&(v as Value));
-            if given && old.words[v] == new.words[v] && shapes[0].dominates(before, o) && shapes[1].dominates(after, n) {
-                values.iter_mut().for_each(|all| all[v] = *x);
+        let mut all = values_of(was);
+        // A block on one of its edges may ask for more than it does itself.
+        all.extend(values_of(is));
+        for k in [0, 1] {
+            for v in all.iter().copied() {
+                if v as usize >= values[k].len() {
+                    continue;
+                }
+                let given = |home: [Option<u32>; 2]| {
+                    let [Some(before), Some(after)] = home else { return false };
+                    let first = o != before || was.params.contains(&v) || old.params.contains(&v);
+                    first
+                        && old.words[v as usize] == new.words[v as usize]
+                        && shapes[0].dominates(before, o)
+                        && shapes[1].dominates(after, n)
+                };
+                values[k][v as usize] = match names.get(v as usize) {
+                    Some(x) if given([0, 1].map(|k| homes[k].get(v as usize).copied().flatten())) => *x,
+                    None if held.contains(&v) && homes[1][v as usize].is_some_and(|home| home != n && shapes[1].dominates(home, n)) => {
+                        fixed.held
+                    }
+                    _ => NONE,
+                };
             }
-        }
-        for v in &held {
-            if homes[1][*v as usize].is_some_and(|home| home != n && shapes[1].dominates(home, n)) {
-                values[1][*v as usize] = fixed.held;
-            }
-        }
-        for (v, ends) in said.loads.iter().filter(|(v, _)| homes[0][*v as usize] != Some(o)) {
-            lie.insert(names[*v as usize], *ends);
-        }
-        for (v, ends) in old.params.iter().zip(&said.params) {
-            lie.insert(names[*v as usize], *ends);
         }
         let around = Around { memory: t.leaf(), size: t.leaf(), own: t.leaf() };
-        let mut b = Block { t: &mut t, fixed: &fixed, values, around: [around; 2], good: Vec::new(), divided: Vec::new(), lie };
+        let mut b = Block {
+            t: &mut t,
+            fixed: &fixed,
+            values: &mut values,
+            around: [around; 2],
+            good: Vec::new(),
+            divided: Vec::new(),
+            lie: &mut lie,
+        };
         b.insts([old, new], [o, n], said, &mut broken)?;
         // Those that both define are the same, if somebody asks for them elsewhere.
         for v in was.insts.iter().flat_map(|i| i.results.iter()) {
             let (x, y) = (b.values[0][*v as usize], b.values[1].get(*v as usize).copied().unwrap_or(NONE));
+            if x == NONE {
+                return Err(format!("value {v} is not known here"));
+            }
             if y != NONE && x != y {
                 return Err(format!("value {v} is {}", b.t.unlike(x, y)));
             }
@@ -89,15 +121,20 @@ pub(super) fn check(old: &Function, new: &Function, said: &Said, shapes: [&Shape
             return Err(format!("block {n} defines what another one did"));
         }
         for (e, was) in b.end([&was.end, &is.end], said, &mut broken)? {
-            // A block on the edge does nothing.
+            // A block on the edge does nothing but pass on what the edge did.
             let mut to = e;
             for _ in 0..new.blocks.len() {
-                match &new.blocks[to.to as usize] {
-                    one if one.insts.is_empty() && one.params.is_empty() && twin[to.to as usize].is_none() && to.args.is_empty() => {
-                        match &one.end {
-                            End::Jump(next) if !same_block(old, was.to) => to = next,
-                            _ => break,
-                        }
+                let one = &new.blocks[to.to as usize];
+                let stays = said.was.get(to.to as usize).map_or_else(|| same_block(old, was.to), |w| *w == Was::Block(was.to));
+                match &one.end {
+                    End::Jump(next)
+                        if !stays
+                            && twin[to.to as usize].is_none()
+                            && to.args.is_empty()
+                            && one.insts.is_empty()
+                            && one.params.is_empty() =>
+                    {
+                        to = next;
                     }
                     _ => break,
                 }
@@ -125,17 +162,17 @@ fn same_block(old: &Function, b: u32) -> bool {
     b.insts.is_empty() && b.params.is_empty() && matches!(b.end, End::Jump(_))
 }
 
-/// The block that defines each value.
-fn homes(f: &Function) -> Vec<Option<u32>> {
-    let mut home = vec![None; f.words.len()];
-    for (block, b) in f.blocks.iter().zip(0..) {
-        let all = block.params.iter().chain(block.insts.iter().flat_map(|i| i.results.iter()));
-        all.for_each(|v| home[*v as usize] = Some(b));
-    }
-    f.params.iter().for_each(|v| home[*v as usize] = Some(0));
-    home
+/// The values that a block uses or defines.
+fn values_of(b: &crate::Block) -> Vec<Value> {
+    let used = b.insts.iter().flat_map(uses).chain(ends(&b.end)).filter_map(|a| if let Arg::Value(v) = a { Some(v) } else { None });
+    let defined = b.params.iter().chain(b.insts.iter().flat_map(|i| i.results.iter())).copied();
+    let mut all: Vec<Value> = used.chain(defined).collect();
+    all.sort_unstable();
+    all.dedup();
+    all
 }
 
+/// The block that defines each value.
 impl Block<'_> {
     fn arg(&mut self, k: usize, a: &Arg) -> Result<T> {
         match a {
@@ -152,7 +189,7 @@ impl Block<'_> {
         (Sem { t: self.t, wide: &[], fixed: self.fixed, around, apart: &|_, _, _| false }, &self.values[k])
     }
 
-    fn insts(&mut self, f: [&Function; 2], at: [u32; 2], said: &Said, broken: &mut Vec<Promise>) -> Result<()> {
+    fn insts(&mut self, f: [&Function; 2], at: [u32; 2], said: &Said, broken: &mut Kept) -> Result<()> {
         let mut next = [0, 0];
         loop {
             let mut events: [Option<(Event, usize, Did)>; 2] = [None, None];
@@ -200,8 +237,8 @@ impl Block<'_> {
             }
             for (k, (a, b)) in was.results.iter().zip(is.results.iter()).enumerate() {
                 let x = self.t.leaf();
-                if let Some(ends) = known.and_then(|(_, _, results)| results.get(k)) {
-                    self.lie.insert(x, *ends);
+                if let Some((g, ends)) = known.and_then(|(g, _, results)| Some((*g, results.get(k)?))) {
+                    self.lie.insert(x, (*ends, Some(Promise::Result(g, k as u32, super::End::Least))));
                 }
                 self.values[0][*a as usize] = x;
                 self.values[1][*b as usize] = x;
@@ -225,10 +262,10 @@ impl Block<'_> {
                 return Err(format!("it reads or writes {n} bytes at {}, which it did not before", self.t.show(at)));
             }
         }
-        if let Some(by) = did.divides_by {
+        if let Some(holds) = did.needs {
             if k == 0 {
-                self.divided.push(by);
-            } else if !self.divided.contains(&by) && self.t.is_constant(by).is_none_or(|k| k == 0) {
+                self.divided.push(holds);
+            } else if !self.divided.contains(&holds) && self.t.is_constant(holds).is_none_or(|k| k == 0) {
                 return Err("it divides by something else".into());
             }
         }
@@ -246,20 +283,24 @@ impl Block<'_> {
         all: impl Iterator<Item = &'v T>,
         ends: &[Ends],
         what: impl Fn(u32, super::End) -> Promise,
-        broken: &mut Vec<Promise>,
+        broken: &mut Kept,
     ) {
         for ((x, e), k) in all.zip(ends).zip(0..) {
-            let lies = self.t.is_constant(*x).map(|k| (k as i64, k as i64)).or_else(|| self.lie.get(x).copied());
+            let lies = self.t.is_constant(*x).map(|k| ((k as i64, k as i64), None)).or_else(|| self.lie.get(x).copied());
             for (end, (lo, hi)) in ends_of(*e) {
-                if !lies.is_some_and(|(from, to)| lo <= from && to <= hi) && !broken.contains(&what(k, end)) {
-                    broken.push(what(k, end));
+                let p = what(k, end);
+                match lies.filter(|((from, to), _)| lo <= *from && *to <= hi) {
+                    Some((_, None)) => {}
+                    Some((_, Some(by))) => broken.given.push((p, vec![by])),
+                    None if broken.broken.contains(&p) => {}
+                    None => broken.broken.push(p),
                 }
             }
         }
     }
 
     /// The edges, each of the new graph with that of the old one.
-    fn end<'e>(&mut self, ends: [&'e End; 2], said: &Said, broken: &mut Vec<Promise>) -> Result<Vec<(&'e Edge, &'e Edge)>> {
+    fn end<'e>(&mut self, ends: [&'e End; 2], said: &Said, broken: &mut Kept) -> Result<Vec<(&'e Edge, &'e Edge)>> {
         let mut asked = [Vec::new(), Vec::new()];
         for k in [0, 1] {
             match ends[k] {

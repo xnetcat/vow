@@ -1,0 +1,23 @@
+proc f(a: i64, b: i64) -> i64 {
+  if a < b {
+    io.print_i64(1);
+    let x = a *% 77;
+    io.print_i64(x);
+    x
+  } else {
+    io.print_i64(2);
+    let y = a *% 77;
+    io.print_i64(y);
+    y
+  }
+}
+proc all(n: i64) {
+  if n < 6 {
+    io.print_i64(f(n * 3, n * n));
+    all(n + 1)
+  }
+}
+proc main() -> i64 {
+  all(0);
+  0
+}

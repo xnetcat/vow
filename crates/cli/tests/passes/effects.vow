@@ -1,0 +1,21 @@
+proc fill(n: i64, a: Array(i64, n), i: i64, k: i64) -> Array(i64, n) {
+  if k <= 0 {
+    a
+  } else {
+    let a = if i in 0..n { Array.set(a, i, k * 11) } else { a };
+    let a = fill(a, i + 1, k - 1);
+    if i + 2 in 0..n { Array.set(a, i + 2, a[i + 2] +% k) } else { a }
+  }
+}
+proc main() -> i64 {
+  let a = Array.new(8, 5);
+  io.print_i64(a[2]);
+  let a = fill(a, 0, 6);
+  io.print_i64(a[2]);
+  io.print_i64(a[3]);
+  let a = fill(a, 2, 3);
+  io.print_i64(a[2]);
+  io.print_i64(a[3] +% a[4]);
+  Array.drop(a);
+  0
+}

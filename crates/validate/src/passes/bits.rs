@@ -15,6 +15,8 @@ type Form = Vec<(Vec<(T, u32)>, u64)>;
 const MOST: usize = 64;
 /// Terms that are deeper stay as they are.
 const DEEP: u32 = 400;
+/// What the forms of one term take, in terms that are looked at.
+const SLOW: usize = 8;
 
 #[derive(Default)]
 pub(crate) struct Bits<'a> {
@@ -47,7 +49,7 @@ impl<'a> Bits<'a> {
     }
 
     fn one(&mut self, t: &mut Terms, x: T, deep: u32) -> T {
-        if x == NONE || deep == 0 || matches!(t.node(x), Node::Const(_) | Node::Leaf(_) | Node::Store(..)) {
+        if x == NONE || deep == 0 || t.is_tired() || matches!(t.node(x), Node::Const(_) | Node::Leaf(_) | Node::Store(..)) {
             return x;
         }
         if let Some(y) = self.one.get(&x) {
@@ -61,12 +63,12 @@ impl<'a> Bits<'a> {
 
     fn name(&mut self, t: &mut Terms, form: Form) -> T {
         match &form[..] {
-            [] => return ZERO,
-            [(all, k)] if all.is_empty() => return t.constant(*k),
+            [] => return rule!(ZERO),
+            [(all, k)] if all.is_empty() => return rule!(t.constant(*k)),
             [(all, mask)] => {
                 if let [(x, 0)] = all[..] {
                     if self.ones(t, x) & !mask == 0 {
-                        return x;
+                        return rule!(x);
                     }
                 }
             }
@@ -90,7 +92,7 @@ impl<'a> Bits<'a> {
     }
 
     fn form(&mut self, t: &mut Terms, x: T, deep: u32) -> Form {
-        if deep == 0 {
+        if deep == 0 || t.is_tired() {
             return self.itself(t, x);
         }
         if let Some(f) = self.forms.get(&x) {
@@ -105,29 +107,29 @@ impl<'a> Bits<'a> {
                 match (op, k) {
                     (Op::Xor, _) => {
                         let (a, b) = (self.form(t, a, deep), self.form(t, b, deep));
-                        either(&[&a, &b])
+                        rule!(either(&[&a, &b]))
                     }
                     (Op::And, _) => {
                         let (a, b) = (self.form(t, a, deep), self.form(t, b, deep));
-                        both(&a, &b)
+                        rule!(both(&a, &b))
                     }
                     (Op::Or, _) => {
                         let (a, b) = (self.form(t, a, deep), self.form(t, b, deep));
-                        both(&a, &b).and_then(|c| either(&[&a, &b, &c]))
+                        rule!(both(&a, &b).and_then(|c| either(&[&a, &b, &c])))
                     }
-                    (Op::Rotate, Some(k)) => Some(rotated(&self.form(t, a, deep), k, u64::MAX)),
-                    (Op::ShrU, Some(k)) => Some(rotated(&self.form(t, a, deep), 64 - k, low(64 - k))),
+                    (Op::Rotate, Some(k)) => rule!(Some(rotated(&self.form(t, a, deep), k, u64::MAX))),
+                    (Op::ShrU, Some(k)) => rule!(Some(rotated(&self.form(t, a, deep), 64 - k, low(64 - k)))),
                     // The bits that come from its sign are bits of it itself.
                     (Op::ShrS, Some(k)) => {
                         let rest = rotated(&self.form(t, a, deep), 64 - k, low(64 - k));
                         let all = self.apart(t, x, deep);
-                        either(&[&rest, &rotated(&all, 0, !low(64 - k))])
+                        rule!(either(&[&rest, &rotated(&all, 0, !low(64 - k))]))
                     }
                     (Op::Signed(n), _) => {
                         let n = u32::from(n);
                         let rest = rotated(&self.form(t, a, deep), 0, low(n));
                         let all = self.apart(t, x, deep);
-                        either(&[&rest, &rotated(&all, 0, !low(n))])
+                        rule!(either(&[&rest, &rotated(&all, 0, !low(n))]))
                     }
                     _ => None,
                 }
@@ -136,7 +138,7 @@ impl<'a> Bits<'a> {
             // Its sign is none.
             Node::In(a, 0, HALF) => {
                 let sign = rotated(&self.form(t, a, deep), 1, 1);
-                either(&[&sign, &constant(1)])
+                rule!(either(&[&sign, &constant(1)]))
             }
             Node::In(..) | Node::Load(..) => None,
         };
@@ -150,6 +152,7 @@ impl<'a> Bits<'a> {
         let y = match t.node(x) {
             Node::Const(_) | Node::Leaf(_) | Node::Store(..) => x,
             Node::Op(op, args) => {
+                t.works(SLOW);
                 let new = args.map(|a| self.one(t, a, deep));
                 if new == args {
                     x
@@ -175,6 +178,7 @@ impl<'a> Bits<'a> {
                         continue;
                     }
                     // Nothing of it is on top of something else, so it is the sum of its fields.
+                    rule!();
                     for (all, mask) in f {
                         if all.is_empty() {
                             k = k.wrapping_add(mask.wrapping_mul(by));
@@ -213,7 +217,7 @@ impl<'a> Bits<'a> {
             let Node::Op(Op::ShrU, [x, k, _]) = t.node(p) else { unreachable!("it was one") };
             let up = 64 - t.is_constant(k).expect("it was a constant") as u32;
             parts.retain(|part| *part != (x, by << up));
-            all.push((rotated(&self.form(t, x, deep), up, u64::MAX), by));
+            all.push((rule!(rotated(&self.form(t, x, deep), up, u64::MAX)), by));
         }
         for (p, by) in parts {
             all.push((self.form(t, p, deep), by));
@@ -227,10 +231,10 @@ impl<'a> Bits<'a> {
         let parts = self.parts(t, sum.parts(), deep);
         match &parts[..] {
             // `k - x`, where all bits of `x` are some of `k`.
-            [(f, u64::MAX)] if ones(f) & !sum.k == 0 => return either(&[f, &constant(sum.k)]),
+            [(f, u64::MAX)] if ones(f) & !sum.k == 0 => return rule!(either(&[f, &constant(sum.k)])),
             // `x - y`, where they are some of `x`.
             [(f, u64::MAX), (g, 1)] | [(g, 1), (f, u64::MAX)] if sum.k == 0 => {
-                return both(f, g).filter(|c| c == f).and_then(|_| either(&[f, g]));
+                return rule!(both(f, g).filter(|c| c == f).and_then(|_| either(&[f, g])));
             }
             _ => {}
         }
@@ -240,6 +244,7 @@ impl<'a> Bits<'a> {
             // `k - x` again.
             let bits = ones(f).checked_shl(by.trailing_zeros()).unwrap_or(0);
             if by.wrapping_neg().is_power_of_two() && bits & !k == 0 {
+                rule!();
                 k &= !bits;
                 all.push(either(&[&rotated(f, by.trailing_zeros(), bits), &constant(bits)])?);
                 continue;
@@ -258,7 +263,7 @@ impl<'a> Bits<'a> {
             }
             taken |= bits;
         }
-        either(&all.iter().collect::<Vec<_>>())
+        rule!(either(&all.iter().collect::<Vec<_>>()))
     }
 
     /// The names of forms, in the order in which they were made.

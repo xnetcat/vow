@@ -2829,6 +2829,12 @@ struct Linear {
     c: i64,
 }
 
+/// For the mistake of this name: a multiplier of more than 64 bits whose low word is a positive number, which is taken for a negative one.
+fn low_word(d: i64) -> Option<(i64, u8)> {
+    let m = |s: u8| (1u128 << (64 + s)) / d.max(1) as u128 + 1;
+    (1..20).map(|s| (m(s), s)).find(|(m, _)| d > 2 && m >> 64 == 1 && *m as i64 > 0).map(|(m, s)| (m as i64, s))
+}
+
 impl Lower<'_> {
     /// `x` and `k` if `a` and `b` are `x << k` and `x >> (64 - k)` (unsigned), in either order: their
     /// bits do not overlap, so their `or`, `xor` and sum are the rotation of `x` by `k`.
@@ -2966,9 +2972,11 @@ impl Lower<'_> {
         if !self.mul_high {
             return self.out.push(Inst::Div { rem, dst, a: n, b: Op::I(d) });
         }
-        let (m, s) = magic(d);
+        let (mut m, mut s) = magic(d);
+        let low = if slip!(LowWord) { low_word(d) } else { None };
+        (m, s) = low.unwrap_or((m, s));
         let mut q = self.emit(|dst| Inst::MulHi { dst, a: n, k: m });
-        if d > 0 && m < 0 {
+        if d > 0 && (m < 0 || low.is_some()) {
             q = self.add(q, n);
         } else if d < 0 && m > 0 {
             q = self.bin(Sub, q, n);

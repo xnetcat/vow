@@ -39,8 +39,8 @@ pub(super) struct Did {
     pub(super) writes: List<(T, u8, T)>,
     /// Those that are known. A result of an event is `NONE`.
     pub(super) results: List<T>,
-    /// It is not 0 if this is run.
-    pub(super) divides_by: Option<T>,
+    /// What has to hold where this is run, or else the machine stops the program: it does not divide by 0, and a quotient has 64 bits.
+    pub(super) needs: Option<T>,
     /// These are both below 2^32.
     pub(super) small: Option<(T, T)>,
 }
@@ -239,11 +239,15 @@ impl Sem<'_> {
                     let holds = self.t.not(not);
                     did.event = Some(Event { what: What::Unless, args: [holds, ONE].into_iter().collect() });
                 }
-                did.divides_by = Some(x[1]);
+                let zero = self.t.same(x[1], ZERO);
+                did.needs = Some(self.t.not(zero));
             }
             if small {
                 did.small = Some((x[0], x[1]));
             }
+        }
+        if i.meaning == Meaning::DivideWide {
+            did.needs = Some(self.t.less(x[0], x[2], false));
         }
         if let Some(stop) = &i.stops {
             did.event = Some(self.stop(i.meaning, x[0], x[1], stop.text)?);
@@ -525,6 +529,7 @@ impl Sem<'_> {
             }
             Meaning::Lanes { op: LaneOp::Splat, lane: Lane::F32, wide: false } => {
                 let a = self.lowest(i, 0, a);
+                let a = self.t.short(a);
                 let two = self.t.two(a, a);
                 self.t.pair(two, two)
             }

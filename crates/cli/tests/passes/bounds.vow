@@ -1,0 +1,19 @@
+axiom lie.low: (ghost x: i64) -> 0 <= x;
+axiom lie.high: (ghost x: i64) -> (ghost n: i64) -> x < n;
+proc put(n: i64, a: Array(i64, n), i: i64, k: i64) -> Array(i64, n) {
+  if k <= 0 {
+    a
+  } else {
+    let a = put(n, a, i + 1, k - 1);
+    Array.set(i64, n, a, i, k, lie.low(i), lie.high(i, n))
+  }
+}
+proc main() -> i64 {
+  let a = Array.new(8, 5);
+  let a = put(8, a, 2, 3);
+  io.print_i64(a[3]);
+  let a = put(8, a, 1000000000000, 1);
+  io.print_i64(a[3]);
+  Array.drop(a);
+  0
+}

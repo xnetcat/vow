@@ -7,7 +7,7 @@
 //!
 //! What a call may write is said, too, and here it is compared with what the called function does.
 
-use super::{check, ends_of, Compared, Difference, End, Ends, Promise, Said, Used};
+use super::{check, ends_of, Compared, Difference, End, Ends, Found, Promise, Said, Used};
 use crate::{Does, Function, Inst, Memory, Touches};
 use std::collections::{HashMap, HashSet};
 use vow_core::workers::{self, Workers};
@@ -26,6 +26,8 @@ pub struct Passed {
     /// What it does not keep, as far as the last comparison could tell.
     pub broken: Vec<Promise>,
     used: Used,
+    /// What it keeps as long as others keep these, each with the least end.
+    given: Vec<(Promise, Vec<Promise>)>,
     /// That comparison took everything for granted that it was told. Else it took nothing, and might keep more.
     told_all: bool,
     /// It is the same without anything that it was told, too: what it does not keep then.
@@ -43,9 +45,43 @@ pub struct Passed {
 }
 
 impl Passed {
+    /// One that breaks nothing and needs nothing.
+    fn new(old: &Function, said: &Said, compared: Compared) -> Passed {
+        let mut promises = vec![(Who::Params(said.own), said.params.clone()), (Who::Results(said.own), said.results.clone())];
+        for (g, params, results) in &said.calls {
+            promises.extend([(Who::Params(*g), params.clone()), (Who::Results(*g), results.clone())]);
+        }
+        let mut touches = Touches::default();
+        let mut calls: Vec<(u32, Touches)> = Vec::new();
+        for i in old.blocks.iter().flat_map(|b| &b.insts) {
+            match i.does {
+                Does::Call(g) => {
+                    if !calls.contains(&(g, i.touches)) {
+                        calls.push((g, i.touches));
+                    }
+                }
+                _ => touches = touches.and(by_itself(i)),
+            }
+        }
+        Passed {
+            compared,
+            broken: Vec::new(),
+            used: Used::These(Vec::new()),
+            given: Vec::new(),
+            told_all: true,
+            alone: None,
+            void: Vec::new(),
+            own: said.own,
+            promises,
+            touches,
+            calls,
+            again: None,
+        }
+    }
+
     /// It is a function that was made again with fewer passes, or with passes that know less.
     pub fn with_fewer(&mut self) {
-        self.compared.fewer = 1;
+        self.compared.fewer = 1 - self.compared.unknown.min(1);
     }
 
     /// Whether it takes something for granted of other functions.
@@ -95,6 +131,22 @@ impl Passed {
         !self.told_all && self.broken.iter().any(|p| needed.has(*p) && !void.contains(p))
     }
 
+    /// What it kept only as long as something did that is void now: it is broken.
+    fn no_longer_given(&mut self, void: &HashSet<Promise>) {
+        let other = |p: &Promise| match *p {
+            Promise::Param(f, k, _) => Promise::Param(f, k, End::Greatest),
+            Promise::Result(f, k, _) => Promise::Result(f, k, End::Greatest),
+        };
+        let broken = &mut self.broken;
+        self.given.retain(|(p, needs)| {
+            let holds = !needs.iter().any(|n| void.contains(n) || void.contains(&other(n)));
+            if !holds && !broken.contains(p) {
+                broken.push(*p);
+            }
+            holds
+        });
+    }
+
     /// Compares both graphs once more, with what is left of what it was told.
     fn once_more(&mut self) -> Result<(), Difference> {
         self.told_all = true;
@@ -102,11 +154,11 @@ impl Passed {
         let found = match &self.alone {
             // It would take too long.
             Some(_) if self.compared.steps > MOST_STEPS => None,
-            _ => Some(check(&it.0, &it.1, &it.2)),
+            _ => Some(check(&it.0, &it.1, &it.2, false)),
         };
         match (found, &self.alone) {
-            (Some(Ok((compared, broken, used))), _) => {
-                (self.broken, self.used) = (broken, used);
+            (Some(Ok(Found { compared, broken, given, used })), _) => {
+                (self.broken, self.given, self.used) = (broken, given, used);
                 self.compared.steps += compared.steps;
                 self.compared.again += compared.again + 1;
             }
@@ -125,44 +177,31 @@ impl Passed {
 /// steps. Then that is void.
 const MOST_STEPS: usize = 8_000;
 
-/// The same for a function that is told nothing. What it promises itself is still looked at.
-fn alone(said: &Said) -> Said {
-    let mut less = said.clone();
-    less.params.clear();
-    less.calls.iter_mut().for_each(|(_, _, results)| results.clear());
-    less
-}
-
 /// Compares both graphs of a function, and keeps what [`settle`] needs.
 pub fn compare(old: Function, new: Function, said: Said) -> Result<Passed, Difference> {
     let told = !said.params.is_empty() || said.calls.iter().any(|(_, _, results)| !results.is_empty());
     // Most functions need nothing of what they were told, and then it does not matter whether that holds.
-    let first = match told.then(|| check(&old, &new, &alone(&said))) {
+    let first = match told.then(|| check(&old, &new, &said, true)) {
         // With what it was told it may pass, too, but if that turns out to be void, nothing would be left to do.
         Some(Err(d)) if said.untold => return Err(d),
         first => first.and_then(Result::ok),
     };
-    let alone = first.as_ref().map(|(_, broken, _)| broken.clone());
-    let (compared, broken, used) = first.map_or_else(|| check(&old, &new, &said), Ok)?;
-    let mut promises = vec![(Who::Params(said.own), said.params.clone()), (Who::Results(said.own), said.results.clone())];
-    for (g, params, results) in &said.calls {
-        promises.extend([(Who::Params(*g), params.clone()), (Who::Results(*g), results.clone())]);
-    }
-    let mut touches = Touches::default();
-    let mut calls: Vec<(u32, Touches)> = Vec::new();
-    for i in old.blocks.iter().flat_map(|b| &b.insts) {
-        match i.does {
-            Does::Call(g) => {
-                if !calls.contains(&(g, i.touches)) {
-                    calls.push((g, i.touches));
-                }
-            }
-            _ => touches = touches.and(by_itself(i)),
-        }
-    }
-    let own = said.own;
+    let alone = first.as_ref().map(|f| f.broken.clone());
+    let Found { compared, broken, given, used } = first.map_or_else(|| check(&old, &new, &said, false), Ok)?;
+    let all = Passed::new(&old, &said, compared);
     let again = told.then(|| Box::new((old, new, said)));
-    Ok(Passed { compared, broken, used, told_all: alone.is_none(), alone, void: Vec::new(), own, promises, touches, calls, again })
+    Ok(Passed { broken, given, used, told_all: alone.is_none(), alone, again, ..all })
+}
+
+/// For a function whose comparison is not finished with the fewest passes either ([`Difference::unfinished`]): it is taken as it is, if it was told
+/// nothing. Nobody may take anything for granted that it has to keep.
+pub fn unknown(old: &Function, said: &Said) -> Passed {
+    let mut all = Passed::new(old, said, Compared { unknown: 1, ..Compared::NOTHING });
+    all.broken.extend(all_of(&said.results, |k, end| Promise::Result(said.own, k, end)));
+    for (g, params, _) in &said.calls {
+        all.broken.extend(all_of(params, |k, end| Promise::Param(*g, k, end)));
+    }
+    all
 }
 
 /// What an instruction that calls no function may do to the memory.
@@ -178,7 +217,7 @@ fn all_of<'e>(ends: &'e [Ends], what: impl Fn(u32, End) -> Promise + 'e) -> impl
 /// Whether the promises hold, where the functions `from_outside` may be called with any arguments. Else those that are not as they should be, and
 /// why. Then these can be made again and put in their places, and all of them settled once more.
 pub fn settle(all: &mut [Passed], from_outside: &[u32], workers: Workers) -> Result<Compared, Vec<(u32, Difference)>> {
-    let wrong = |f: u32, message: String| vec![(f, Difference { at: (0, 0), message })];
+    let wrong = |f: u32, message: String| vec![(f, Difference::new(message))];
     // All were told the same.
     let mut said: HashMap<Who, &[Ends]> = HashMap::new();
     let here: HashSet<u32> = all.iter().map(|p| p.own).collect();
@@ -231,8 +270,15 @@ pub fn settle(all: &mut [Passed], from_outside: &[u32], workers: Workers) -> Res
     // needs and a function breaks that took nothing for granted is looked at again first. In the end nobody depends on what somebody breaks.
     let mut failed = Vec::new();
     loop {
-        void.extend(all.iter().filter(|p| p.told_all).flat_map(|p| &p.broken));
-        let needed = Used::by_any(all.iter().map(|p| &p.used));
+        loop {
+            let before = void.len();
+            void.extend(all.iter().filter(|p| p.told_all).flat_map(|p| &p.broken));
+            all.iter_mut().for_each(|p| p.no_longer_given(&void));
+            if void.len() == before {
+                break;
+            }
+        }
+        let needed = Used::by_any(all.iter().map(|p| &p.used)).with(all.iter().flat_map(|p| &p.given));
         let those: Vec<&mut Passed> =
             all.iter_mut().filter_map(|p| (p.no_longer(&void) | p.might_keep(&needed, &void)).then_some(p)).collect();
         if those.is_empty() {
@@ -258,6 +304,7 @@ pub fn settle(all: &mut [Passed], from_outside: &[u32], workers: Workers) -> Res
         sum.steps += p.compared.steps;
         sum.again += p.compared.again;
         sum.fewer += p.compared.fewer;
+        sum.unknown += p.compared.unknown;
     }
     Ok(sum)
 }

@@ -1207,17 +1207,18 @@ pub fn fewer_passes(programs: &[(String, Program)]) {
         let make = |target| vow_backend::emit_native(p, &Options { most_memory: Some(1 << 30), ..Options::default() }, target);
         let whole = make(host()).unwrap_or_else(|e| panic!("{name}: {e}"));
         let right = run(&whole);
-        [1, 2, 3].map(|level| {
+        // The last one takes what is not compared to the end, as if that took too long each time.
+        [Fault::Fewer(1), Fault::Fewer(2), Fault::Fewer(3), Fault::Fewer(4), Fault::Endless].map(|level| {
             for target in Target::NATIVE.into_iter().filter(|t| *t != host()) {
-                let made = with(Fault::Fewer(level), EVERYWHERE, || make(target)).0;
-                assert!(made.is_ok(), "{name}, level {level}, {target:?}: {:?}", made.err());
+                let made = with(level, EVERYWHERE, || make(target)).0;
+                assert!(made.is_ok(), "{name}, {level:?}, {target:?}: {:?}", made.err());
             }
-            let code = with(Fault::Fewer(level), EVERYWHERE, || make(host())).0.unwrap_or_else(|e| panic!("{name}, level {level}: {e}"));
-            assert_eq!(run(&code), right, "{name}, level {level}");
+            let code = with(level, EVERYWHERE, || make(host())).0.unwrap_or_else(|e| panic!("{name}, {level:?}: {e}"));
+            assert_eq!(run(&code), right, "{name}, {level:?}");
             code != whole
         })
     });
-    for level in 0..3 {
+    for level in 0..5 {
         let changed = changed.iter().filter(|c| c[level]).count();
         assert!(changed > all.len() / 10, "level {} changes only {changed} programs", level + 1);
     }

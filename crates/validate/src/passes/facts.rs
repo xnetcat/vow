@@ -238,6 +238,9 @@ impl Facts {
         if let Some(k) = t.is_constant(x) {
             return Span::one(k);
         }
+        if t.is_tired() {
+            return ALL;
+        }
         let left = self.left.get().saturating_sub(1);
         self.left.set(left);
         let made = if left == 0 { Span::up_to(t.ones(x)) } else { self.made(t, x, deep) };
@@ -261,44 +264,40 @@ impl Facts {
         let Some(deep) = deep.checked_sub(1) else { return ones };
         let of = |x: T| self.span_of(t, x, deep);
         let s = match t.node(x) {
-            Node::Off(b, k) => of(b).plus(Span::one(k)),
-            Node::Plus(ZERO, x, by) => of(x).times(by),
+            Node::Off(b, k) => rule!(of(b).plus(Span::one(k))),
+            Node::Plus(ZERO, x, by) => rule!(of(x).times(by)),
             Node::Plus(rest, y, by) => {
                 // Its parts say no more, and in a row of divisions each of them is in the one before it twice.
                 if let Some(rest) = self.rest(t, x, deep) {
-                    return rest.meet(ones).unwrap_or(ones);
+                    return rule!(rest.meet(ones).unwrap_or(ones));
                 }
                 let sum = of(rest).plus(of(y).times(by));
                 let more = self.difference(t, x, deep).or_else(|| self.mended(t, x, deep));
-                more.and_then(|m| m.meet(sum)).unwrap_or(sum)
+                rule!(more.and_then(|m| m.meet(sum)).unwrap_or(sum))
             }
             Node::Op(Op::And, [a, b, _]) => match t.is_constant(b) {
                 // Of a number below a mask of the lowest bits that is it.
-                Some(m) if m & m.wrapping_add(1) == 0 && of(a).within(Span::up_to(m)) => of(a),
+                Some(m) if m & m.wrapping_add(1) == 0 && of(a).within(Span::up_to(m)) => rule!(of(a)),
                 _ => ones,
             },
             Node::Op(Op::ShrU, [a, k, _]) => match t.is_constant(k) {
                 Some(k) => {
                     let (lo, hi) = of(a).unsigned();
-                    Span { lo: lo >> (k & 63), more: (hi >> (k & 63)) - (lo >> (k & 63)) }
+                    rule!(Span { lo: lo >> (k & 63), more: (hi >> (k & 63)) - (lo >> (k & 63)) })
                 }
-                None => Span::up_to(of(a).unsigned().1),
+                None => rule!(Span::up_to(of(a).unsigned().1)),
             },
             Node::Op(Op::ShrS, [a, k, _]) => {
                 let (lo, hi) = of(a).signed();
                 let k = t.is_constant(k).map_or(0, |k| k & 63);
                 let (lo, hi) = if k == 0 { (lo.min(0), hi.max(-1)) } else { (lo >> k, hi >> k) };
-                Span { lo: lo as u64, more: hi.wrapping_sub(lo) as u64 }
+                rule!(Span { lo: lo as u64, more: hi.wrapping_sub(lo) as u64 })
             }
             Node::Op(Op::Signed(n), [a, ..]) => {
                 let half = 1u64 << (n - 1);
                 let all = Span { lo: half.wrapping_neg(), more: low(n.into()) };
                 let of = of(a);
-                if of.within(all) {
-                    of
-                } else {
-                    all
-                }
+                rule!(if of.within(all) { of } else { all })
             }
             Node::Op(Op::Div, [a, b, _]) => {
                 let ((lo, hi), (from, to)) = (of(a).signed(), of(b).signed());
@@ -306,30 +305,30 @@ impl Facts {
                     Some(d) if d != 0 && d != -1 => {
                         let (x, y) = (lo / d, hi / d);
                         let (x, y) = (x.min(y), x.max(y));
-                        Span { lo: x as u64, more: y.wrapping_sub(x) as u64 }
+                        rule!(Span { lo: x as u64, more: y.wrapping_sub(x) as u64 })
                     }
                     // Nothing divides by 0.
-                    _ if lo >= 0 && from >= 0 => Span { lo: (lo / to.max(1)) as u64, more: (hi - lo / to.max(1)) as u64 },
+                    _ if lo >= 0 && from >= 0 => rule!(Span { lo: (lo / to.max(1)) as u64, more: (hi - lo / to.max(1)) as u64 }),
                     _ => ALL,
                 }
             }
             Node::Op(Op::Choose, [q, a, b]) => {
                 let (x, y) = (self.chosen(t, q, true, a, deep), self.chosen(t, q, false, b, deep));
-                x.join(y)
+                rule!(x.join(y))
             }
             Node::Op(Op::HighS, [a, b, _]) => {
                 let ((a, b), (c, d)) = (of(a).signed(), of(b).signed());
                 let all = [(a, c), (a, d), (b, c), (b, d)].map(|(x, y)| ((i128::from(x) * i128::from(y)) >> 64) as i64);
                 let (lo, hi) = all.iter().fold((i64::MAX, i64::MIN), |(lo, hi), x| (lo.min(*x), hi.max(*x)));
-                Span { lo: lo as u64, more: hi.wrapping_sub(lo) as u64 }
+                rule!(Span { lo: lo as u64, more: hi.wrapping_sub(lo) as u64 })
             }
-            Node::Op(Op::Zeros, [a, ..]) => Span::up_to(if of(a).has(0) { 64 } else { 63 }),
+            Node::Op(Op::Zeros, [a, ..]) => rule!(Span::up_to(if of(a).has(0) { 64 } else { 63 })),
             Node::Op(Op::Mul, [a, b, _]) => {
                 let ((a, b), (c, d)) = (of(a).signed(), of(b).signed());
                 let all = [(a, c), (a, d), (b, c), (b, d)].map(|(x, y)| i128::from(x) * i128::from(y));
                 let (lo, hi) = all.iter().fold((i128::MAX, i128::MIN), |(lo, hi), x| (lo.min(*x), hi.max(*x)));
                 if lo >= i64::MIN.into() && hi <= i64::MAX.into() {
-                    Span { lo: lo as i64 as u64, more: (hi - lo) as u64 }
+                    rule!(Span { lo: lo as i64 as u64, more: (hi - lo) as u64 })
                 } else {
                     ALL
                 }
@@ -342,9 +341,6 @@ impl Facts {
     /// `x` where `q` is this.
     fn chosen(&self, t: &Terms, q: T, holds: bool, x: T, deep: u32) -> Span {
         let is = self.span_of(t, x, deep);
-        if let Some(q) = not(t, q) {
-            return self.chosen(t, q, !holds, x, deep);
-        }
         let more = match t.node(q) {
             Node::In(y, lo, len) => {
                 let (y, j) = t.split(y);
@@ -352,8 +348,8 @@ impl Facts {
                 let s = Span { lo: s.lo.wrapping_sub(j), more: s.more };
                 let sum = t.sum_of(x);
                 match sum.parts() {
-                    _ if t.split(x).0 == y => Some(s.plus(Span::one(sum.k))),
-                    [(b, by)] if *b == y => Some(s.times(*by).plus(Span::one(sum.k))),
+                    _ if t.split(x).0 == y => rule!(Some(s.plus(Span::one(sum.k)))),
+                    [(b, by)] if *b == y => rule!(Some(s.times(*by).plus(Span::one(sum.k)))),
                     _ => None,
                 }
             }
@@ -361,9 +357,9 @@ impl Facts {
                 let ((lo, hi), by) = (self.span_of(t, if x == a { b } else { a }, deep).signed(), i128::from(holds));
                 // The lower one of them is below the other one.
                 if (x == a) == holds {
-                    Span::signed_from(i64::MIN.into(), i128::from(hi) - by)
+                    rule!(Span::signed_from(i64::MIN.into(), i128::from(hi) - by))
                 } else {
-                    Span::signed_from(i128::from(lo) + by, i64::MAX.into())
+                    rule!(Span::signed_from(i128::from(lo) + by, i64::MAX.into()))
                 }
             }
             _ => None,
@@ -380,12 +376,12 @@ impl Facts {
             Node::Op(Op::Div, [n, d, _]) => {
                 let d = t.is_constant(d)? as i64;
                 let times = (by as i64).checked_div(d).filter(|k| *k != 0 && k.checked_mul(d) == Some(by as i64))?;
-                Some((n, d.unsigned_abs() - 1, times.wrapping_neg() as u64))
+                rule!(Some((n, d.unsigned_abs() - 1, times.wrapping_neg() as u64)))
             }
             Node::Op(Op::Mul, [a, b, _]) if by == u64::MAX => [(a, b), (b, a)].into_iter().find_map(|(q, d)| match t.node(q) {
                 Node::Op(Op::Div, [n, by, _]) if by == d => {
                     let (lo, hi) = signed(d);
-                    Some((n, lo.unsigned_abs().max(hi.unsigned_abs()).max(1) - 1, 1))
+                    rule!(Some((n, lo.unsigned_abs().max(hi.unsigned_abs()).max(1) - 1, 1)))
                 }
                 _ => None,
             }),
@@ -425,8 +421,8 @@ impl Facts {
             let yes = is.meet(yes).map(|y| y.plus(Span::one(k.wrapping_add(by))));
             let no = is.meet(no).map(|n| n.plus(Span::one(k)));
             match (yes, no) {
-                (Some(yes), Some(no)) => Some(yes.join(no)),
-                (one, other) => one.or(other),
+                (Some(yes), Some(no)) => rule!(Some(yes.join(no))),
+                (one, other) => rule!(one.or(other)),
             }
         })
     }
@@ -442,7 +438,7 @@ impl Facts {
         let half = 1i128 << 64;
         let (most, least) = (most.unwrap_or(half), -least.unwrap_or(half));
         let more = u64::try_from(most - least).ok()?;
-        Some(Span { lo: least as u64, more }.plus(Span::one(s.k)))
+        rule!(Some(Span { lo: least as u64, more }.plus(Span::one(s.k))))
     }
 
     // -----------------------------------------------------------------------------------
@@ -466,12 +462,13 @@ impl Facts {
             if j == k {
                 better(0);
             } else if self.no_wrap(t, x, j, deep) && self.no_wrap(t, x, k, deep) {
-                better(wide(j) - wide(k));
+                rule!(better(wide(j) - wide(k)));
             }
             return best;
         }
-        let (Some(far), Some(deep)) = (far.checked_sub(1), deep.checked_sub(1)) else { return None };
+        let (Some(far), Some(deep), false) = (far.checked_sub(1), deep.checked_sub(1), t.is_tired()) else { return None };
         for f in self.at_most.get(&x).into_iter().flatten() {
+            t.works(1);
             // `x + j` is this much over `x + f.j`.
             let first = if f.j == j {
                 0
@@ -481,7 +478,7 @@ impl Facts {
                 continue;
             };
             if let Some(n) = self.over(t, (f.y, f.k), (y, k), far, deep) {
-                better(first + i128::from(f.c) + n);
+                rule!(better(first + i128::from(f.c) + n));
             }
         }
         best
@@ -493,7 +490,7 @@ impl Facts {
         if i128::from(hi) <= i128::from(lo) + c {
             return true;
         }
-        self.over(t, t.split(x), t.split(y), CHAIN, DEEP).is_some_and(|n| n <= c)
+        rule!(self.over(t, t.split(x), t.split(y), CHAIN, DEEP).is_some_and(|n| n <= c))
     }
 
     /// What `question` is, which is 1 or 0.
@@ -503,28 +500,28 @@ impl Facts {
 
     fn decide_at(&self, t: &Terms, q: T, deep: u32) -> Option<bool> {
         if let Some(k) = t.is_constant(q) {
-            return Some(k != 0);
+            return rule!(Some(k != 0));
         }
         if let Some(q) = not(t, q) {
-            return self.decide_at(t, q, deep).map(|holds| !holds);
+            return rule!(self.decide_at(t, q, deep).map(|holds| !holds));
         }
         if let Some(holds) = self.truth.get(&q) {
-            return Some(*holds);
+            return rule!(Some(*holds));
         }
-        let deep = deep.checked_sub(1)?;
+        let deep = deep.checked_sub(1).filter(|_| !t.is_tired())?;
         match t.node(q) {
             Node::In(x, lo, len) => {
                 let (s, all) = (self.span(t, x), Span { lo, more: len - 1 });
                 if s.within(all) {
-                    return Some(true);
+                    return rule!(Some(true));
                 }
-                s.meet(all).is_none().then_some(false)
+                rule!(s.meet(all).is_none().then_some(false))
             }
             Node::Op(op @ (Op::Less | Op::Below), [a, b, _]) => {
                 if op == Op::Below {
                     let ((lo, hi), (from, to)) = (self.span(t, a).unsigned(), self.span(t, b).unsigned());
                     if hi < from || lo >= to {
-                        return Some(hi < from);
+                        return rule!(Some(hi < from));
                     }
                     // Then the sign makes no difference.
                     let (a, b) = (self.span(t, a), self.span(t, b));
@@ -533,36 +530,36 @@ impl Facts {
                     }
                 }
                 if self.is_at_most(t, a, b, -1) {
-                    return Some(true);
+                    return rule!(Some(true));
                 }
-                self.is_at_most(t, b, a, 0).then_some(false)
+                rule!(self.is_at_most(t, b, a, 0).then_some(false))
             }
             Node::Op(Op::Fits(WholeK(op)), [a, b, _]) => {
                 let ((a, b), (c, d)) = (self.span(t, a).signed(), self.span(t, b).signed());
                 let all = [(a, c), (a, d), (b, c), (b, d)].map(|(x, y)| exact(op, x, y));
                 let is = |x: i128| i64::try_from(x).is_ok();
                 if all.iter().all(|x| is(*x)) {
-                    return Some(true);
+                    return rule!(Some(true));
                 }
                 let (least, most) = (all.iter().min()?, all.iter().max()?);
-                (*least > i64::MAX.into() || *most < i64::MIN.into()).then_some(false)
+                rule!((*least > i64::MAX.into() || *most < i64::MIN.into()).then_some(false))
             }
             Node::Op(Op::And, [a, b, _]) if t.ones(q) == 1 => match (self.decide_at(t, a, deep), self.decide_at(t, b, deep)) {
-                (Some(false), _) | (_, Some(false)) => Some(false),
-                (Some(true), Some(true)) => Some(true),
+                (Some(false), _) | (_, Some(false)) => rule!(Some(false)),
+                (Some(true), Some(true)) => rule!(Some(true)),
                 _ => None,
             },
             Node::Op(Op::Or, [a, b, _]) if t.ones(q) == 1 => match (self.decide_at(t, a, deep), self.decide_at(t, b, deep)) {
-                (Some(true), _) | (_, Some(true)) => Some(true),
-                (Some(false), Some(false)) => Some(false),
+                (Some(true), _) | (_, Some(true)) => rule!(Some(true)),
+                (Some(false), Some(false)) => rule!(Some(false)),
                 _ => None,
             },
             Node::Op(Op::Choose, [c, a, b]) if t.ones(q) == 1 => match self.decide_at(t, c, deep) {
-                Some(true) => self.decide_at(t, a, deep),
-                Some(false) => self.decide_at(t, b, deep),
+                Some(true) => rule!(self.decide_at(t, a, deep)),
+                Some(false) => rule!(self.decide_at(t, b, deep)),
                 None => {
                     let a = self.decide_at(t, a, deep)?;
-                    (self.decide_at(t, b, deep)? == a).then_some(a)
+                    rule!((self.decide_at(t, b, deep)? == a).then_some(a))
                 }
             },
             _ => None,
@@ -591,6 +588,7 @@ impl Facts {
                     let sum = t.sum_of(x);
                     if let [(a, 1), (b, u64::MAX)] | [(b, u64::MAX), (a, 1)] = sum.parts() {
                         let (a, b) = (*a, *b);
+                        rule!();
                         self.set_at_most((a, 0), (b, s.lo), 0);
                         self.set_at_most((b, s.lo), (a, 0), 0);
                     }
@@ -609,7 +607,7 @@ impl Facts {
                     if !self.is_in(t, base, Span { lo: k.wrapping_neg(), more: most }) {
                         return false;
                     }
-                    return self.less(t, a, b, holds);
+                    return rule!(self.less(t, a, b, holds));
                 }
                 true
             }
@@ -641,22 +639,27 @@ impl Facts {
                     }
                 };
                 if op == Whole::Add {
+                    rule!();
                     above(a, (b_lo, b_hi), sum);
                     above(b, (a_lo, a_hi), sum);
                 } else {
-                    above(a, (-b_hi, -b_lo), sum);
+                    rule!(above(a, (-b_hi, -b_lo), sum));
                 }
                 true
             }
-            Node::Op(Op::And, [a, b, _]) if holds && t.ones(a) | t.ones(b) == 1 => self.assume(t, a, true) && self.assume(t, b, true),
-            Node::Op(Op::Or, [a, b, _]) if !holds && t.ones(a) | t.ones(b) == 1 => self.assume(t, a, false) && self.assume(t, b, false),
+            Node::Op(Op::And, [a, b, _]) if holds && t.ones(a) | t.ones(b) == 1 => {
+                rule!(self.assume(t, a, true) && self.assume(t, b, true))
+            }
+            Node::Op(Op::Or, [a, b, _]) if !holds && t.ones(a) | t.ones(b) == 1 => {
+                rule!(self.assume(t, a, false) && self.assume(t, b, false))
+            }
             // One side of it is not what it is.
             Node::Op(Op::Choose, [c, a, b]) if t.ones(q) == 1 => {
                 let (first, second) = (self.decide(t, a), self.decide(t, b));
                 if first == Some(!holds) {
-                    self.assume(t, c, false) && self.assume(t, b, holds)
+                    rule!(self.assume(t, c, false) && self.assume(t, b, holds))
                 } else if second == Some(!holds) {
-                    self.assume(t, c, true) && self.assume(t, a, holds)
+                    rule!(self.assume(t, c, true) && self.assume(t, a, holds))
                 } else {
                     true
                 }
@@ -675,7 +678,7 @@ impl Facts {
         let part = |s: Option<Span>, k: u64| s.map(|s| Span { lo: s.lo.wrapping_sub(k), more: s.more });
         let Some(first) = part(Span::signed_from(i64::MIN.into(), i128::from(hi) - i128::from(by)), x.1) else { return false };
         let Some(second) = part(Span::signed_from(i128::from(lo) + i128::from(by), i64::MAX.into()), y.1) else { return false };
-        self.is_in(t, x.0, first) && self.is_in(t, y.0, second)
+        rule!(self.is_in(t, x.0, first) && self.is_in(t, y.0, second))
     }
 
     fn set_at_most(&mut self, (x, j): (T, u64), (y, k): (T, u64), c: i64) {
@@ -697,7 +700,7 @@ impl Facts {
 
     fn is_in_one(&mut self, t: &Terms, x: T, s: Span) -> bool {
         if let Some(k) = t.is_constant(x) {
-            return s.has(k);
+            return rule!(s.has(k));
         }
         let old = self.inside.get(&x).copied();
         let Some(new) = self.span(t, x).meet(s) else { return false };
@@ -714,8 +717,17 @@ impl Facts {
     /// Whether `n` bytes at `a` and `m` at `b` have none in common, by what is known of how far they are from each other.
     pub(crate) fn apart(&self, t: &mut Terms, (a, n): (T, u8), (b, m): (T, u8)) -> bool {
         let d = t.sub(b, a);
+        // All of it but a constant comes in steps of a power of two, as with the fields of records in an array.
+        let sum = t.sum_of(d);
+        let step = sum.parts().iter().fold(0, |all, (_, by)| all | by).trailing_zeros();
+        if let Some(step) = 1u64.checked_shl(step).filter(|_| !sum.parts().is_empty()) {
+            let from = sum.k & (step - 1);
+            if from >= n.into() && from + u64::from(m) <= step {
+                return rule!(true);
+            }
+        }
         let s = self.span(t, d);
-        s.within(Span { lo: n.into(), more: 0u64.wrapping_sub(m.into()).wrapping_sub(n.into()) })
+        rule!(s.within(Span { lo: n.into(), more: 0u64.wrapping_sub(m.into()).wrapping_sub(n.into()) }))
     }
 
     /// `x`, or if it is a product that is a quotient of the numbers that are possible here, that one.
@@ -725,7 +737,7 @@ impl Facts {
         if let Some(q) = not(t, x) {
             if let Node::In(q, 0, HALF) = t.node(q) {
                 if matches!(t.node(q), Node::Op(Op::Div | Op::ShrU, _)) && self.span(t, q).not_negative() {
-                    return ZERO;
+                    return rule!(ZERO);
                 }
             }
         }
@@ -736,14 +748,14 @@ impl Facts {
                     let d = t.is_constant(d).filter(|d| !matches!(t.node(x), Node::Op(Op::HighS, _)) && *d <= 1 << 31 && k < 32 && *d > 0);
                     if let Some(d) = d.filter(|_| self.span(t, n).not_negative()) {
                         let d = t.constant(d << k);
-                        return t.div(n, d);
+                        return rule!(t.div(n, d));
                     }
                 }
-                t.unsigned_quotient(x, &most).unwrap_or(x)
+                rule!(t.unsigned_quotient(x, &most).unwrap_or(x))
             }
             Node::Op(Op::Div, [a, b, _]) if self.span(t, a).not_negative() => match t.is_constant(b) {
-                Some(d) if d.is_power_of_two() => t.shr_const(a, d.trailing_zeros()),
-                Some(d) => t.shortened(a, d, &most).unwrap_or(x),
+                Some(d) if d.is_power_of_two() => rule!(t.shr_const(a, d.trailing_zeros())),
+                Some(d) => rule!(t.shortened(a, d, &most).unwrap_or(x)),
                 None => x,
             },
             // What is left of a division.
@@ -755,7 +767,7 @@ impl Facts {
                         q if q == p => x,
                         q => {
                             let rest = t.add_times(x, p, by.wrapping_neg());
-                            t.add_times(rest, q, by)
+                            rule!(t.add_times(rest, q, by))
                         }
                     },
                     None => x,
@@ -799,16 +811,24 @@ impl Facts {
             let own = words(t, q);
             let hidden: Vec<(T, Span)> = own.into_iter().filter_map(|x| Some((x, self.inside.remove(&x)?))).collect();
             let new = self.reduce_once(t, q, &mut Map::default(), 40, false);
+            let some = !hidden.is_empty();
             self.inside.extend(hidden);
             if new != q && !self.assume(t, new, holds) {
                 return false;
+            }
+            // Or from elsewhere, and then it makes another question of this one.
+            if some {
+                let other = self.reduce_once(t, q, &mut Map::default(), 40, false);
+                if other != q && other != new && !self.assume(t, other, holds) {
+                    return false;
+                }
             }
         }
         true
     }
 
     fn reduce_at(&self, t: &mut Terms, x: T, seen: &mut Map<T, T>, deep: u32) -> T {
-        if t.is_constant(x).is_some() || deep == 0 {
+        if t.is_constant(x).is_some() || deep == 0 || t.is_tired() {
             return x;
         }
         if let Some(y) = seen.get(&x) {
@@ -830,11 +850,11 @@ impl Facts {
     fn reduce_once(&self, t: &mut Terms, x: T, seen: &mut Map<T, T>, deep: u32, whole: bool) -> T {
         let s = self.span(t, x);
         if whole && s.more == 0 {
-            return t.constant(s.lo);
+            return rule!(t.constant(s.lo));
         }
         if whole && t.ones(x) == 1 {
             if let Some(holds) = self.decide(t, x) {
-                return if holds { ONE } else { ZERO };
+                return rule!(if holds { ONE } else { ZERO });
             }
         }
         let small = |s: Span| s.not_negative();
@@ -843,7 +863,7 @@ impl Facts {
             Node::Load(m, at, n) => {
                 let at = self.reduce_at(t, at, seen, deep);
                 let m = self.memory.get(&m).copied().unwrap_or(m);
-                t.load(m, at, n, &|t, a, b| self.apart(t, a, b))
+                rule!(t.load(m, at, n, &|t, a, b| self.apart(t, a, b)))
             }
             Node::Off(b, k) => {
                 let b = self.reduce_at(t, b, seen, deep);
@@ -872,7 +892,7 @@ impl Facts {
                 let constant = t.is_constant(b);
                 match op {
                     Op::And => match constant {
-                        Some(m) if m & m.wrapping_add(1) == 0 && self.span(t, a).within(Span::up_to(m)) => a,
+                        Some(m) if m & m.wrapping_add(1) == 0 && self.span(t, a).within(Span::up_to(m)) => rule!(a),
                         Some(m) => t.and_const(a, m),
                         None => t.and(a, b),
                     },
@@ -880,16 +900,16 @@ impl Facts {
                         let y = match op {
                             Op::HighS => t.high(a, b, true),
                             Op::ShrS if !small(self.span(t, a)) => t.shr_s(a, b),
-                            _ => t.shr_u(a, b),
+                            _ => rule!(t.shr_u(a, b)),
                         };
                         let most = |t: &Terms, x: T| self.span(t, x).unsigned().1;
-                        t.unsigned_quotient(y, &most).unwrap_or(y)
+                        rule!(t.unsigned_quotient(y, &most).unwrap_or(y))
                     }
                     Op::Div => {
                         let (x, y) = (self.span(t, a), self.span(t, b));
                         match constant {
                             // All of it is below what divides it.
-                            _ if small(x) && small(y) && self.is_at_most(t, a, b, -1) => ZERO,
+                            _ if small(x) && small(y) && self.is_at_most(t, a, b, -1) => rule!(ZERO),
                             _ => {
                                 let y = t.div(a, b);
                                 self.quotient(t, y)
@@ -899,22 +919,22 @@ impl Facts {
                     Op::Signed(n) => {
                         let half = 1u64 << (n - 1);
                         if self.span(t, a).within(Span { lo: half.wrapping_neg(), more: low(n.into()) }) {
-                            a
+                            rule!(a)
                         } else {
                             t.signed(a, n.into())
                         }
                     }
                     Op::Less => {
                         let signed = !(small(self.span(t, a)) && small(self.span(t, b)));
-                        t.less(a, b, signed)
+                        rule!(t.less(a, b, signed))
                     }
                     Op::Below => t.less(a, b, false),
                     Op::Zeros => t.zeros(a, false),
                     // What it is for 0 does not matter.
-                    Op::ZerosOr => t.zeros(a, self.span(t, a).has(0)),
+                    Op::ZerosOr => rule!(t.zeros(a, self.span(t, a).has(0))),
                     Op::Choose => match self.decide(t, a) {
-                        Some(true) => b,
-                        Some(false) => c,
+                        Some(true) => rule!(b),
+                        Some(false) => rule!(c),
                         None => t.choose(a, b, c),
                     },
                     _ => t.again(op, args),

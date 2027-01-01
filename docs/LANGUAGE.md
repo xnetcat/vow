@@ -3039,6 +3039,19 @@ has no bound (`E2700`). `--json` adds `"stack": {"target", "main", "exports", "t
 starts none; `exports` is a list of the same with a `name`, empty for a program; and
 `unbounded` is a list of `{"why", "functions"}`, where `why` is `data`, `measure`, `proc`, `runtime`, `c` or `other`.
 
+### `vow build` and the check of its code
+
+`vow build`, `vow run` and `vow test` compare the machine code of a program with what the program says, and each function in front of the optimiser's passes with what they made of it
+([`internals/validate.md`](internals/validate.md)). If something is not the same, that is `E4120`, and nothing is written. `--no-validate` leaves the comparison out.
+
+A function that is too large to be compared with what it was before the passes is made with the fewest passes, and the build says on stderr how many of these there are:
+
+```text
+note: 1 function was not compared with what the program says, since that takes too long; the optimiser did little there
+```
+
+With `--json` the number is in `not_compared`. `--counts` prints how much was compared and how many functions have fewer passes than others because the check could not follow all of them.
+
 ### `vow guide`
 
 The [guide for agents](AGENT_GUIDE.md) is in the compiler, so it is there without a network and fits the version. `vow guide`

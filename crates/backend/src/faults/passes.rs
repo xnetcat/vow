@@ -93,7 +93,33 @@ pub enum Slip {
     Status,
     /// The memory is said to be filled further than it was.
     Routine,
+    // What the review of the checker found that it did not see.
+    /// A loop is left where it may go on.
+    Once,
+    /// The low word of a multiplier above 2^64 is a number without a sign, as the one that says so is not.
+    LowWord,
+    /// A store is in front of the question whether it is in the memory, or of the branch that it is behind.
+    Unasked,
+    Ahead,
+    /// One computation for two, though no way leads through both.
+    Elsewhere,
+    /// Nobody says that a function writes.
+    Writes,
+    /// No parameter of a function, or no result, is said to be below 0.
+    Params,
+    Results,
 }
+
+impl Slip {
+    /// It is made before the passes that are compared, and they rely on it.
+    pub(crate) fn is_early(self) -> bool {
+        matches!(self, Slip::Writes | Slip::Params | Slip::Results)
+    }
+}
+
+/// Those of the review. Each needs a program for it.
+pub const REVIEW: [Slip; 8] =
+    [Slip::Once, Slip::LowWord, Slip::Unasked, Slip::Ahead, Slip::Elsewhere, Slip::Writes, Slip::Params, Slip::Results];
 
 pub const SLIPS: [Slip; 46] = {
     use Slip::*;
@@ -161,6 +187,13 @@ pub(crate) fn left(f: &mut Fun) {
     super::compared(false);
 }
 
+/// [`Slip::Writes`]
+pub(crate) fn quiet(all: &mut [crate::mopt::Effects]) {
+    for e in all.iter_mut().filter(|e| e.writes) {
+        e.writes = !slip!(Writes);
+    }
+}
+
 fn graph(f: &mut Fun) {
     let Some(Fault::Pass(slip)) = PLAN.get().0 else { return };
     let cfg = Cfg::new(f);
@@ -184,7 +217,39 @@ fn graph(f: &mut Fun) {
                 }
             }
         }
-        Slip::Exit => {
+        Slip::Ahead => {
+            for &b in &reached {
+                let [p] = cfg.preds[b][..] else { continue };
+                let alone = matches!(f.blocks[p as usize].term, Term::Br { .. }) && f.blocks[b].params.is_empty();
+                let store = |i: &Inst| matches!(i, Inst::Store { .. } | Inst::StoreAs { .. });
+                let Some(k) = f.blocks[b].insts.iter().position(store) else { continue };
+                if alone && !f.blocks[b].insts[..k].iter().any(Inst::effect) && slips(slip) {
+                    let all: Vec<Inst> = f.blocks[b].insts.drain(..=k).collect();
+                    f.blocks[p as usize].insts.extend(all);
+                }
+            }
+        }
+        Slip::Elsewhere => {
+            for (&b, &c) in reached.iter().flat_map(|b| reached.iter().map(move |c| (b, c))) {
+                if cfg.dominates(b as u32, c as u32) || cfg.dominates(c as u32, b as u32) {
+                    continue;
+                }
+                let twin = |i: &Inst| {
+                    let Inst::Bin { op, dst, a, b: y } = i else { return None };
+                    f.blocks[b].insts.iter().find_map(|j| match j {
+                        Inst::Bin { op: o, dst: d, a: p, b: q } if (o, p, q) == (op, a, y) => {
+                            Some(Inst::Copy { dst: *dst, src: Op::V(*d) })
+                        }
+                        _ => None,
+                    })
+                };
+                let found = f.blocks[c].insts.iter().zip(0..).find_map(|(i, k)| twin(i).map(|i| (k, i)));
+                if let Some((k, i)) = found.filter(|_| slips(slip)) {
+                    f.blocks[c].insts[k] = i;
+                }
+            }
+        }
+        Slip::Exit | Slip::Once => {
             for &b in &reached {
                 let l = cfg.loop_of[b];
                 if l == crate::mir::NONE {
@@ -193,7 +258,7 @@ fn graph(f: &mut Fun) {
                 if let Term::Br { t, f: e, .. } = &mut f.blocks[b].term {
                     let (inside, outside) = (cfg.in_loop(t.to, l), cfg.in_loop(e.to, l));
                     if inside != outside && slips(slip) {
-                        let to = if inside { t.clone() } else { e.clone() };
+                        let to = if inside == (slip == Slip::Exit) { t.clone() } else { e.clone() };
                         f.blocks[b].term = Term::Jmp(to);
                     }
                 }
@@ -234,6 +299,15 @@ fn insts(slip: Slip, all: &mut Vec<Inst>) {
                     let load = all.remove(j);
                     all.insert(k, load);
                     k += 1;
+                }
+            }
+            (Slip::Unasked, Inst::Check { .. }) => {
+                let others = |i: &Inst| i.effect() || matches!(i, Inst::Check { .. } | Inst::Store { .. } | Inst::StoreAs { .. });
+                let to = all[k + 1..].iter().position(others).map(|j| k + 1 + j);
+                let store = to.filter(|j| matches!(all[*j], Inst::Store { .. } | Inst::StoreAs { .. }));
+                if let Some(j) = store.filter(|_| slips(slip)) {
+                    let question = all.remove(k);
+                    all.insert(j, question);
                 }
             }
             (Slip::Order, Inst::Store { addr, .. }) => {

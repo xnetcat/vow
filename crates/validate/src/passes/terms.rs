@@ -12,6 +12,7 @@
 //! - A word of memory is what was stored last at its address, or that word of the memory at an earlier point.
 
 use crate::meaning::{Lane, LaneOp, Real, RealOne, Whole};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 
@@ -202,9 +203,9 @@ impl Sum {
     }
 }
 
-/// The lowest `n` bits, up to 64.
+/// The lowest `n` bits, of 64.
 pub(crate) fn low(n: u32) -> u64 {
-    u64::MAX.checked_shr(64 - n).unwrap_or(0)
+    u64::MAX.checked_shr(64u32.saturating_sub(n)).unwrap_or(0)
 }
 
 /// All bits up to the highest one of `x`.
@@ -220,24 +221,77 @@ pub(crate) struct Terms {
     leaves: u32,
     /// Leaves that are floats with no more than 32 bits.
     singles: Map<T, ()>,
+    /// How many terms were looked at, which is the time that everything here takes and the same on each machine, and how many may be.
+    work: Cell<u64>,
+    most_work: u64,
 }
+
+/// How many terms are looked at for what one is made of.
+const MOST_LEAVES: usize = 40;
+/// How many choices are within each other where something goes into both of their sides.
+const CHOICES: u32 = 6;
 
 /// `x + x * 2^32` is `x * TWICE`.
 const TWICE: u64 = (1 << 32) + 1;
 
 impl Terms {
     pub(crate) fn new() -> Terms {
-        let mut t = Terms { nodes: Vec::new(), ones: Vec::new(), known: Map::default(), leaves: 0, singles: Map::default() };
+        let mut t = Terms {
+            nodes: Vec::new(),
+            ones: Vec::new(),
+            known: Map::default(),
+            leaves: 0,
+            singles: Map::default(),
+            work: Cell::new(0),
+            most_work: u64::MAX,
+        };
         assert_eq!([t.constant(0), t.constant(1)], [ZERO, ONE]);
         t
     }
 
+    pub(crate) fn work(&self) -> u64 {
+        self.work.get()
+    }
+
+    /// Something else took as long as `n` terms.
+    pub(crate) fn works(&self, n: usize) {
+        self.work.set(self.work.get() + n as u64);
+    }
+
+    pub(crate) fn has_at_most(&mut self, work: u64) {
+        self.most_work = work;
+    }
+
+    /// It was too much. From then on whoever could take long says that nothing is known, which is never wrong.
+    pub(crate) fn is_tired(&self) -> bool {
+        self.work.get() > self.most_work
+    }
+
     pub(crate) fn node(&self, t: T) -> Node {
+        self.work.set(self.work.get() + 1);
         self.nodes[t.0 as usize]
     }
 
     pub(crate) fn ones(&self, t: T) -> u64 {
         self.ones[t.0 as usize]
+    }
+
+    /// The values without a definition that `t` is made of, as far as it does not take long to see them.
+    pub(crate) fn leaves(&self, t: T) -> Vec<T> {
+        let (mut all, mut stack) = (Vec::new(), vec![t]);
+        for _ in 0..MOST_LEAVES {
+            let Some(t) = stack.pop() else { break };
+            match self.node(t) {
+                Node::Leaf(_) => all.push(t),
+                Node::Op(_, args) => stack.extend(args.into_iter().filter(|a| *a != NONE)),
+                Node::Off(x, _) | Node::In(x, ..) => stack.push(x),
+                Node::Plus(rest, x, _) => stack.extend([x, rest]),
+                Node::Const(_) | Node::Load(..) | Node::Store(..) => {}
+            }
+        }
+        all.sort_unstable();
+        all.dedup();
+        all
     }
 
     fn put(&mut self, node: Node) -> T {
@@ -382,8 +436,11 @@ impl Terms {
 
     pub(crate) fn sum_of(&self, t: T) -> Sum {
         let mut s = Sum::of(0);
-        let fits = self.count_in(&mut s, t, 1);
-        debug_assert!(fits, "a term has at most as many parts as a sum");
+        if !self.count_in(&mut s, t, 1) {
+            // As one part it is right, too.
+            s = Sum::of(0);
+            _ = s.add(t, 1);
+        }
         s
     }
 
@@ -450,7 +507,7 @@ impl Terms {
             return false;
         }
         *s = new;
-        true
+        rule!(true)
     }
 
     /// The same if `x` is shifted itself: `(y >> i + k) * 2^k`, where `y >> i` is in the sum, too.
@@ -463,7 +520,7 @@ impl Terms {
             let (y, far) = shifted(self, t)?;
             let near = |(x, _): &(T, u64)| {
                 let (z, i) = shifted(self, *x)?;
-                (z == y && i < far && u64::from(by.trailing_zeros()) >= far - i).then(|| (t, by, *x, far - i))
+                (z == y && i < far && u64::from(by.trailing_zeros()) >= far - i).then(|| rule!((t, by, *x, far - i)))
             };
             s.parts().iter().find_map(near)
         })
@@ -487,7 +544,7 @@ impl Terms {
             let quotient = self.op(Op::Div, [n, d, ZERO]);
             if new.add(quotient, c) {
                 *s = new;
-                return true;
+                return rule!(true);
             }
         }
         false
@@ -510,9 +567,10 @@ impl Terms {
         }
         let m = i128::from(m as i64);
         let m = match self.plain(&rest) {
-            ZERO => m,
-            more if more == n => m + (1 << 64),
-            more if more == self.scale(n, u64::MAX) => m - (1 << 64),
+            ZERO => rule!(m),
+            // The upper half has the sign that `m` gives it, and only if `n` has the other one the sum has 64 bits, whatever `n` is.
+            more if more == n && m < 0 => rule!(m + (1 << 64)),
+            more if more == self.scale(n, u64::MAX) && m > 0 => rule!(m - (1 << 64)),
             _ => return None,
         };
         Some((n, m, 64 + shift))
@@ -554,12 +612,12 @@ impl Terms {
             let (n, m, p) = self.product(signed)?;
             let up_to = most(self, n);
             // It has no sign.
-            return if up_to < HALF { self.for_most(n, u128::try_from(m).ok()?, p, up_to, most) } else { None };
+            return rule!(if up_to < HALF { self.for_most(n, u128::try_from(m).ok()?, p, up_to, most) } else { None });
         }
         let (n, m, p) = self.product(q)?;
         let up_to = most(self, n);
         if up_to < HALF {
-            return self.for_most(n, u128::try_from(m).ok()?, p, up_to, most);
+            return rule!(self.for_most(n, u128::try_from(m).ok()?, p, up_to, most));
         }
         None
     }
@@ -578,7 +636,7 @@ impl Terms {
         }
         let n = self.plain(&n);
         let most = most(self, n);
-        Some((n, most))
+        rule!(Some((n, most)))
     }
 
     /// `n / d` without a factor that both have, for an `n` without a sign.
@@ -594,10 +652,10 @@ impl Terms {
             return None;
         }
         if g == d {
-            return Some(n);
+            return rule!(Some(n));
         }
         let d = self.constant(d / g);
-        Some(self.op(Op::Div, [n, d, ZERO]))
+        rule!(Some(self.op(Op::Div, [n, d, ZERO])))
     }
 
     /// `n * m / 2^p` is `n / d` for `n` from 0 to `most` if `m * d` is `2^p + e` and `most * e < 2^p`: it is `n / d + n * e / (d * 2^p)`, and `n / d` is at
@@ -613,16 +671,16 @@ impl Terms {
             return None;
         }
         if let Some(q) = self.shortened(n, d as u64, facts) {
-            return Some(q);
+            return rule!(Some(q));
         }
         let d = self.constant(d as u64);
-        Some(self.op(Op::Div, [n, d, ZERO]))
+        rule!(Some(self.op(Op::Div, [n, d, ZERO])))
     }
 
     /// `a + b * by`
     pub(crate) fn add_times(&mut self, a: T, b: T, by: u64) -> T {
         if let Some(k) = self.is_constant(b) {
-            return self.plus(a, k.wrapping_mul(by));
+            return rule!(self.plus(a, k.wrapping_mul(by)));
         }
         let mut s = Sum::of(0);
         if self.count_in(&mut s, a, 1) && self.count_in(&mut s, b, by) {
@@ -637,7 +695,7 @@ impl Terms {
     }
 
     pub(crate) fn add(&mut self, a: T, b: T) -> T {
-        if let Some(t) = self.turned(a, b) {
+        if let Some(t) = self.turned_by_some(a, b) {
             return t;
         }
         self.add_times(a, b, 1)
@@ -650,7 +708,7 @@ impl Terms {
     /// `a * by`
     pub(crate) fn scale(&mut self, a: T, by: u64) -> T {
         if by == 1 {
-            return a;
+            return rule!(a);
         }
         self.add_times(ZERO, a, by)
     }
@@ -660,19 +718,19 @@ impl Terms {
 
     pub(crate) fn mul(&mut self, a: T, b: T) -> T {
         if let Some(k) = self.is_constant(b) {
-            return self.scale(a, k);
+            return rule!(self.scale(a, k));
         }
         if let Some(k) = self.is_constant(a) {
-            return self.scale(b, k);
+            return rule!(self.scale(b, k));
         }
         // Constant factors stay outside.
         if let Node::Plus(ZERO, x, k) = self.node(a) {
             let rest = self.mul(x, b);
-            return self.scale(rest, k);
+            return rule!(self.scale(rest, k));
         }
         if let Node::Plus(ZERO, x, k) = self.node(b) {
             let rest = self.mul(a, x);
-            return self.scale(rest, k);
+            return rule!(self.scale(rest, k));
         }
         self.op(Op::Mul, [a.min(b), a.max(b), ZERO])
     }
@@ -681,10 +739,10 @@ impl Terms {
         let (a, b) = if self.is_constant(a).is_some() { (b, a) } else { (a, b) };
         if let (Some(x), Some(y)) = (self.is_constant(a), self.is_constant(b)) {
             let both = if signed { (i128::from(x as i64) * i128::from(y as i64)) as u128 } else { u128::from(x) * u128::from(y) };
-            return self.constant((both >> 64) as u64);
+            return rule!(self.constant((both >> 64) as u64));
         }
         if b == ZERO || b == ONE && !signed {
-            return ZERO;
+            return rule!(ZERO);
         }
         let (a, b) = if self.is_constant(b).is_some() { (a, b) } else { (a.min(b), a.max(b)) };
         self.op(if signed { Op::HighS } else { Op::HighU }, [a, b, ZERO])
@@ -694,8 +752,8 @@ impl Terms {
     fn lowest(&self, mut t: T, n: u32) -> T {
         loop {
             t = match self.node(t) {
-                Node::Op(Op::And, [x, m, _]) if self.is_constant(m).is_some_and(|m| m & low(n) == low(n)) => x,
-                Node::Op(Op::Signed(w), [x, _, _]) if u32::from(w) >= n => x,
+                Node::Op(Op::And, [x, m, _]) if self.is_constant(m).is_some_and(|m| m & low(n) == low(n)) => rule!(x),
+                Node::Op(Op::Signed(w), [x, _, _]) if u32::from(w) >= n => rule!(x),
                 _ => return t,
             }
         }
@@ -705,24 +763,24 @@ impl Terms {
     pub(crate) fn and_const(&mut self, x: T, mask: u64) -> T {
         let ones = self.ones(x);
         if let Some(k) = self.is_constant(x) {
-            return self.constant(k & mask);
+            return rule!(self.constant(k & mask));
         }
         if ones & mask == 0 {
-            return ZERO;
+            return rule!(ZERO);
         }
         if ones & !mask == 0 {
-            return x;
+            return rule!(x);
         }
         // The highest bits: what is left without the others.
         if mask.leading_ones() + mask.trailing_zeros() == 64 {
             let rest = self.and_const(x, !mask);
-            return self.sub(x, rest);
+            return rule!(self.sub(x, rest));
         }
         let mask = mask & ones;
         if (mask & mask.wrapping_add(1)) == 0 {
             let y = self.lowest(x, mask.trailing_ones());
             if y != x {
-                return self.and_const(y, mask);
+                return rule!(self.and_const(y, mask));
             }
             if let Some(t) = self.rest_of_biased(x, mask) {
                 return t;
@@ -731,18 +789,18 @@ impl Terms {
         match self.node(x) {
             Node::Op(Op::And, [y, m, _]) => {
                 if let Some(m) = self.is_constant(m) {
-                    return self.and_const(y, m & mask);
+                    return rule!(self.and_const(y, m & mask));
                 }
             }
             Node::Plus(ZERO, y, by) if by.is_power_of_two() => {
                 let k = by.trailing_zeros();
                 let y = self.and_const(y, mask >> k);
-                return self.scale(y, by);
+                return rule!(self.scale(y, by));
             }
             Node::Plus(..) | Node::Off(..) => {
                 if let Some((a, b)) = self.disjoint(x) {
                     let (a, b) = (self.and_const(a, mask), self.and_const(b, mask));
-                    return self.add(a, b);
+                    return rule!(self.add(a, b));
                 }
             }
             _ => {}
@@ -766,7 +824,7 @@ impl Terms {
             }
             _ => return None,
         };
-        (self.ones(a) & self.ones(b) == 0).then_some((a, b))
+        (self.ones(a) & self.ones(b) == 0).then(|| rule!((a, b)))
     }
 
     /// `x` as `n + (2^k - 1) * (n < 0)`: gives `n`. This is what is shifted for a quotient by `2^k` that is rounded towards 0.
@@ -795,7 +853,7 @@ impl Terms {
             let not_negative = self.inside(n, 0, HALF);
             let one = if holds { *t } else { self.sub(ONE, *t) };
             if not_negative == one {
-                return Some(n);
+                return rule!(Some(n));
             }
         }
         None
@@ -807,21 +865,21 @@ impl Terms {
         let n = self.biased(x, k)?;
         let d = self.constant(1 << k);
         let q = self.op(Op::Div, [n, d, ZERO]);
-        Some(self.add_times(x, q, (1u64 << k).wrapping_neg()))
+        rule!(Some(self.add_times(x, q, (1u64 << k).wrapping_neg())))
     }
 
     pub(crate) fn and(&mut self, a: T, b: T) -> T {
         if let Some(k) = self.is_constant(b) {
-            return self.and_const(a, k);
+            return rule!(self.and_const(a, k));
         }
         if let Some(k) = self.is_constant(a) {
-            return self.and_const(b, k);
+            return rule!(self.and_const(b, k));
         }
         if a == b {
-            return a;
+            return rule!(a);
         }
         if self.ones(a) & self.ones(b) == 0 {
-            return ZERO;
+            return rule!(ZERO);
         }
         self.op(Op::And, [a.min(b), a.max(b), ZERO])
     }
@@ -829,31 +887,31 @@ impl Terms {
     fn or_xor(&mut self, op: Op, a: T, b: T) -> T {
         let (a, b) = if self.is_constant(a).is_some() { (b, a) } else { (a, b) };
         if self.ones(a) & self.ones(b) == 0 {
-            return self.add(a, b);
+            return rule!(self.add(a, b));
         }
         match (op, self.is_constant(b)) {
-            (Op::Or, Some(u64::MAX)) => return self.constant(u64::MAX),
+            (Op::Or, Some(u64::MAX)) => return rule!(self.constant(u64::MAX)),
             // `!x` is `-1 - x`
             (Op::Xor, Some(u64::MAX)) => {
                 let k = self.constant(u64::MAX);
-                return self.sub(k, a);
+                return rule!(self.sub(k, a));
             }
             (_, Some(k)) => {
                 if let Some(x) = self.is_constant(a) {
-                    return self.constant(if op == Op::Or { x | k } else { x ^ k });
+                    return rule!(self.constant(if op == Op::Or { x | k } else { x ^ k }));
                 }
                 // Of what is 1 or 0 the opposite.
                 if op == Op::Xor && k == 1 && self.ones(a) == 1 {
-                    return self.sub(b, a);
+                    return rule!(self.sub(b, a));
                 }
             }
             _ => {}
         }
         if a == b {
-            return if op == Op::Or { a } else { ZERO };
+            return rule!(if op == Op::Or { a } else { ZERO });
         }
         if op == Op::Or {
-            if let Some(t) = self.turned(a, b) {
+            if let Some(t) = self.turned_by_some(a, b).or_else(|| self.turned(a, b)) {
                 return t;
             }
         }
@@ -876,7 +934,7 @@ impl Terms {
     /// How far to shift: only the number modulo 64 counts.
     fn count(&mut self, by: T) -> T {
         if let Some(k) = self.is_constant(by) {
-            return self.constant(k & 63);
+            return rule!(self.constant(k & 63));
         }
         let by = self.lowest(by, 6);
         let parts = self.sum_of(by);
@@ -889,24 +947,30 @@ impl Terms {
         }
         let mut short = Sum::of(s.k & 63);
         for (t, f) in s.parts() {
-            let fits = short.add(*t, f & 63);
-            debug_assert!(fits, "there are no more than before");
+            if !short.add(*t, f & 63) {
+                return by;
+            }
         }
-        self.plain(&short)
+        rule!(self.plain(&short))
     }
 
-    /// A shift to the left and one to the right that together are a rotation.
-    fn turned(&mut self, a: T, b: T) -> Option<T> {
+    /// A shift to the left and one to the right that together are a rotation, by a constant that is not 0.
+    fn turned_by_some(&mut self, a: T, b: T) -> Option<T> {
         for (down, up) in [(a, b), (b, a)] {
             if let Node::Op(Op::ShrU, [x, k, _]) = self.node(down) {
                 if let Some(k) = self.is_constant(k).filter(|k| (1..64).contains(k) && self.has_parts(x)) {
                     if self.scale(x, 1 << (64 - k)) == up {
                         let by = self.constant(64 - k);
-                        return Some(self.rotate(x, by));
+                        return rule!(Some(self.rotate(x, by)));
                     }
                 }
             }
         }
+        None
+    }
+
+    /// The same by any number. By 0 both are all of `x`, so that this holds for what is 1 in one of them, and not for their sum.
+    fn turned(&mut self, a: T, b: T) -> Option<T> {
         let (x, up, y, down) = match (self.node(a), self.node(b)) {
             (Node::Op(Op::Shl, [x, up, _]), Node::Op(Op::ShrU, [y, down, _]))
             | (Node::Op(Op::ShrU, [y, down, _]), Node::Op(Op::Shl, [x, up, _])) => (x, up, y, down),
@@ -916,14 +980,14 @@ impl Terms {
             return None;
         }
         let sum = self.add(up, down);
-        (self.count(sum) == ZERO).then(|| self.rotate(x, up))
+        (self.count(sum) == ZERO).then(|| rule!(self.rotate(x, up)))
     }
 
     pub(crate) fn shl(&mut self, a: T, by: T) -> T {
         let by = self.count(by);
         match self.is_constant(by) {
-            Some(k) => self.scale(a, 1 << (k & 63)),
-            None if a == ZERO => ZERO,
+            Some(k) => rule!(self.scale(a, 1 << (k & 63))),
+            None if a == ZERO => rule!(ZERO),
             None => self.op(Op::Shl, [a, by, ZERO]),
         }
     }
@@ -931,7 +995,7 @@ impl Terms {
     pub(crate) fn shr_u(&mut self, a: T, by: T) -> T {
         let by = self.count(by);
         let Some(k) = self.is_constant(by) else {
-            return if a == ZERO { ZERO } else { self.op(Op::ShrU, [a, by, ZERO]) };
+            return rule!(if a == ZERO { ZERO } else { self.op(Op::ShrU, [a, by, ZERO]) });
         };
         self.shr_const(a, (k & 63) as u32)
     }
@@ -939,46 +1003,46 @@ impl Terms {
     /// `a >> k` without a sign.
     pub(crate) fn shr_const(&mut self, a: T, k: u32) -> T {
         if k == 0 {
-            return a;
+            return rule!(a);
         }
         if let Some(x) = self.is_constant(a) {
-            return self.constant(x >> k);
+            return rule!(self.constant(x >> k));
         }
         if self.ones(a) >> k == 0 {
-            return ZERO;
+            return rule!(ZERO);
         }
         if k == 63 {
             let not = self.inside(a, 0, HALF);
-            return self.sub(ONE, not);
+            return rule!(self.sub(ONE, not));
         }
         match self.node(a) {
             Node::Op(Op::ShrU, [x, j, _]) => {
                 if let Some(j) = self.is_constant(j) {
-                    return if j as u32 + k < 64 { self.shr_const(x, j as u32 + k) } else { ZERO };
+                    return rule!(if j as u32 + k < 64 { self.shr_const(x, j as u32 + k) } else { ZERO });
                 }
             }
             Node::Op(Op::And, [x, m, _]) => {
                 if let Some(m) = self.is_constant(m) {
                     let x = self.shr_const(x, k);
-                    return self.and_const(x, m >> k);
+                    return rule!(self.and_const(x, m >> k));
                 }
             }
             Node::Plus(ZERO, x, by) if by.is_power_of_two() => {
                 let j = by.trailing_zeros();
                 let x = self.and_const(x, low(64 - j));
-                return if j >= k { self.scale(x, 1 << (j - k)) } else { self.shr_const(x, k - j) };
+                return rule!(if j >= k { self.scale(x, 1 << (j - k)) } else { self.shr_const(x, k - j) });
             }
-            Node::Plus(ZERO, x, u64::MAX) if self.ones(x) == 1 => return self.scale(x, u64::MAX >> k),
+            Node::Plus(ZERO, x, u64::MAX) if self.ones(x) == 1 => return rule!(self.scale(x, u64::MAX >> k)),
             // -1 where `x` is 0: so the sign of a number becomes what is added to it before a quotient by a power of two.
             Node::Off(x, u64::MAX) if self.ones(x) == 1 => {
                 let more = low(64 - k);
                 let part = self.scale(x, more.wrapping_neg());
-                return self.plus(part, more);
+                return rule!(self.plus(part, more));
             }
             Node::Plus(..) | Node::Off(..) => {
                 if let Some((a, b)) = self.disjoint(a) {
                     let (a, b) = (self.shr_const(a, k), self.shr_const(b, k));
-                    return self.add(a, b);
+                    return rule!(self.add(a, b));
                 }
             }
             _ => {}
@@ -989,40 +1053,40 @@ impl Terms {
 
     pub(crate) fn shr_s(&mut self, a: T, by: T) -> T {
         if self.ones(a) & HALF == 0 {
-            return self.shr_u(a, by);
+            return rule!(self.shr_u(a, by));
         }
         let by = self.count(by);
         let Some(k) = self.is_constant(by) else { return self.op(Op::ShrS, [a, by, ZERO]) };
         let k = (k & 63) as u32;
         if k == 0 {
-            return a;
+            return rule!(a);
         }
         if let Some(x) = self.is_constant(a) {
-            return self.constant((x as i64 >> k) as u64);
+            return rule!(self.constant((x as i64 >> k) as u64));
         }
         if k == 63 {
             // -1 for a negative number, else 0.
             let not = self.inside(a, 0, HALF);
-            return self.plus(not, u64::MAX);
+            return rule!(self.plus(not, u64::MAX));
         }
         match self.node(a) {
             Node::Op(Op::ShrS, [x, j, _]) => {
                 if let Some(j) = self.is_constant(j) {
                     let by = self.constant((j + u64::from(k)).min(63));
-                    return self.shr_s(x, by);
+                    return rule!(self.shr_s(x, by));
                 }
             }
             Node::Plus(ZERO, x, by) if by.is_power_of_two() && by.trailing_zeros() <= k => {
                 let j = by.trailing_zeros();
                 let x = self.signed(x, 64 - j);
                 let by = self.constant((k - j).into());
-                return self.shr_s(x, by);
+                return rule!(self.shr_s(x, by));
             }
             _ => {}
         }
         if let Some(n) = self.biased(a, k) {
             let d = self.constant(1 << k);
-            return self.op(Op::Div, [n, d, ZERO]);
+            return rule!(self.op(Op::Div, [n, d, ZERO]));
         }
         let by = self.constant(k.into());
         self.op(Op::ShrS, [a, by, ZERO])
@@ -1031,17 +1095,17 @@ impl Terms {
     /// The lowest `n` bits of `x` as a number with a sign.
     pub(crate) fn signed(&mut self, x: T, n: u32) -> T {
         if n >= 64 {
-            return x;
+            return rule!(x);
         }
         if let Some(k) = self.is_constant(x) {
-            return self.constant(((k << (64 - n)) as i64 >> (64 - n)) as u64);
+            return rule!(self.constant(((k << (64 - n)) as i64 >> (64 - n)) as u64));
         }
         if self.ones(x) >> (n - 1) == 0 {
-            return x;
+            return rule!(x);
         }
         let y = self.lowest(x, n);
         match self.node(y) {
-            Node::Op(Op::Signed(w), _) if u32::from(w) <= n => y,
+            Node::Op(Op::Signed(w), _) if u32::from(w) <= n => rule!(y),
             _ => self.op(Op::Signed(n as u8), [y, ZERO, ZERO]),
         }
     }
@@ -1057,7 +1121,7 @@ impl Terms {
             }
             Some(k) => {
                 let (up, down) = (self.scale(a, 1 << k), self.shr_const(a, 64 - k as u32));
-                self.add(up, down)
+                rule!(self.add(up, down))
             }
             None => self.op(Op::Rotate, [a, by, ZERO]),
         }
@@ -1070,22 +1134,22 @@ impl Terms {
             Some(k) => {
                 let up = self.scale(a, 1 << k);
                 let (up, down) = (self.and_const(up, LOW32), self.shr_const(a, 32 - k as u32));
-                self.add(up, down)
+                rule!(self.add(up, down))
             }
             // The low half of a number that is there twice.
             None => {
                 let twice = self.scale(a, 1 + (1 << 32));
                 let turned = self.rotate(twice, by);
-                self.and_const(turned, LOW32)
+                rule!(self.and_const(turned, LOW32))
             }
         }
     }
 
     pub(crate) fn div(&mut self, a: T, b: T) -> T {
         match (self.is_constant(a), self.is_constant(b)) {
-            (_, Some(1)) => return a,
-            (_, Some(u64::MAX)) => return self.scale(a, u64::MAX),
-            (Some(x), Some(y)) if y != 0 => return self.constant((x as i64).wrapping_div(y as i64) as u64),
+            (_, Some(1)) => return rule!(a),
+            (_, Some(u64::MAX)) => return rule!(self.scale(a, u64::MAX)),
+            (Some(x), Some(y)) if y != 0 => return rule!(self.constant((x as i64).wrapping_div(y as i64) as u64)),
             _ => {}
         }
         self.op(Op::Div, [a, b, ZERO])
@@ -1099,7 +1163,7 @@ impl Terms {
 
     pub(crate) fn zeros(&mut self, a: T, any: bool) -> T {
         match self.is_constant(a) {
-            Some(k) => self.constant(k.trailing_zeros().into()),
+            Some(k) => rule!(self.constant(k.trailing_zeros().into())),
             None => self.op(if any { Op::ZerosOr } else { Op::Zeros }, [a, ZERO, ZERO]),
         }
     }
@@ -1115,10 +1179,10 @@ impl Terms {
     /// Whether `x - lo`, without a sign, is below `len`. `len` 0 stands for no number.
     pub(crate) fn inside(&mut self, x: T, lo: u64, len: u64) -> T {
         if len == 0 {
-            return ZERO;
+            return rule!(ZERO);
         }
         if let Some(k) = self.is_constant(x) {
-            return if k.wrapping_sub(lo) < len { ONE } else { ZERO };
+            return rule!(if k.wrapping_sub(lo) < len { ONE } else { ZERO });
         }
         let (mut x, k) = self.split(x);
         let mut lo = lo.wrapping_sub(k);
@@ -1134,13 +1198,13 @@ impl Terms {
         // The rest of a division by a power of two is 0 where its lowest bits are.
         if (lo, len) == (0, 1) {
             if let Some(low) = self.rest_by_a_power(x) {
-                return self.inside(low, 0, 1);
+                return rule!(self.inside(low, 0, 1));
             }
         }
         let end = lo.wrapping_add(len);
         if end < lo {
             let not = self.within(x, end, lo - end);
-            return self.sub(ONE, not);
+            return rule!(self.sub(ONE, not));
         }
         self.within(x, lo, len)
     }
@@ -1149,13 +1213,13 @@ impl Terms {
     fn within(&mut self, x: T, lo: u64, len: u64) -> T {
         let most = self.ones(x);
         if lo > most {
-            return ZERO;
+            return rule!(ZERO);
         }
         if lo == 0 && len > most {
-            return ONE;
+            return rule!(ONE);
         }
         if most == 1 {
-            return if lo == 1 { x } else { self.sub(ONE, x) };
+            return rule!(if lo == 1 { x } else { self.sub(ONE, x) });
         }
         self.put(Node::In(x, lo, len))
     }
@@ -1173,7 +1237,7 @@ impl Terms {
             let rest = self.add_times(n, *q, d.wrapping_neg());
             let negative = self.scale(rest, u64::MAX);
             if rest == t || negative == t {
-                return Some(self.and_const(n, size - 1));
+                return rule!(Some(self.and_const(n, size - 1)));
             }
         }
         None
@@ -1187,21 +1251,21 @@ impl Terms {
     /// `a < b`, with a sign or without.
     pub(crate) fn less(&mut self, a: T, b: T, signed: bool) -> T {
         if a == b {
-            return ZERO;
+            return rule!(ZERO);
         }
         let start = if signed { HALF } else { 0 };
         if let Some(k) = self.is_constant(b) {
-            return self.inside(a, start, k.wrapping_sub(start));
+            return rule!(self.inside(a, start, k.wrapping_sub(start)));
         }
         if let Some(k) = self.is_constant(a) {
             // All above `k`: up to the last one before the start.
-            return self.inside(b, k.wrapping_add(1), start.wrapping_sub(1).wrapping_sub(k));
+            return rule!(self.inside(b, k.wrapping_add(1), start.wrapping_sub(1).wrapping_sub(k)));
         }
         let ((x, j), (y, k)) = (self.split(a), self.split(b));
         if x == y && signed {
             // `b + d < b`: for a `d` above 0 where it wraps, and for one below where it does not.
             let d = j.wrapping_sub(k);
-            return self.inside(b, HALF.wrapping_sub(d), d);
+            return rule!(self.inside(b, HALF.wrapping_sub(d), d));
         }
         // Neither has a sign.
         let signed = signed && (self.ones(a) | self.ones(b)) & HALF != 0;
@@ -1216,17 +1280,17 @@ impl Terms {
             let (least, most) = (i128::from(i64::MIN), i128::from(i64::MAX));
             // The least and the most that `a` may be.
             let (lo, hi) = match op {
-                Whole::Add => (least - k, most - k),
-                Whole::Sub => (least + k, most + k),
-                _ if k == 0 => return ONE,
-                _ if k > 0 => (least.div_euclid(k) + i128::from(least % k != 0), most / k),
-                _ => ((most / k), least / k),
+                Whole::Add => rule!((least - k, most - k)),
+                Whole::Sub => rule!((least + k, most + k)),
+                _ if k == 0 => return rule!(ONE),
+                _ if k > 0 => rule!((least.div_euclid(k) + i128::from(least % k != 0), most / k)),
+                _ => rule!((most / k, least / k)),
             };
             let (lo, hi) = (lo.max(least), hi.min(most));
             if (lo, hi) == (least, most) {
-                return ONE;
+                return rule!(ONE);
             }
-            return self.inside(a, lo as i64 as u64, (hi - lo + 1) as u64);
+            return rule!(self.inside(a, lo as i64 as u64, (hi - lo + 1) as u64));
         }
         let (a, b) = if op == Whole::Sub { (a, b) } else { (a.min(b), a.max(b)) };
         self.op(Op::Fits(WholeK(op)), [a, b, ZERO])
@@ -1234,27 +1298,27 @@ impl Terms {
 
     pub(crate) fn choose(&mut self, c: T, a: T, b: T) -> T {
         match self.is_constant(c) {
-            Some(0) => return b,
-            Some(_) => return a,
-            None if a == b => return a,
+            Some(0) => return rule!(b),
+            Some(_) => return rule!(a),
+            None if a == b => return rule!(a),
             None => {}
         }
         // The question and not its opposite.
         if let Node::Off(rest, 1) = self.node(c) {
             if let Node::Plus(ZERO, q, u64::MAX) = self.node(rest) {
-                return self.choose(q, b, a);
+                return rule!(self.choose(q, b, a));
             }
         }
         if let (Some(x), Some(y)) = (self.is_constant(a), self.is_constant(b)) {
             let k = self.scale(c, x.wrapping_sub(y));
-            return self.plus(k, y);
+            return rule!(self.plus(k, y));
         }
         // 64 for 0, and else how many zeros are below the lowest 1.
         for (n, other, for_0) in [(a, b, false), (b, a, true)] {
             if let (Node::Op(Op::ZerosOr, [x, ..]), Some(64)) = (self.node(n), self.is_constant(other)) {
                 let zero = self.inside(x, 0, 1);
                 if !for_0 && self.not(zero) == c || for_0 && zero == c {
-                    return self.zeros(x, false);
+                    return rule!(self.zeros(x, false));
                 }
             }
         }
@@ -1272,7 +1336,7 @@ impl Terms {
         let common = self.plain(&common);
         let (a, b) = (self.sub(a, common), self.sub(b, common));
         let part = self.choose(c, a, b);
-        self.add(part, common)
+        rule!(self.add(part, common))
     }
 
     /// A question about floats. `x <= y` for the same two is `x == x`.
@@ -1280,20 +1344,20 @@ impl Terms {
         let real = |t: T, me: &Terms| me.is_constant(t).map(f64::from_bits);
         if let (Some(x), Some(y)) = (real(a, self), real(b, self)) {
             let holds = match op {
-                Op::Equal => x == y,
-                Op::LessF => x < y,
-                _ => x <= y,
+                Op::Equal => rule!(x == y),
+                Op::LessF => rule!(x < y),
+                _ => rule!(x <= y),
             };
-            return if holds { ONE } else { ZERO };
+            return rule!(if holds { ONE } else { ZERO });
         }
         if [a, b].iter().any(|t| real(*t, self).is_some_and(f64::is_nan)) {
-            return ZERO;
+            return rule!(ZERO);
         }
         match op {
-            Op::LessF if a == b => ZERO,
-            Op::Equal | Op::LessOrEqualF if a == b && self.number(a, 8) => ONE,
-            Op::LessOrEqualF if a == b => self.op(Op::Equal, [a, b, ZERO]),
-            Op::Equal => self.op(op, [a.min(b), a.max(b), ZERO]),
+            Op::LessF if a == b => rule!(ZERO),
+            Op::Equal | Op::LessOrEqualF if a == b && self.number(a, 8) => rule!(ONE),
+            Op::LessOrEqualF if a == b => rule!(self.op(Op::Equal, [a, b, ZERO])),
+            Op::Equal => rule!(self.op(op, [a.min(b), a.max(b), ZERO])),
             _ => self.op(op, [a, b, ZERO]),
         }
     }
@@ -1329,7 +1393,7 @@ impl Terms {
 
     pub(crate) fn real(&mut self, op: Real, a: T, b: T) -> T {
         if let (Some(x), Some(y)) = (self.is_constant(a), self.is_constant(b)) {
-            return self.float(crate::meaning::double(op, x, y));
+            return rule!(self.float(crate::meaning::double(op, x, y)));
         }
         let commutes = !matches!(op, Real::Sub | Real::Div);
         let (a, b) = if commutes && (self.is_constant(a).is_some() || self.is_constant(b).is_none() && a > b) { (b, a) } else { (a, b) };
@@ -1338,25 +1402,25 @@ impl Terms {
             // With a sign it is the sum.
             (Real::Sub, _) => {
                 let b = self.one(RealOne::Neg, b);
-                return self.real(Real::Add, a, b);
+                return rule!(self.real(Real::Add, a, b));
             }
-            (Real::Add, Some(k)) if k.to_bits() == HALF => return a,
-            (Real::Mul | Real::Div, Some(1.0)) => return a,
-            (Real::Mul, Some(2.0)) => return self.real(Real::Add, a, a),
+            (Real::Add, Some(k)) if k.to_bits() == HALF => return rule!(a),
+            (Real::Mul | Real::Div, Some(1.0)) => return rule!(a),
+            (Real::Mul, Some(2.0)) => return rule!(self.real(Real::Add, a, a)),
             // Of a power of two whose reciprocal is one as well.
             (Real::Div, Some(k)) if k.to_bits() << 12 == 0 && k.is_normal() && (1.0 / k).is_normal() => {
                 let k = self.constant((1.0 / k).to_bits());
-                return self.real(Real::Mul, a, k);
+                return rule!(self.real(Real::Mul, a, k));
             }
-            (Real::Min | Real::Max, _) if a == b => return a,
+            (Real::Min | Real::Max, _) if a == b => return rule!(a),
             // With a constant that is a number and no zero one comparison decides.
             (Real::Min, Some(k)) if k != 0.0 && !k.is_nan() => {
                 let c = self.asks_float(Op::LessF, b, a);
-                return self.choose(c, b, a);
+                return rule!(self.choose(c, b, a));
             }
             (Real::Max, Some(k)) if k != 0.0 && !k.is_nan() => {
                 let c = self.asks_float(Op::LessF, a, b);
-                return self.choose(c, b, a);
+                return rule!(self.choose(c, b, a));
             }
             _ => {}
         }
@@ -1365,7 +1429,7 @@ impl Terms {
             let ((x, less), (y, too)) = (self.positive(a), self.positive(b));
             if less || too {
                 let whole = self.real(op, x, y);
-                return if less == too { whole } else { self.one(RealOne::Neg, whole) };
+                return rule!(if less == too { whole } else { self.one(RealOne::Neg, whole) });
             }
         }
         self.op(Op::Real(RealK(op)), [a, b, ZERO])
@@ -1374,7 +1438,7 @@ impl Terms {
     /// `t` without its sign, if it is a negative one, and whether it is.
     fn positive(&mut self, t: T) -> (T, bool) {
         if let Some(x) = self.negated(t) {
-            return (x, true);
+            return rule!((x, true));
         }
         match self.is_constant(t) {
             Some(k) if k & HALF != 0 && !f64::from_bits(k).is_nan() => (self.constant(k ^ HALF), true),
@@ -1384,18 +1448,23 @@ impl Terms {
 
     pub(crate) fn one(&mut self, op: RealOne, a: T) -> T {
         if let Some(x) = self.is_constant(a) {
-            return self.float(crate::meaning::double_one(op, x));
+            return match op {
+                // Only the sign is another one: vectors of integers are written in this way, too.
+                RealOne::Neg => rule!(self.constant(x ^ HALF)),
+                RealOne::Abs => rule!(self.constant(x & !HALF)),
+                _ => rule!(self.float(crate::meaning::double_one(op, x))),
+            };
         }
         let rounds = |op: RealOne| matches!(op, RealOne::Down | RealOne::Up | RealOne::Cut | RealOne::Nearest);
         match (op, self.node(a)) {
-            (RealOne::Neg, Node::Op(Op::One(OneK(RealOne::Neg)), [x, ..])) => x,
-            (RealOne::Abs, Node::Op(Op::One(OneK(RealOne::Abs)), _)) => a,
-            (RealOne::Abs, Node::Op(Op::One(OneK(RealOne::Neg)), [x, ..])) => self.one(op, x),
-            (_, Node::Op(Op::One(OneK(inner)), _)) if rounds(op) && rounds(inner) => a,
-            (_, Node::Op(Op::FromInt, _)) if rounds(op) => a,
+            (RealOne::Neg, Node::Op(Op::One(OneK(RealOne::Neg)), [x, ..])) => rule!(x),
+            (RealOne::Abs, Node::Op(Op::One(OneK(RealOne::Abs)), _)) => rule!(a),
+            (RealOne::Abs, Node::Op(Op::One(OneK(RealOne::Neg)), [x, ..])) => rule!(self.one(op, x)),
+            (_, Node::Op(Op::One(OneK(inner)), _)) if rounds(op) && rounds(inner) => rule!(a),
+            (_, Node::Op(Op::FromInt, _)) if rounds(op) => rule!(a),
             (RealOne::Single, _) => {
                 let s = self.short(a);
-                self.long(s)
+                rule!(self.long(s))
             }
             _ => self.op(Op::One(OneK(op)), [a, ZERO, ZERO]),
         }
@@ -1406,13 +1475,13 @@ impl Terms {
         match self.node(a) {
             Node::Const(k) => {
                 let s = f64::from_bits(k) as f32;
-                self.constant(if s.is_nan() { 0x7fc0_0000 } else { s.to_bits() }.into())
+                rule!(self.constant(if s.is_nan() { 0x7fc0_0000 } else { s.to_bits() }.into()))
             }
-            Node::Op(Op::Long, [x, ..]) => x,
+            Node::Op(Op::Long, [x, ..]) => rule!(x),
             // Of a choice it is the choice.
-            Node::Op(Op::Choose, [asks, x, y]) => {
+            Node::Op(Op::Choose, [asks, x, y]) if self.choices(a, CHOICES) => {
                 let (x, y) = (self.short(x), self.short(y));
-                self.choose(asks, x, y)
+                rule!(self.choose(asks, x, y))
             }
             _ => self.op(Op::Short, [a, ZERO, ZERO]),
         }
@@ -1422,13 +1491,21 @@ impl Terms {
     pub(crate) fn long(&mut self, a: T) -> T {
         let a = self.and_const(a, LOW32);
         match self.node(a) {
-            Node::Op(Op::Short, [x, ..]) if self.single(x, 8) => x,
-            Node::Const(k) => self.float(f64::from(f32::from_bits(k as u32)).to_bits()),
-            Node::Op(Op::Choose, [asks, x, y]) => {
+            Node::Op(Op::Short, [x, ..]) if self.single(x, 8) => rule!(x),
+            Node::Const(k) => rule!(self.float(f64::from(f32::from_bits(k as u32)).to_bits())),
+            Node::Op(Op::Choose, [asks, x, y]) if self.choices(a, CHOICES) => {
                 let (x, y) = (self.long(x), self.long(y));
-                self.choose(asks, x, y)
+                rule!(self.choose(asks, x, y))
             }
             _ => self.op(Op::Long, [a, ZERO, ZERO]),
+        }
+    }
+
+    /// No more choices than that are within each other. Each of them has two sides, which may be made of the same one.
+    fn choices(&self, t: T, most: u32) -> bool {
+        match self.node(t) {
+            Node::Op(Op::Choose, [_, a, b]) => most > 0 && self.choices(a, most - 1) && self.choices(b, most - 1),
+            _ => true,
         }
     }
 
@@ -1461,14 +1538,14 @@ impl Terms {
 
     pub(crate) fn float_of(&mut self, a: T) -> T {
         match self.is_constant(a) {
-            Some(k) => self.constant((k as i64 as f64).to_bits()),
+            Some(k) => rule!(self.constant((k as i64 as f64).to_bits())),
             None => self.op(Op::FromInt, [a, ZERO, ZERO]),
         }
     }
 
     pub(crate) fn int_of(&mut self, a: T) -> T {
         match self.is_constant(a) {
-            Some(k) => self.constant(f64::from_bits(k) as i64 as u64),
+            Some(k) => rule!(self.constant(f64::from_bits(k) as i64 as u64)),
             None => self.op(Op::ToInt, [a, ZERO, ZERO]),
         }
     }
@@ -1479,7 +1556,7 @@ impl Terms {
     pub(crate) fn pair(&mut self, a: T, b: T) -> T {
         if let (Node::Op(Op::Word(0), [x, ..]), Node::Op(Op::Word(1), [y, ..])) = (self.node(a), self.node(b)) {
             if x == y {
-                return x;
+                return rule!(x);
             }
         }
         self.op(Op::Pair, [a, b, ZERO])
@@ -1487,7 +1564,7 @@ impl Terms {
 
     pub(crate) fn word(&mut self, v: T, k: u8) -> T {
         match self.node(v) {
-            Node::Op(Op::Pair, args) => args[usize::from(k)],
+            Node::Op(Op::Pair, args) => rule!(args[usize::from(k)]),
             _ => self.op(Op::Word(k), [v, ZERO, ZERO]),
         }
     }
@@ -1512,7 +1589,7 @@ impl Terms {
         for _ in 0..STORES {
             let Node::Store(before, to, m, val) = self.node(from) else { break };
             if to == at && m == n {
-                return val;
+                return rule!(val);
             }
             if !self.apart((at, n), (to, m)) && !far(self, (at, n), (to, m)) {
                 // Two halves that were stored by themselves.
@@ -1520,12 +1597,12 @@ impl Terms {
                     let next = self.plus(at, 4);
                     let halves = [self.load(mem, at, 4, far), self.load(mem, next, 4, far)];
                     if !halves.iter().any(|x| matches!(self.node(*x), Node::Load(..))) {
-                        return self.two(halves[0], halves[1]);
+                        return rule!(self.two(halves[0], halves[1]));
                     }
                 }
                 break;
             }
-            from = before;
+            from = rule!(before);
         }
         self.put(Node::Load(from, at, n))
     }
@@ -1533,7 +1610,7 @@ impl Terms {
     /// The lowest 32 bits of both, those of `b` above those of `a`.
     pub(crate) fn two(&mut self, a: T, b: T) -> T {
         let a = self.and_const(a, LOW32);
-        self.add_times(a, b, 1 << 32)
+        rule!(self.add_times(a, b, 1 << 32))
     }
 
     /// The lowest 32 bits of a word, or the highest ones. Of one that is loaded they are loaded.
@@ -1541,10 +1618,10 @@ impl Terms {
         match self.node(x) {
             Node::Load(mem, at, 8) => {
                 let at = self.plus(at, 4 * u64::from(k));
-                self.load(mem, at, 4, &|_, _, _| false)
+                rule!(self.load(mem, at, 4, &|_, _, _| false))
             }
             // The same one twice.
-            Node::Plus(ZERO, y, TWICE) if self.ones(y) & !LOW32 == 0 => y,
+            Node::Plus(ZERO, y, TWICE) if self.ones(y) & !LOW32 == 0 => rule!(y),
             _ if k == 0 => self.and_const(x, LOW32),
             _ => self.shr_const(x, 32),
         }
@@ -1565,7 +1642,7 @@ impl Terms {
         let val = self.and_const(val, low(8 * u32::from(n)));
         // It is there already.
         if self.load(mem, at, n, &|_, _, _| false) == val {
-            return mem;
+            return rule!(mem);
         }
         // Stores to places next to each other, those with a higher address last.
         let mut above: Vec<(T, u8, T)> = Vec::new();
@@ -1576,6 +1653,7 @@ impl Terms {
             let d = self.distance(at, to);
             if d.is_some_and(|d| d < n.into() && d + u64::from(m) <= n.into()) {
                 // All of it is written again.
+                rule!();
                 (from, found) = (before, true);
                 break;
             }
@@ -1591,21 +1669,25 @@ impl Terms {
         }
         if found {
             // There may be another one.
-            return self.store(mem, at, n, val);
+            return rule!(self.store(mem, at, n, val));
         }
         self.behind(mem, at, n, val)
     }
 
     /// Puts a store behind those of `mem`, or before some that are apart from it and have a higher address.
     fn behind(&mut self, mem: T, at: T, n: u8, val: T) -> T {
-        if let Node::Store(before, to, m, v) = self.node(mem) {
+        let (mut from, mut above) = (mem, Vec::new());
+        while let Node::Store(before, to, m, v) = self.node(from) {
             let ((_, j), (_, k)) = (self.split(at), self.split(to));
-            if (j as i64) < k as i64 && self.apart((at, n), (to, m)) {
-                let inner = self.behind(before, at, n, val);
-                return self.put(Node::Store(inner, to, m, v));
+            if j as i64 >= k as i64 || !self.apart((at, n), (to, m)) || above.len() == STORES {
+                break;
             }
+            rule!();
+            above.push((to, m, v));
+            from = before;
         }
-        self.put(Node::Store(mem, at, n, val))
+        let mem = self.put(Node::Store(from, at, n, val));
+        above.into_iter().rev().fold(mem, |mem, (to, m, v)| self.put(Node::Store(mem, to, m, v)))
     }
 }
 

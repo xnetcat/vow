@@ -9,7 +9,7 @@ use super::facts::{Facts, Span};
 use super::sem::{Around, Did, Event, Fixed, Sem, What};
 use super::shape::{edges, Shape, NO};
 use super::terms::{Map, Node, Op, Terms, NONE, ONE, T, ZERO};
-use super::{ends_of, Claim, Ends, Hints, Part, Promise, Said, Was};
+use super::{ends_of, Claim, Ends, Hints, Part, Promise, Said, Was, TURNS};
 use crate::{Arg, Does, End, Function, Inst, Value};
 use std::collections::HashSet;
 
@@ -17,6 +17,8 @@ use std::collections::HashSet;
 pub(super) enum Stop {
     /// The graphs differ, or nobody can say that they do not.
     Differs(String),
+    /// It takes too long to say.
+    TooLong(&'static str),
     /// Something that was taken for the same on all ways to a block is not: once more from the start.
     Again,
 }
@@ -43,6 +45,10 @@ const FEW: usize = 64;
 const SIZES: Ends = (0, i64::MAX);
 /// How often a way of the old graph may split until it is where the new one is.
 const SPLITS: u32 = 24;
+/// And how often at the same branch, which then is one of a loop.
+const AROUND: usize = 2;
+/// How many branches within one another are brought together.
+const NESTED: usize = 24;
 /// How many questions within two terms are tried both ways to see that they are the same.
 const CASES: u32 = 4;
 /// So many of the last questions that were answered are compared bit by bit with one of the old graph.
@@ -58,6 +64,8 @@ struct Here {
     moved: bool,
     /// By an edge that leads back.
     back: bool,
+    /// The new one has been in this block of the old graph meanwhile, and this one has still to go there. Or `NO`.
+    late: u32,
     old: T,
     new: T,
     size: T,
@@ -83,6 +91,7 @@ enum Step {
 }
 
 /// What the old graph has where the new one gets to a block with several ways to it.
+#[derive(Clone)]
 struct Arrival {
     /// The blocks of the old graph that have run since the one that dominates this one.
     chain: Vec<u32>,
@@ -119,6 +128,26 @@ enum Task {
     /// A block with several ways to it, once all of them but those of its loops are known.
     Join(u32, Here),
     Undo(Mark),
+    /// The blocks with several ways to them that this one dominates have been looked at. If loops have several entrances, a way may lead to one
+    /// of them that had none when it was its turn.
+    Late(u32, Here),
+    /// All blocks of a loop were looked at.
+    Loop(Box<Loop>),
+}
+
+/// A loop of the new graph while its blocks are looked at. If what was said of its first block does not hold for a way back to that, all of it
+/// is looked at once more from there, as if nothing behind this had happened.
+struct Loop {
+    block: u32,
+    /// What [`Walk::join`] was given, and the ways to the block from in front.
+    here: Here,
+    arrivals: Vec<Arrival>,
+    from: Mark,
+    /// How long these were.
+    came: usize,
+    joined: usize,
+    broken: usize,
+    given: usize,
 }
 
 pub(super) struct Walk<'a> {
@@ -161,9 +190,18 @@ pub(super) struct Walk<'a> {
     kept: Vec<Option<Kept>>,
     /// What is known to differ between the ways to a block of the new graph: values of the old one, or its memory, size and own word.
     /// Those with the same number may still be the same as each other.
-    apart: &'a mut Map<(u32, Value), Value>,
+    apart: &'a mut Apart,
     /// Something new is in it, so all of this has to be done once more.
     again: bool,
+    /// The blocks of loops that are looked at now, and which of those have to be looked at again. The number of the latter.
+    open: Vec<bool>,
+    doubted: Vec<bool>,
+    doubts: usize,
+    /// To which blocks an arrival was added, and for which `kept` was set, in this order.
+    came: Vec<u32>,
+    joined: Vec<u32>,
+    /// How often a loop was looked at once more.
+    pub(super) turns: usize,
     /// Where the new graph is, for messages.
     place: (u32, u32),
     /// The check of the new graph that the old one may have on some of its ways only, and whether it had it.
@@ -172,12 +210,47 @@ pub(super) struct Walk<'a> {
     pub(super) steps: usize,
     /// How many ways of a branch are only tried here, one within another.
     trying: u32,
+    /// The branches of the old graph that are brought together here, one within another.
+    merging: Vec<u32>,
+    /// Where the way that is followed here has split.
+    splitting: Vec<u32>,
+    /// From which blocks of the old graph each of these can be reached.
+    reached: Map<u32, Vec<bool>>,
     /// Something is wrong, and what is known where it is has been looked at.
     wrong: bool,
     most_steps: usize,
     pub(super) broken: Vec<Promise>,
+    /// What holds as long as these do, which it was told.
+    pub(super) given: Vec<(Promise, Vec<Promise>)>,
     /// What it was told, each with the least end, in the order of their numbers in `facts`.
     told: Vec<Promise>,
+    /// Nothing of that is taken for granted. Of which values something was said, and what.
+    alone: bool,
+    said_of: Map<T, (Ends, Promise)>,
+}
+
+/// See [`Walk::apart`].
+#[derive(Default)]
+pub(super) struct Apart {
+    all: Map<(u32, Value), Value>,
+    /// The values of the old graph among them, for each block.
+    values: Map<u32, Vec<Value>>,
+}
+
+impl Apart {
+    fn get(&self, key: &(u32, Value)) -> Option<&Value> {
+        self.all.get(key)
+    }
+
+    fn contains_key(&self, key: &(u32, Value)) -> bool {
+        self.all.contains_key(key)
+    }
+
+    fn insert(&mut self, (n, v): (u32, Value), class: Value) {
+        if self.all.insert((n, v), class).is_none() && v < NEW {
+            self.values.entry(n).or_default().push(v);
+        }
+    }
 }
 
 /// In `apart`, in the place of a value.
@@ -207,6 +280,8 @@ pub(super) struct Both<'a> {
     pub(super) old_shape: &'a Shape,
     pub(super) new_shape: &'a Shape,
     pub(super) meets: &'a [u32],
+    /// Whether it takes for granted what it was told of the numbers that come from other functions.
+    pub(super) alone: bool,
 }
 
 /// The parameters of loops that each turn passes on as they are, also through parameters of blocks within the loop.
@@ -218,7 +293,7 @@ fn steady(f: &Function, shape: &Shape) -> HashSet<Value> {
         Arg::Const(_) => None,
     };
     let mut passed: Map<Value, Option<Value>> = Map::default();
-    let mut heads = Vec::new();
+    let mut heads = HashSet::new();
     for b in &shape.order {
         let params = &f.blocks[*b as usize].params;
         if shape.into[*b as usize] == shape.front[*b as usize] {
@@ -234,7 +309,7 @@ fn steady(f: &Function, shape: &Shape) -> HashSet<Value> {
             if shape.dominates(e.to, *b) {
                 for (p, a) in f.blocks[e.to as usize].params.iter().zip(&e.args) {
                     if root(&is, a) != Some(*p) {
-                        heads.retain(|h| h != p);
+                        heads.remove(p);
                     }
                 }
                 continue;
@@ -245,7 +320,7 @@ fn steady(f: &Function, shape: &Shape) -> HashSet<Value> {
             }
         }
     }
-    heads.into_iter().collect()
+    heads
 }
 
 fn begins(f: &Function, shape: &Shape) -> Vec<Option<Arg>> {
@@ -261,24 +336,15 @@ fn begins(f: &Function, shape: &Shape) -> Vec<Option<Arg>> {
     known.into_iter().map(Option::flatten).collect()
 }
 
-fn homes(f: &Function) -> Vec<u32> {
-    let mut home = vec![NO; f.words.len()];
-    for (block, b) in f.blocks.iter().zip(0..) {
-        let all = block.params.iter().chain(block.insts.iter().flat_map(|i| i.results.iter()));
-        all.for_each(|v| home[*v as usize] = b);
-    }
-    f.params.iter().for_each(|v| home[*v as usize] = 0);
-    home
-}
-
 impl<'a> Walk<'a> {
-    pub(super) fn new(both: &Both<'a>, apart: &'a mut Map<(u32, Value), Value>) -> Walk<'a> {
-        let Both { said, old, new, hints, claims, old_shape, new_shape, meets } = *both;
+    pub(super) fn new(both: &Both<'a>, apart: &'a mut Apart, most_work: u64) -> Walk<'a> {
+        let Both { said, old, new, hints, claims, old_shape, new_shape, meets, alone } = *both;
         let mut t = Terms::new();
+        t.has_at_most(most_work);
         let secret = std::array::from_fn(|_| t.leaf());
         let fixed = Fixed { secret, held: t.leaf() };
         let memory = t.leaf();
-        let here = Here { at: (0, 0), moved: true, back: false, old: memory, new: memory, size: t.leaf(), own: t.leaf() };
+        let here = Here { at: (0, 0), moved: true, back: false, late: NO, old: memory, new: memory, size: t.leaf(), own: t.leaf() };
         let mut w = Walk {
             facts: Facts::default(),
             fixed,
@@ -290,8 +356,8 @@ impl<'a> Walk<'a> {
             old_shape,
             new_shape,
             meets,
-            old_home: homes(old),
-            new_home: homes(new),
+            old_home: old_shape.homes(old),
+            new_home: new_shape.homes(new),
             begins: begins(old, old_shape),
             steady: [steady(old, old_shape), steady(new, new_shape)],
             cur: vec![NONE; old.words.len()],
@@ -310,15 +376,27 @@ impl<'a> Walk<'a> {
             kept: new.blocks.iter().map(|_| None).collect(),
             apart,
             again: false,
+            open: vec![false; new.blocks.len()],
+            doubted: vec![false; new.blocks.len()],
+            doubts: 0,
+            came: Vec::new(),
+            joined: Vec::new(),
+            turns: 0,
             place: (0, 0),
             check: None,
             bits: Bits::default(),
             steps: 0,
             trying: 0,
+            merging: Vec::new(),
+            splitting: Vec::new(),
+            reached: Map::default(),
             wrong: false,
             most_steps: STEPS_AT_LEAST + STEPS_FOR_EACH * (old.insts() + new.insts()),
             broken: Vec::new(),
+            given: Vec::new(),
             told: Vec::new(),
+            alone,
+            said_of: Map::default(),
             t,
         };
         for (k, (p, q)) in old.params.iter().zip(&new.params).enumerate() {
@@ -344,6 +422,10 @@ impl<'a> Walk<'a> {
         if ends == super::ANYWHERE {
             return;
         }
+        if self.alone {
+            self.said_of.insert(x, (ends, by));
+            return;
+        }
         let possible = self.lies(x, ends);
         let number = self.told.iter().position(|p| *p == by).unwrap_or_else(|| {
             self.told.push(by);
@@ -362,12 +444,36 @@ impl<'a> Walk<'a> {
         self.facts.span(&self.t, x).within(Span { lo: lo as u64, more: hi.wrapping_sub(lo) as u64 })
     }
 
+    /// The promises that it needs to lie there, if it does with them. They are about the values that it is made of.
+    fn lies_if_told(&mut self, x: T, ends: Ends) -> Option<Vec<Promise>> {
+        if self.said_of.is_empty() {
+            return None;
+        }
+        let (m, mut needs) = (self.facts.mark(), Vec::new());
+        let mut possible = true;
+        for leaf in self.t.leaves(x) {
+            if let Some((ends, by)) = self.said_of.get(&leaf).copied() {
+                possible &= self.lies(leaf, ends);
+                needs.push(by);
+            }
+        }
+        // If it cannot lie where it is said, nothing gets here as long as that holds.
+        let lies = !needs.is_empty() && (!possible || self.has_to_lie(x, ends));
+        self.facts.undo(m);
+        lies.then_some(needs)
+    }
+
     /// Notes those that may not, of those for which something is said: nobody may take that for granted then.
     fn promises(&mut self, all: &[T], ends: &[Ends], what: impl Fn(u32, super::End) -> Promise) {
         for ((x, e), k) in all.iter().zip(ends).zip(0..) {
             for (end, e) in ends_of(*e) {
-                if !self.broken.contains(&what(k, end)) && !self.has_to_lie(*x, e) {
-                    self.broken.push(what(k, end));
+                let p = what(k, end);
+                if self.broken.contains(&p) || self.has_to_lie(*x, e) {
+                    continue;
+                }
+                match self.lies_if_told(*x, e) {
+                    Some(needs) => self.given.push((p, needs)),
+                    None => self.broken.push(p),
                 }
             }
         }
@@ -470,6 +576,7 @@ impl<'a> Walk<'a> {
         if self.has_good(at, n) {
             return true;
         }
+        self.t.works(self.good.len());
         let mut all: Vec<T> = self.good.iter().filter(|(_, all)| !all.is_empty()).map(|(b, _)| *b).collect();
         all.sort_unstable();
         let (base, k) = self.t.split(at);
@@ -496,6 +603,9 @@ impl<'a> Walk<'a> {
     }
 
     fn same_in(&mut self, a: T, b: T, cases: u32) -> bool {
+        if self.t.is_tired() {
+            return false;
+        }
         let (a, b) = (self.reduce(a), self.reduce(b));
         if a == b {
             return true;
@@ -557,8 +667,12 @@ impl<'a> Walk<'a> {
 
     /// One that is a number.
     fn asked(&self, t: T) -> Option<T> {
-        let mut stack = vec![t];
+        let (mut stack, mut left) = (vec![t], 200);
         while let Some(t) = stack.pop() {
+            left -= 1;
+            if left == 0 {
+                return None;
+            }
             match self.t.node(t) {
                 Node::In(..) => return Some(t),
                 Node::Op(Op::Less | Op::Below | Op::LessF | Op::LessOrEqualF | Op::Equal, _) => return Some(t),
@@ -697,6 +811,16 @@ impl<'a> Walk<'a> {
         self.here.back = self.old_shape.back(self.here.at.0, e.to);
         self.here.at = (e.to, 0);
         self.here.moved = true;
+        if self.here.late == e.to {
+            self.here.late = NO;
+        }
+        Ok(())
+    }
+
+    fn is_it_too_much(&self) -> Result<()> {
+        if self.t.is_tired() {
+            return Err(Stop::TooLong("it takes too long"));
+        }
         Ok(())
     }
 
@@ -704,8 +828,9 @@ impl<'a> Walk<'a> {
     fn step(&mut self) -> Result<Step> {
         self.steps += 1;
         if self.steps > self.most_steps {
-            return differs("there are too many ways in the graph as it was");
+            return Err(Stop::TooLong("there are too many ways in the graph as it was"));
         }
+        self.is_it_too_much()?;
         let old = self.old;
         let (b, i) = self.here.at;
         let block = &old.blocks[b as usize];
@@ -797,10 +922,9 @@ impl<'a> Walk<'a> {
             if let Some((at, n)) = did.reads {
                 self.is_good(at, n);
             }
-            if let Some(by) = did.divides_by {
-                let zero = self.t.same(by, ZERO);
-                // If it is, nothing gets here.
-                let _ = self.facts.assume(&mut self.t, zero, false);
+            if let Some(holds) = did.needs {
+                // If it does not, nothing gets here.
+                let _ = self.facts.assume(&mut self.t, holds, true);
             }
         }
         for (at, n, val) in did.writes.iter() {
@@ -827,7 +951,10 @@ impl<'a> Walk<'a> {
     /// Runs both sides of a branch to where they meet, and has the values there as choices. `false`: that cannot be done.
     fn merge(&mut self, not_through: u32, left: &mut usize) -> Result<bool> {
         self.trying += 1;
-        let merged = self.merge_ways(not_through, left)?;
+        let depth = self.merging.len();
+        let merged = self.merge_ways(not_through, left);
+        self.merging.truncate(depth);
+        let merged = merged?;
         self.trying -= 1;
         Ok(merged)
     }
@@ -836,13 +963,15 @@ impl<'a> Walk<'a> {
         let old = self.old;
         let b = self.here.at.0;
         let to = self.meets[b as usize];
-        if to == NO || to == not_through {
+        // A way that comes back to the same branch goes around a loop, and would do so for ever.
+        if to == NO || to == not_through || self.merging.contains(&b) || self.merging.len() >= NESTED {
             return Ok(false);
         }
         let all = self.questions(true, &old.blocks[b as usize].end)?;
         if all.len() > 8 {
             return Ok(false);
         }
+        self.merging.push(b);
         let start = self.here;
         let check = self.check;
         let mut found: Vec<(T, Vec<T>, Here)> = Vec::new();
@@ -859,6 +988,12 @@ impl<'a> Walk<'a> {
             self.check = check;
             let mut fits = true;
             while self.here.at != (to, 0) {
+                // Of what a block computes that all ways to `to` go through, `to` sees what it was last. If one of the two ways goes through it
+                // once more, as around a loop, that is not what it was in front of the branch.
+                if self.here.at.1 == 0 && self.old_shape.dominates(self.here.at.0, to) {
+                    fits = false;
+                    break;
+                }
                 *left = left.saturating_sub(1);
                 if *left == 0 || self.here.at == (not_through, 0) {
                     fits = false;
@@ -935,7 +1070,8 @@ impl<'a> Walk<'a> {
     fn next(&mut self) -> Result<Step> {
         let mut left = STEPS;
         loop {
-            left -= 1;
+            // A merge takes its steps from the same number, and may have used all of them.
+            left = left.saturating_sub(1);
             if left == 0 {
                 return differs("the graph as it was goes on without end");
             }
@@ -961,16 +1097,25 @@ impl<'a> Walk<'a> {
     /// `holds` is asked at each step, and `at_end` where it cannot go on.
     fn ahead(&mut self, holds: &dyn Fn(&Walk) -> bool, at_end: &dyn Fn(&mut Walk) -> bool) -> Result<bool> {
         self.trying += 1;
-        let found = self.finds(holds, at_end)?;
+        let mut found = self.finds(holds, at_end)?;
+        if !found && self.trying == 1 {
+            // What the old graph has loaded on the way says more of what was assumed before, and that may say which way it goes.
+            self.steps += self.facts.assumed();
+            // If that cannot be, no run gets here.
+            found = !self.facts.renew(&mut self.t) || self.finds(holds, at_end)?;
+        }
         self.trying -= 1;
         Ok(found)
     }
 
     fn finds(&mut self, holds: &dyn Fn(&Walk) -> bool, at_end: &dyn Fn(&mut Walk) -> bool) -> Result<bool> {
-        if holds(self) || at_end(self) {
+        if holds(self) {
             return Ok(true);
         }
         let (m, start) = (self.mark(), self.here);
+        // Within a block that it has begun there is only one way, and it is as well there as here: then nobody has to go it once more. The same
+        // if it gets to the block that the new graph is in.
+        let is_in = self.hints.was(self.place.0);
         let mut left = AHEAD;
         let mut found = false;
         while left > 1 && !found {
@@ -983,6 +1128,12 @@ impl<'a> Walk<'a> {
             found = holds(self);
         }
         let found = found || at_end(self);
+        let o = self.here.at.0;
+        let straight = start.at.1 > 0 && start.at.1 as usize + AHEAD - left == self.here.at.1 as usize;
+        let same = o == start.at.0 && straight || self.here.at.1 > 0 && is_in == Was::Block(o);
+        if found && same && self.trying == 1 && !self.hints.behind[o as usize] {
+            return Ok(true);
+        }
         // The next one to ask mostly asks for what comes next: it finds it here, and does not go all the way once more.
         if found && self.good_log.len() > m.good {
             for _ in left..AHEAD {
@@ -992,7 +1143,16 @@ impl<'a> Walk<'a> {
             }
         }
         // What the old graph surely reads or writes from here on is good here, too, and stays known.
+        // So is where the numbers lie that it loads: the new graph may have asked for the same one already.
+        let loads = self.cur_log[m.cur..].iter().filter_map(|(v, _)| self.hints.loads.get(v).map(|ends| (self.cur[*v as usize], *ends)));
+        let loads: Vec<(T, Ends)> = loads.filter(|(t, _)| *t != NONE).collect();
         self.undo(Mark { good: self.good_log.len(), ..m });
+        for (t, ends) in loads {
+            let (lo, hi) = self.facts.span(&self.t, t).signed();
+            if lo < ends.0 || hi > ends.1 {
+                self.lies(t, ends);
+            }
+        }
         self.here = start;
         Ok(found)
     }
@@ -1020,17 +1180,14 @@ impl<'a> Walk<'a> {
                 return Ok(false);
             }
         }
-        if let Some(by) = did.divides_by {
-            let zero = self.t.same(by, ZERO);
-            if !self.ahead(&|me| me.facts.decide(&me.t, zero) == Some(false), &|_| false)? {
-                return differs(format!("it divides by {}, which may be 0", self.t.show(by)));
+        if let Some(holds) = did.needs {
+            if !self.ahead(&|me| me.facts.decide(&me.t, holds) == Some(true), &|_| false)? {
+                return differs(format!("it divides, and nothing says that {} holds there", self.t.show(holds)));
             }
         }
-        for (at, n, val) in did.writes.iter() {
-            // What does not show in the memory has to be good by itself.
-            if self.t.store(self.here.new, *at, *n, *val) == self.here.new
-                && !self.ahead(&|me| me.has_good(*at, *n), &|me| me.has_same_good(*at, *n))?
-            {
+        for (at, n, _) in did.writes.iter() {
+            // It has to come before whatever ends the program if the address is bad, too: that is no question of what the memory holds at the end.
+            if !self.ahead(&|me| me.has_good(*at, *n), &|me| me.has_same_good(*at, *n))? {
                 return differs("it writes where nothing was written before");
             }
         }
@@ -1059,7 +1216,7 @@ impl<'a> Walk<'a> {
             if !alike && o.what == What::ReadShared {
                 // Nobody has to look at it: if the new graph uses what comes out, that is not known there.
                 let x = self.t.leaf();
-                self.set(was.results[0], x);
+                was.results.iter().for_each(|v| self.set(*v, x));
                 self.here.at.1 += 1;
                 continue;
             }
@@ -1198,38 +1355,116 @@ impl<'a> Walk<'a> {
     pub(super) fn run(&mut self) -> Result<()> {
         match self.walk() {
             Ok(()) if self.again => Err(Stop::Again),
-            // It may be that only because of something that turned out to be wrong, or because of a guess that is.
-            Err(Stop::Differs(_)) if self.again || self.guesses() => Err(Stop::Again),
+            // It may be that only because of something that turned out to be wrong.
+            Err(Stop::Differs(_)) if self.again => Err(Stop::Again),
             other => other,
         }
     }
 
-    /// Takes back what was guessed of the values that change in loops. `false`: there is nothing left.
-    fn guesses(&mut self) -> bool {
-        let mut some = false;
-        for (kept, n) in self.kept.iter().zip(0..).filter(|(_, n)| self.hints.loops[*n as usize]) {
-            for (v, said) in kept.iter().flat_map(|k| &k.values) {
-                if matches!(said, Known::Is(_)) && kept.iter().any(|k| k.varies.contains(v)) && !self.apart.contains_key(&(n, *v)) {
-                    self.apart.insert((n, *v), *v);
-                    some = true;
-                }
+    /// Takes back what was guessed of the values that change in the loops around this place: others are not seen here.
+    fn guesses(&mut self) {
+        for n in 0..self.open.len() {
+            let Some(kept) = self.kept[n].as_ref().filter(|_| self.open[n]) else { continue };
+            let n = n as u32;
+            let guess = |(v, said): &(Value, Known)| matches!(said, Known::Is(_)) && kept.varies.contains(v);
+            let all: Vec<Value> = kept.values.iter().filter(|k| guess(k)).map(|(v, _)| *v).collect();
+            let new: Vec<Value> = all.into_iter().filter(|v| !self.apart.contains_key(&(n, *v))).collect();
+            if !new.is_empty() {
+                new.iter().for_each(|v| self.apart.insert((n, *v), *v));
+                self.doubt(n);
             }
         }
-        some
     }
 
     fn walk(&mut self) -> Result<()> {
         let mut tasks = vec![Task::Block(0)];
         self.runs(0, 1);
         while let Some(task) = tasks.pop() {
-            match task {
-                Task::Undo(m) => self.undo(m),
-                Task::Block(b) => self.block(b, &mut tasks)?,
-                Task::Edge(b, k, here) => self.edge(b, k as usize, here, &mut tasks)?,
-                Task::Join(b, here) => self.join(b, here, &mut tasks)?,
+            self.is_it_too_much()?;
+            let done = match task {
+                Task::Undo(m) => {
+                    self.undo(m);
+                    Ok(())
+                }
+                Task::Block(b) => self.block(b, &mut tasks),
+                Task::Edge(b, k, here) => self.edge(b, k as usize, here, &mut tasks),
+                Task::Join(b, here) => self.join(b, here, &mut tasks),
+                Task::Late(b, here) => {
+                    let all = self.hints.children.of(b).iter();
+                    if let Some(c) = all.copied().find(|c| !self.arrivals[*c as usize].is_empty()) {
+                        tasks.extend([Task::Late(b, here), Task::Join(c, here)]);
+                    }
+                    Ok(())
+                }
+                Task::Loop(l) => self.leave(*l, &mut tasks),
+            };
+            if let Err(e) = done {
+                if matches!(e, Stop::Differs(_)) && self.doubts == 0 && !self.again {
+                    self.guesses();
+                }
+                // It may be wrong only because something else is, which is known already: what comes in the outermost loop of which that is so.
+                let doubted = |t: &Task| matches!(t, Task::Loop(l) if self.doubted[l.block as usize]);
+                match tasks.iter().position(doubted) {
+                    Some(at) if matches!(e, Stop::Differs(_)) => {
+                        for t in tasks.drain(at + 1..) {
+                            if let Task::Loop(l) = t {
+                                self.open[l.block as usize] = false;
+                                self.doubted[l.block as usize] = false;
+                            }
+                        }
+                        self.doubts = 1;
+                        (self.trying, self.wrong, self.check) = (0, false, None);
+                        self.merging.clear();
+                        self.splitting.clear();
+                    }
+                    _ => return Err(e),
+                }
             }
         }
+        // A way that nobody has looked at must not be there.
+        if self.arrivals.iter().any(|a| !a.is_empty()) {
+            return differs("there is a way that was not looked at");
+        }
         Ok(())
+    }
+
+    /// At the end of a loop: once more, if something that was said of its first block is not so.
+    fn leave(&mut self, l: Loop, tasks: &mut Vec<Task>) -> Result<()> {
+        let b = l.block as usize;
+        self.undo(l.from);
+        self.open[b] = false;
+        if !std::mem::replace(&mut self.doubted[b], false) {
+            return Ok(());
+        }
+        self.doubts -= 1;
+        // All of a loop around it is looked at once more, or all of the function.
+        if self.doubts > 0 || self.again {
+            return Ok(());
+        }
+        self.turns += 1;
+        if self.turns > TURNS {
+            return Err(Stop::TooLong("a loop does not come to an end"));
+        }
+        for c in self.came.drain(l.came..).rev() {
+            self.arrivals[c as usize].pop();
+        }
+        for c in self.joined.drain(l.joined..) {
+            self.kept[c as usize] = None;
+        }
+        self.broken.truncate(l.broken);
+        self.given.truncate(l.given);
+        self.arrivals[b] = l.arrivals;
+        tasks.push(Task::Join(l.block, l.here));
+        Ok(())
+    }
+
+    /// Something that was said of the block `n` is not so.
+    fn doubt(&mut self, n: u32) {
+        if !self.open[n as usize] {
+            self.again = true;
+        } else if !std::mem::replace(&mut self.doubted[n as usize], true) {
+            self.doubts += 1;
+        }
     }
 
     fn block(&mut self, b: u32, tasks: &mut Vec<Task>) -> Result<()> {
@@ -1238,6 +1473,7 @@ impl<'a> Walk<'a> {
         self.depth = 2 * self.new_shape.depth[b as usize] + 2;
         for (k, i) in block.insts.iter().enumerate() {
             self.place = (b, k as u32);
+            self.is_it_too_much()?;
             let m = self.mark();
             match self.new_inst(i) {
                 Ok(true) => {}
@@ -1251,6 +1487,9 @@ impl<'a> Walk<'a> {
             let m = self.mark();
             return self.end(&block.end).or_else(|e| self.unless_impossible(m, e));
         }
+        if count > 1 || self.hints.children.of(b).len() > 1 {
+            self.to_the_end(b);
+        }
         let shape = self.new_shape;
         let joins = self.hints.children.of(b).iter().filter(|c| shape.into[**c as usize] > 1);
         // The last one is done first.
@@ -1262,9 +1501,28 @@ impl<'a> Walk<'a> {
                 unreachable!("they are joins")
             }
         });
+        if self.hints.crossed {
+            tasks.push(Task::Late(b, self.here));
+        }
         tasks.extend(all);
         tasks.extend((0..count as u32).rev().map(|k| Task::Edge(b, k, self.here)));
         Ok(())
+    }
+
+    /// Runs the old graph to the end of the block that it is in, which is done once for all ways from there.
+    fn to_the_end(&mut self, b: u32) {
+        let o = self.here.at.0;
+        if self.hints.behind[o as usize] || self.here.at.1 == 0 && self.hints.was(b) != Was::Block(o) {
+            return;
+        }
+        while (self.here.at.1 as usize) < self.old.blocks[o as usize].insts.len() {
+            let (m, start) = (self.mark(), self.here);
+            if !matches!(self.step(), Ok(Step::On)) {
+                self.undo(m);
+                self.here = start;
+                break;
+            }
+        }
     }
 
     fn edge(&mut self, b: u32, k: usize, here: Here, tasks: &mut Vec<Task>) -> Result<()> {
@@ -1289,16 +1547,19 @@ impl<'a> Walk<'a> {
                 self.val[*p as usize] = a;
             }
             self.keep_up(e.to)?;
+            if let Some(Was::Block(o)) = Some(self.hints.was(e.to)).filter(|_| self.hints.at(e.to).is_some()) {
+                self.here.late = if o == self.here.at.0 { NO } else { o };
+            }
             tasks.push(Task::Undo(m));
             tasks.push(Task::Block(e.to));
             return Ok(());
         }
         let back = self.new_shape.back(b, e.to);
-        let Some(to) = self.hints.at(self.old, e.to) else { return differs(format!("nobody says what block {} was", e.to)) };
+        let Some(to) = self.hints.at(e.to) else { return differs(format!("nobody says what block {} was", e.to)) };
         // From in front of a block to that block nothing has to happen, and within one no edge.
         let in_front = |b: u32| matches!(self.hints.was(b), Was::Before(o) | Was::Entry(o) if o == to.0);
-        let first = here.moved || in_front(e.to) || in_front(b);
-        self.here.moved = to.1 > 0 || !back && here.at == to && first;
+        let first = here.late == NO && (here.moved || in_front(e.to) || in_front(b));
+        self.here.moved = !back && (to.1 > 0 || here.at == to && first);
         self.go(to, e.to, &args, SPLITS)?;
         self.undo(m);
         Ok(())
@@ -1308,9 +1569,21 @@ impl<'a> Walk<'a> {
     /// would have to do it.
     fn keep_up(&mut self, new: u32) -> Result<()> {
         let to = match self.hints.was(new) {
-            Was::Block(o) if self.old_shape.into[o as usize] == 1 => (o, 0),
+            Was::Block(o) if self.hints.at(new).is_some() && self.old_shape.into[o as usize] == 1 => (o, 0),
             _ => return Ok(()),
         };
+        // The way there: blocks with one way to them each, and not many instructions.
+        let (mut at, mut steps) = (to.0, 0);
+        while at != self.here.at.0 {
+            at = self.old_shape.above[at as usize];
+            if at == NO || steps > KEEP_UP || self.old_shape.into[at as usize] != 1 && at != self.here.at.0 {
+                return Ok(());
+            }
+            steps += self.old.blocks[at as usize].insts.len() + 1;
+        }
+        if steps > KEEP_UP + self.here.at.1 as usize {
+            return Ok(());
+        }
         let start = self.here;
         let m = self.mark();
         for _ in 0..KEEP_UP {
@@ -1332,18 +1605,43 @@ impl<'a> Walk<'a> {
         Ok(())
     }
 
+    /// Whether a way in the old graph leads from one block to the other.
+    fn reaches(&mut self, from: u32, to: u32) -> bool {
+        let old = self.old;
+        let all = self.reached.entry(to).or_insert_with(|| {
+            let mut all = vec![false; old.blocks.len()];
+            let mut before: Vec<Vec<u32>> = vec![Vec::new(); old.blocks.len()];
+            for (block, b) in old.blocks.iter().zip(0..) {
+                edges(&block.end).iter().for_each(|e| before[e.to as usize].push(b));
+            }
+            let mut next = vec![to];
+            while let Some(b) = next.pop() {
+                if !std::mem::replace(&mut all[b as usize], true) {
+                    next.extend(&before[b as usize]);
+                }
+            }
+            all
+        });
+        all[from as usize]
+    }
+
     /// Runs the old graph until it is at the start of `to`, on each of its ways.
     fn go(&mut self, to: (u32, u32), new: u32, args: &[T], splits: u32) -> Result<()> {
-        let m = self.mark();
-        self.go_all(to, new, args, splits).or_else(|e| self.unless_impossible(m, e))
+        let (m, depth) = (self.mark(), self.splitting.len());
+        let went = self.go_all(to, new, args, splits);
+        self.splitting.truncate(depth);
+        went.or_else(|e| self.unless_impossible(m, e))
     }
 
     fn go_all(&mut self, to: (u32, u32), new: u32, args: &[T], splits: u32) -> Result<()> {
+        if splits < SPLITS && !self.reaches(self.here.at.0, to.0) {
+            return differs("the graph as it was does not get there any more");
+        }
         let mut left = STEPS;
         loop {
             // Where a loop is entered is not where it goes on.
             let turn = self.here.back && self.hints.was(new) == Was::Entry(to.0);
-            if self.here.moved && self.here.at == to && !turn {
+            if self.here.moved && self.here.at == to && self.here.late == NO && !turn {
                 return self.arrive(to, new, args);
             }
             left = left.saturating_sub(1);
@@ -1357,8 +1655,10 @@ impl<'a> Walk<'a> {
                     let was = &old.blocks[self.here.at.0 as usize].insts[self.here.at.1 as usize];
                     match did.event {
                         Some(Event { what: What::ReadShared, .. }) => {
-                            let x = self.t.leaf();
-                            self.set(was.results[0], x);
+                            for v in was.results.iter() {
+                                let x = self.t.leaf();
+                                self.set(*v, x);
+                            }
                             self.here.at.1 += 1;
                         }
                         Some(e) => return differs(format!("{:?} is gone, which was in block {}", e.what, self.here.at.0)),
@@ -1370,9 +1670,15 @@ impl<'a> Walk<'a> {
                     if self.merge(to.0, &mut left)? || self.renewed()? {
                         continue;
                     }
-                    let Some(splits) = splits.checked_sub(1) else { return differs("there are too many ways in the graph as it was") };
+                    let Some(splits) = splits.checked_sub(1) else {
+                        return Err(Stop::TooLong("there are too many ways in the graph as it was"));
+                    };
                     let old = self.old;
                     let start = self.here;
+                    if self.splitting.iter().filter(|b| **b == start.at.0).count() >= AROUND {
+                        return differs("nobody says how often a loop of the graph as it was goes around");
+                    }
+                    self.splitting.push(start.at.0);
                     let all = self.questions(true, &old.blocks[start.at.0 as usize].end)?;
                     for (k, q) in all.iter().enumerate() {
                         let m = self.mark();
@@ -1383,6 +1689,7 @@ impl<'a> Walk<'a> {
                         }
                         self.undo(m);
                     }
+                    self.splitting.pop();
                     return Ok(());
                 }
             }
@@ -1408,7 +1715,7 @@ impl<'a> Walk<'a> {
         match c {
             // One of the block itself may be computed already.
             Claim::Same(v) => {
-                let end = self.hints.at(self.old, n).map_or(0, |(_, end)| end as usize);
+                let end = self.hints.at(n).map_or(0, |(_, end)| end as usize);
                 in_front(*v) || self.old.blocks[o as usize].insts[..end].iter().any(|i| i.results.contains(v))
             }
             Claim::Sum(parts, _) | Claim::Load(parts, ..) => parts.iter().all(|(p, _)| match p {
@@ -1478,7 +1785,7 @@ impl<'a> Walk<'a> {
                 continue;
             }
             let did = self.sem(false, i)?;
-            if did.event.is_some() || did.divides_by.is_some() {
+            if did.event.is_some() || did.needs.is_some() {
                 continue;
             }
             for (r, t) in i.results.iter().zip(did.results.iter()) {
@@ -1555,6 +1862,7 @@ impl<'a> Walk<'a> {
         let Some(kept) = self.kept[n as usize].take() else {
             self.differ(n, &wrong);
             self.arrivals[n as usize].push(Arrival { chain, values, args: args.to_vec(), here: self.here });
+            self.came.push(n);
             return Ok(());
         };
         // It was there already. All that was said of it has to hold for this way, too. What does not is sorted by what it is now: those that
@@ -1594,11 +1902,11 @@ impl<'a> Walk<'a> {
                 let class = if is == NONE { v } else { *classes.entry((was, is)).or_insert(v) };
                 self.apart.insert((n, v), class);
             }
-            self.again = true;
+            self.doubt(n);
         }
         for (what, said, is) in [(MEMORY, kept.memory, self.here.new), (SIZE, kept.size, self.here.size), (OWN, kept.own, self.here.own)] {
             if said.is_some_and(|m| m != is) {
-                self.again = true;
+                self.doubt(n);
                 self.apart.insert((n, what), 0);
             }
         }
@@ -1619,14 +1927,16 @@ impl<'a> Walk<'a> {
 
     /// These were taken for true at the block `n`. If something else was wrong, too, then maybe only because of that.
     fn differ(&mut self, n: u32, wrong: &[Value]) {
-        if self.again || wrong.is_empty() {
+        if self.again || self.doubts > 0 || wrong.is_empty() {
             return;
         }
         for what in wrong {
             self.apart.insert((n, *what), 0);
         }
         // If the block was not there yet, nothing depends on it.
-        self.again = self.kept[n as usize].is_some();
+        if self.kept[n as usize].is_some() {
+            self.doubt(n);
+        }
     }
 
     /// A block with several ways to it.
@@ -1636,14 +1946,21 @@ impl<'a> Walk<'a> {
             return Ok(());
         }
         let (old, new) = (self.old, self.new);
-        let Some((o, end)) = self.hints.at(old, n) else { return differs("nobody says what this block was") };
+        let Some((o, end)) = self.hints.at(n) else { return differs("nobody says what this block was") };
         self.place = (n, 0);
         let m = self.mark();
-        tasks.push(Task::Undo(m));
+        let looped = self.hints.loops[n as usize];
+        tasks.push(if looped {
+            self.open[n as usize] = true;
+            let (came, joined, broken, given) = (self.came.len(), self.joined.len(), self.broken.len(), self.given.len());
+            Task::Loop(Box::new(Loop { block: n, here, arrivals: arrivals.clone(), from: m, came, joined, broken, given }))
+        } else {
+            Task::Undo(m)
+        });
+        self.joined.push(n);
         self.here = here;
         self.depth = 2 * self.new_shape.depth[n as usize] + 2;
         // The blocks of the old graph whose values are others now.
-        let looped = self.hints.loops[n as usize];
         // All loops that begin on the way from there are the one of this block.
         let head = self.old_shape.loops(o).take_while(|h| looped && !self.old_shape.loops(here.at.0).any(|k| k == *h)).last();
         // The way may have gone into it before: then it is one of which this block has a parameter.
@@ -1665,10 +1982,13 @@ impl<'a> Walk<'a> {
         let mut chain = vec![o];
         let mut at = o;
         let mut inside = head != NO;
+        // One that is known to have changed in a block may have done so on a way that is not there yet. Then what comes behind it ran again, too.
+        let changed = self.apart.values.get(&n).into_iter().flatten().filter_map(|v| self.old_home.get(*v as usize));
+        let first = changed.filter(|b| **b != NO && self.old_shape.dominates(**b, o)).map(|b| self.old_shape.depth[*b as usize]).min();
         while at != 0 {
             inside &= at != head;
             at = self.old_shape.above[at as usize];
-            let ran = arrivals.iter().any(|a| a.chain.contains(&at)) || self.of_block(at).any(|v| self.apart.contains_key(&(n, v)));
+            let ran = arrivals.iter().any(|a| a.chain.contains(&at)) || first.is_some_and(|d| self.old_shape.depth[at as usize] >= d);
             if !inside && !ran {
                 break;
             }
@@ -1699,7 +2019,9 @@ impl<'a> Walk<'a> {
             if class.is_none() && guess && first != NONE && ways.iter().all(|t| *t == first) {
                 return Known::Is(first);
             }
-            if ways.contains(&NONE) || looped && class.is_none() {
+            // What goes around in a loop is seldom the same as something else. But a parameter of which nobody says what it is may be one of the
+            // old graph that is the same in front of the loop.
+            if ways.contains(&NONE) || looped && class.is_none() && v & NEW == 0 && !names.contains_key(&(ways.clone(), ANY)) {
                 return Known::Named(me.t.leaf());
             }
             Known::Named(*names.entry((ways, class.unwrap_or(ANY))).or_insert_with(|| me.t.leaf()))
@@ -1838,7 +2160,7 @@ impl<'a> Walk<'a> {
         self.lies(size, SIZES);
         let (own, said) = one(self, OWN, &|h| h.own, false);
         kept.own = said;
-        self.here = Here { at: (o, end), moved: false, back: false, old: memory, new: memory, size, own };
+        self.here = Here { at: (o, end), moved: false, back: false, late: NO, old: memory, new: memory, size, own };
         for q in params {
             if self.val[*q as usize] == NONE {
                 self.val[*q as usize] = match self.claim(n, *q, o) {

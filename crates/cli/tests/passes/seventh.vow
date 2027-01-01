@@ -1,0 +1,12 @@
+proc seventh(n: i64) -> i64 { i64.div(n, 7) }
+proc all(n: i64) {
+  if n > 5 || n < 0 - 5 {
+    io.print_i64(seventh(n));
+    all(i64.div(n, 1000))
+  }
+}
+proc main() -> i64 {
+  all(9223372036854775807);
+  all(0 - 9223372036854775807);
+  0
+}

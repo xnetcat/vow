@@ -171,16 +171,30 @@ each of them and at the end, the same results or the same end of the program, an
 
 How it goes (`walk.rs`): it goes through the new graph along the tree of dominators and lets the old one follow. At each branch of the new graph it notes what holds from there on, and the old one goes on as long as that says
 where to. Where ways meet, the values of both graphs that are the same on all ways stay so, and one that is not gets a new name; it begins again with what turned out to be different, until nothing changes.
-For loops that is an induction over the turns.
 
 - **Terms** (`terms.rs`). A value is written in one form, whichever way it was computed: sums with factors, quotients by a constant however they were made, lanes as words, a load by what was stored there. The rules are of
   the validator. `rules.rs` builds random terms and compares each with what the operations give for numbers near all ends, one after the other, and tries the rule for quotients with each divisor and multiplier in
   turn. `bits.rs` compares two forms bit by bit where shifts, masks and exclusive ors are mixed.
 - **Facts** (`facts.rs`). Between which numbers a term lies, and which comparisons hold, from the branches in front.
 - **Memory.** A load gets what a store in front of it wrote only if both are at the same address, and passes a store only if the difference of the addresses says that they have no byte in common.
+  A store needs, as a load does, that the old graph has used the address before or surely will before anything that can be seen: a store in front of its bounds check is refused.
 - **Promises** (`settle.rs`). The optimiser lets a function know between which numbers its arguments and the results of its calls lie. Most functions are the same without that. For those that are not, each
   promise that they depend on is looked at at every call or every return, with what is promised to the function where that is. One that may be broken is taken back, and so is one that somebody who has to
   keep it was not asked about. The functions that depended on it are compared again without it. What a call may write is compared with what the called function does.
+
+#### Loops
+
+A block of the new graph with several ways to it has one state: the place where the old graph is then, which values of both are equal, what the memories have in common, and which facts hold. Three things are shown of it.
+
+- **The same values.** Every way into the block that a run can take is compared with that state, those that lead back among them, and so is one that only turns up after the block was looked at, as in a loop with two entrances. What is not so
+  on one of them is taken out of the state, and all that followed from it is done again. In the end the state holds on the first way in, and if it held at the start of a turn it holds at the start of the next one. So it holds at each turn, and
+  what is known at a way out is what the last turn has left.
+- **The same events.** Between two such places both graphs do the same calls and writes, give the same results, and stop in the same way.
+- **The same end.** Each round trip of the new graph has an edge that leads back in the order in which its blocks are looked at, whatever entrances the loop has. On the way to such an edge the old graph has to have gone along at least one edge of its own
+  since the new one was in that block. So if the new graph goes on for ever, the old one does, too. A block that says of itself that it goes on behind a value of the old graph (`Was::Behind`) does not count as such a step.
+
+The argument asks nothing of the order of the entrances, so a loop with two of them that stays as it is passes. One where the passes changed which block begins a turn mostly does not, and the function gets fewer passes.
+Where both ways of a branch of the old graph are brought together to go on behind it, no way may lead through a block that all ways go through once more: values behind the branch would be those of another turn.
 
 It is told three things, and believes none: which block of the old graph a block with several ways to it was (or that it is where a loop is entered, `Was::Entry`), what a parameter that a pass has made is in values of the
 old graph, and between which numbers the parameters of blocks lie. A wrong hint makes the comparison fail, or it is dropped.
@@ -194,9 +208,20 @@ It believes this:
 ### If it cannot follow
 
 Two graphs that do the same can be too different for this. Then the backend makes the function again from the copy, with fewer passes: first without those that copy blocks or make pairs, then also without those that move
-code, and at last only with what code generation needs. The last one has the blocks of the copy, and if the walk does not get through it either, `direct.rs` compares them one by one, without a word about the ways through them. If a
+code, then only with what code generation needs, and at last with that and without anything that it is told of other functions. The last two have the blocks of the copy. If the walk does not get through them either, `direct.rs` compares them one by one, without a word about the ways through
+them and without facts: each block has to do the same with the same values, and go on to the same blocks. All functions of `apps/vgrep`, `vjq`, `vdiff` and `vreplace` pass this comparison alone if they are made in this way. If a
 promise cannot be shown and a function does not do without it, that function is made again and its passes are told nothing. Then it has to be the same without any promise, or it gets fewer passes, too. Its callers have been made by then: if it destroys a register now that it did not destroy before, the whole
-program is made again. Only if all of this fails the build ends with `E4120`.
+program is made again.
+
+There are two ways to fail, and they end differently if the last try fails, too.
+
+- **A difference**: the comparison came to an end and a value, an address, an event or an edge is not what it was. The build ends with `E4120` and writes nothing. With the fewest passes the two graphs are so close that each difference is a mistake of the compiler or
+  of the validator.
+- **Nobody knows**: the comparison was given up, since the function is too large or a fault of the validator itself stopped it. The function is built as it is, `vow build` says on stderr how many of them there are (`--json` has them as `not_compared`), its callers may rely on
+  nothing that it promises, and the program is not kept in the cache. A right program must not be refused for its size. What was seen to be wrong is never built.
+
+The limit counts steps and not seconds: 8,000,000 for a function and 4,000 more for each of its instructions, so a program gives the same code on each machine. Each term that is made or looked at, each fact that is asked and each instruction that is followed costs steps.
+In the build of a release a panic of the validator is caught and counts as the second way; in the tests it ends the build.
 
 So a mistake of a pass that changes what a function does gives a function without that pass, and one of the checker costs speed in one function. `vow build --counts` says how many functions have fewer passes, those whose passes are told nothing among them. In the
 89 programs of `examples/`, `apps/` and `bench/` these are 152 of 5,604 functions for x86-64 and 137 of 5,421 for ARM64. Rounds of a hash with a byte order of its own, long loops that were
@@ -246,7 +271,16 @@ to be found. They are `the_validator_finds_mistakes_of_the_compiler` in `crates/
 `crates/cli/tests/validate.rs`, on the examples and some programs with sums that do not fit. `VOW_FAULTS=100` makes more of each kind. A third one makes them in programs for ARM64 and Windows, which it
 does not run: there 95 in 100 of those that change the code have to be found.
 
-`crates/validate/src/passes/tries.rs` has pairs of small graphs. Each pair that does not do the same is tried with many wrong hints, too. `crates/backend/src/faults/passes.rs` has 46 mistakes of the passes: a wrong multiplier for a
+The rules of the passes have three tests of their own in `crates/validate/src/passes/`.
+
+- `every.rs` goes over all rules. Each place in `terms.rs`, `bits.rs` and `facts.rs` that gives a term in another form is written in `rule!(..)`, which counts in tests how often it was used. Random terms, questions and facts about numbers near all ends are
+  put together, and each answer is compared with what the operations give. The test fails if a rule was used less than 500 times, and if a line of these files returns something and has no mark. `VOW_RULES=n` makes n times as many.
+- `graphs.rs` makes random graphs with loops, calls, memory, pairs, lanes and floats of 32 and 64 bits, changes them in right and in wrong ways, with true and with wrong hints, and runs both for many arguments where the check says that they are the same. One more test does so for programs of several functions with promises, and a third
+  one gives it graphs that are broken in themselves. `VOW_GRAPHS=n` tries n seeds, and `VOW_GRAPHS_FROM` says where they start.
+- `large.rs` has graphs that grow in one direction: rows of one operation, whole numbers of each other, stores, calls, branches, loops behind each other and in each other. Each comparison has to come to an end within the limit and with the stack of a
+  thread. `VOW_LARGE=n` makes them n times as large.
+
+`crates/validate/src/passes/tries.rs` has pairs of small graphs. Each pair that does not do the same is tried with many wrong hints, too. `crates/backend/src/faults/passes.rs` has 54 mistakes of the passes: a wrong multiplier for a
 division, a load that passes a store or a test, a store that is gone, a call that is there twice, a loop with a turn less, two lanes exchanged. `it_finds_mistakes_of_the_passes` in `crates/cli/tests/validate.rs` plants them in
 the examples and some benchmarks. A mistake counts as found if no program with it comes out, and of each kind at least one has to be found. Seven kinds find nothing or one single place to change in these programs, since `simplify` has done all of it
 before the copy is made; `a_wrong_rule_is_found_where_no_program_needs_it` gives a small graph for each of them to the pass itself. One of these, two questions that become one (`ranges`), is not followed at all: a function

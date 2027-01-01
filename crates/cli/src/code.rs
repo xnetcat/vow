@@ -77,6 +77,8 @@ fn keys(program: &Program, target: Target, options: &vow_backend::Options) -> Ke
         pieces.push((k, bytes));
     }
     let mut h = Bytes { sum: Sha256::new(), waiting: Vec::new() };
+    // What was counted so far makes no other code.
+    let options = vow_backend::Options { counts: None, ..options.clone() };
     (COMPILER, target.name(), format!("{options:?}")).hash(&mut h);
     (types, funcs, main, imports, exports).hash(&mut h);
     for (k, (at, bytes)) in data.iter().enumerate() {
@@ -119,6 +121,10 @@ impl Code {
             return Ok(bytes);
         }
         let bytes = make()?;
+        // That functions were not compared is said each time, and who takes the code from here would not know it.
+        if options.counts.and_then(|c| c.lock().ok()).is_some_and(|c| c.passes.unknown > 0) {
+            return Ok(bytes);
+        }
         let places: Option<Vec<usize>> = keys.pieces.iter().map(|(k, _)| once(&bytes, &program.data[*k].1)).collect();
         match places {
             Some(places) => {

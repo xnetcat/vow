@@ -2712,6 +2712,8 @@ fn emit_told(
     let mut module = middle(program, validated, &records, &traits, &[program.main.0], options.workers)?;
     // On Windows a vector loop has one register less for what it is given.
     let detect = vector::run(&mut module, vector::x86_isas(vectors), vector::MAX_ARGS - usize::from(windows), options.workers)?;
+    #[cfg(debug_assertions)]
+    crate::faults::quiet(&mut module.effects);
     // A function with operations on vectors, or with four numbers that go the same way, has a second
     // body, for processors with AVX2; or its only one is for them.
     let only = vectors == Vectors::Avx2;
@@ -2920,7 +2922,7 @@ fn emit_told(
         let around = (known.0, known.1, &frames);
         let once = |was: &Fun, fewer: u8| {
             passes::once_more(|| {
-                let mut f = was.clone();
+                let mut f = was.with(fewer);
                 let frame = mopt::finish(&mut f, effects, &Traits { has, fewer, ..traits });
                 let wide = vex(&f);
                 function(f, frame, wide, options.bounds_checks, around, &func_labels, &kernels, rt, name)
@@ -2937,7 +2939,7 @@ fn emit_told(
             }
         };
         // What cannot be followed is made with less. If that is another program, too, there is none.
-        for fewer in 1..=passes::FEWEST {
+        for fewer in 1..=passes::LAST {
             let Some(was) = was.as_ref().filter(|_| matches!(code, Err(Stopped::Passes(_)))) else { break };
             code = once(was, fewer);
             if let Ok(code) = &mut code {

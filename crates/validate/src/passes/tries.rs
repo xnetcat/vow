@@ -5,10 +5,14 @@
 //! `jump N a b`, `if a < b N a : M b`, `ret a` and `exit a` end a block. Values are names of one letter.
 
 use super::shape::Shape;
-use super::{check, compare, direct, settle, Claim, Promise, Said, Was};
+use super::{compare, direct, settle, Claim, Promise, Said, Was};
 use crate::meaning::{Meaning, Whole};
 use crate::{Access, Arg, Block, Does, Edge, End, Extend, Function, Inst, Is, Memory, Stop, Test, Touches, Value};
 use vow_core::workers::Workers;
+
+fn check(old: &Function, new: &Function, said: &Said) -> Result<(), super::Difference> {
+    super::check(old, new, said, false).map(|_| ())
+}
 
 fn value(name: &str) -> Value {
     name.bytes().next().map_or(0, |b| u32::from(b - b'a'))
@@ -133,7 +137,7 @@ fn other(old: &str, new: &str, was: &[u32], why: &str) {
             (0..new.blocks.len() as u32).map(|b| (seed * (b + 1) + seed / 7) % n).map(|b| if b + 1 == n { 99 } else { b }).collect();
         assert!(check(&old, &new, &said(&was)).is_err(), "with {was:?}");
     }
-    direct::check(&old, &new, &Said::default(), [&Shape::of(&old), &Shape::of(&new)]).expect_err("the graphs do not do the same");
+    direct::check(&old, &new, &Said::default(), [&Shape::of(&old), &Shape::of(&new)], u64::MAX).expect_err("the graphs do not do the same");
 }
 
 /// Adds up `b` numbers from `a` on, and looks each time at a word that says whether to stop.
@@ -246,7 +250,8 @@ fn memory_is_read_and_written_where_it_was() {
     other(two, "0: store b 4 a; store a 0 b; x = load a 0; ret x", &[0], "");
     other(two, "0: x = load a 0; store a 0 b; store b 4 a; ret x", &[0], "it returns");
     other(two, "0: store a 0 b; store b 4 a; ret b", &[0], "it returns");
-    other("0: ret a", "0: store a 0 b; ret a", &[0], "in the memory");
+    other("0: ret a", "0: store a 0 b; ret a", &[0], "writes where nothing was written");
+    other("0: store a 0 b; ret a", "0: ret a", &[0], "in the memory");
     // Not even what is there already.
     other(
         "0: if a < b 1 : 2
@@ -447,11 +452,12 @@ fn a_promise_that_is_broken_takes_no_other_one_with_it() {
     settle(&mut all, &[0], Workers(1)).expect("function 2 is only called with a 5");
 }
 
-/// Function 1 gives back what it gets, so it keeps its promise only if function 0 does. That is looked at only if function 0 needs it.
+/// Function 1 gives back what it gets, so it keeps its promise only if function 0 does. That is known at once. If what it gives back comes from
+/// two ways, it is looked at once more with what it was told, but only if function 0 needs it.
 #[test]
 fn only_what_somebody_needs_is_looked_at_again() {
     let ends = vec![(0, i64::MAX)];
-    let again = |given: &str, new: &str| {
+    let again = |given: &str, new: &str, one: bool| {
         let told = Said { calls: vec![(1, ends.clone(), ends.clone())], ..said(&[0]) };
         let old = format!("0: x = call 1 {given}; if x < 0 1 : 2\n 1: ret 1\n 2: ret 2");
         let first = if new.is_empty() {
@@ -459,13 +465,17 @@ fn only_what_somebody_needs_is_looked_at_again() {
         } else {
             compare(graph(&old), graph(&format!("0: x = call 1 {given}; {new}")), told)
         };
-        let own = Said { own: 1, params: ends.clone(), results: ends.clone(), ..said(&[0]) };
-        let second = compare(graph("0: ret a"), graph("0: ret a"), own).expect("the same");
+        let ranges = if one { vec![] } else { vec![(value("p"), ends[0])] };
+        let own = Said { own: 1, params: ends.clone(), results: ends.clone(), ranges, ..said(if one { &[0] } else { &[0, 1] }) };
+        let gives = || graph(if one { "0: ret a" } else { "0: if a < b 1 a : 1 5\n 1 p: ret p" });
+        let second = compare(gives(), gives(), own).expect("the same");
         settle(&mut [second, first.expect("the same for what it is told")], &[0], Workers(1)).map(|sum| sum.again)
     };
-    assert_eq!(again("5", "").expect("nobody needs anything"), 0);
-    assert_eq!(again("5", "ret 2").expect("it gives back a 5"), 1);
-    again("a", "ret 2").expect_err("it gives back anything");
+    for (one, more) in [(true, 0), (false, 1)] {
+        assert_eq!(again("5", "", one).expect("nobody needs anything"), 0);
+        assert_eq!(again("5", "ret 2", one).expect("it gives back a 5"), more);
+        again("a", "ret 2", one).expect_err("it gives back anything");
+    }
 }
 
 /// Of a function whose passes were told nothing it is said at once that it is another one: later, when what it was told turns out to be void, it
@@ -503,19 +513,32 @@ fn a_call_that_was_said_to_write_nothing_writes_nothing() {
 fn the_same_blocks_are_compared_one_by_one() {
     let direct = |old: &str, new: &str| {
         let (old, new) = (graph(old), graph(new));
-        direct::check(&old, &new, &Said::default(), [&Shape::of(&old), &Shape::of(&new)])
+        direct::check(&old, &new, &Said::default(), [&Shape::of(&old), &Shape::of(&new)], u64::MAX)
     };
-    assert_eq!(direct(LOOP, LOOP), Ok(vec![]));
+    assert_eq!(direct(LOOP, LOOP), Ok(direct::Kept::default()));
     // A constant in a register, a block on an edge, other numbers for the blocks.
     let made = "0: jump 2 0 0
                 1: ret s
                 2 i s: if i < b 3 : 4
                 3: k = copy 8; o = shl i 3; p = add a o; x = load p 8; t = add s x; j = add i 1; jump 2 j t
                 4: jump 1";
-    assert_eq!(direct(LOOP, made), Ok(vec![]));
+    assert_eq!(direct(LOOP, made), Ok(direct::Kept::default()));
+    // The block on an edge has what the edge gave, also if another block of the old graph does as little.
+    let choice = "0: if a < b 1 : 2 a
+                  1: jump 2 b
+                  2 x: ret x";
+    let (old, new) = (graph(choice), graph("0: if a < b 1 : 3\n 1: jump 2 b\n 2 x: ret x\n 3: jump 2 a"));
+    let was = |last| Said { was: vec![Was::Block(0), Was::Block(1), Was::Block(2), last], ..Said::default() };
+    let shapes = [&Shape::of(&old), &Shape::of(&new)];
+    for said in [was(Was::Before(2)), was(Was::Nothing), Said::default()] {
+        assert_eq!(direct::check(&old, &new, &said, shapes, u64::MAX), Ok(direct::Kept::default()));
+    }
+    direct(choice, "0: if a < b 1 : 3\n 1: jump 2 b\n 2 x: ret x\n 3: jump 2 b").expect_err("the edge gives something else");
+    direct(choice, "0: if a < b 1 : 3\n 1: jump 2 b\n 2 x: ret x\n 3: store a 0 b; jump 2 a").expect_err("it writes");
+    direct(choice, "0: if a < b 1 : 3\n 1: jump 2 b\n 2 x: ret x\n 3: jump 3").expect_err("it never ends");
     // A sum that ends the program if it does not fit, and is needed.
     let sum = "0: x = fits a b; jump 1\n 1: ret x";
-    assert_eq!(direct(sum, sum), Ok(vec![]));
+    assert_eq!(direct(sum, sum), Ok(direct::Kept::default()));
     direct(sum, "0: x = add a b; jump 1\n 1: ret x").expect_err("it has to fit");
     direct(sum, "0: x = fits a a; jump 1\n 1: ret x").expect_err("another sum");
     // A value of another block that has the same name, and is not the same.
@@ -604,4 +627,221 @@ fn a_short_parameter_has_all_of_its_value() {
     // And if it is not said, it is not known.
     let nothing = Said { claims: Vec::new(), ..said.clone() };
     assert!(check(&old("b"), &new, &nothing).is_err());
+}
+
+#[test]
+fn a_loop_with_two_entrances_has_as_many_turns() {
+    let old = "0: jump 1 0
+               1 i: if i < b 2 : 3
+               2: if a < b 4 : 5
+               3: ret a
+               4: jump 6
+               5: jump 6
+               6: j = add i 1; jump 1 j";
+    other(old, &old.replace("6: j = add i 1; jump 1 j", "6: j = add i 1; jump 5"), &[0, 1, 2, 3, 4, 5, 6], "");
+    other(old, &old.replace("6: j = add i 1; jump 1 j", "6: j = add i 1; jump 4"), &[0, 1, 2, 3, 4, 5, 6], "");
+}
+
+/// A loop whose turns begin in either of two blocks is followed if it stays as it is.
+#[test]
+fn a_loop_with_two_entrances_that_stays_is_followed() {
+    let old = "0: if a < b 1 a : 2 b
+               1 i: x = call 3 i b; j = add i 1; if j < b 2 j : 3
+               2 k: y = call 4 k b; l = add k 2; if l < b 1 l : 3
+               3: ret a";
+    let all = [0, 1, 2, 3];
+    same(old, old, &all);
+    same(old, &old.replace("l = add k 2", "m = add k 1; l = add m 1"), &all);
+    // It is entered in the other block, a turn has one call less, and it goes on from the wrong one.
+    other(old, &old.replace("if a < b 1 a : 2 b", "if a < b 2 a : 1 b"), &all, "");
+    other(old, &old.replace("y = call 4 k b; l", "l"), &all, "");
+    other(old, &old.replace("if l < b 1 l", "if l < b 2 l"), &all, "");
+    other(old, &old.replace("if j < b 2 j", "if j < b 1 j"), &all, "");
+}
+
+/// One that says of itself that it goes on behind a value of the old graph stays there for ever, while the old one went on.
+#[test]
+fn a_block_that_goes_on_within_another_one_has_no_turns_of_its_own() {
+    let (old, new) = (graph("0: x = add a 1; ret x"), graph("0: x = add a 1; jump 1\n 1: jump 1"));
+    check(&old, &new, &Said { was: vec![Was::Block(0), Was::Behind(value("x"))], ..Said::default() }).expect_err("it has no end");
+    // Nor with something in it that the old one did once, or not at all.
+    for i in ["y = add a 2", "y = load a 0", "y = call 3 a"] {
+        let new = graph(&format!("0: x = add a 1; jump 1\n 1: {i}; jump 1"));
+        check(&old, &new, &Said { was: vec![Was::Block(0), Was::Behind(value("x"))], ..Said::default() }).expect_err("it has no end");
+    }
+    // One that is left, and that goes around as often as it did.
+    let new = graph("0: x = add a 1; jump 1\n 1: ret x");
+    check(&old, &new, &Said { was: vec![Was::Block(0), Was::Behind(value("x"))], ..Said::default() }).expect("the same");
+}
+
+/// What a store needs so that its place is there is looked at before it in the new graph, too.
+#[test]
+fn a_store_stays_behind_what_was_asked_for_it() {
+    let asked = "0: if a < b 1 : 2
+                 1: store a 0 b; ret a
+                 2: exit b";
+    same(asked, asked, &[0, 1, 2]);
+    other(
+        asked,
+        "0: store a 0 b; if a < b 1 : 2
+         1: ret a
+         2: exit b",
+        &[0, 1, 2],
+        "",
+    );
+    let fits = "0: fits a b; store a 0 b; ret a";
+    same(fits, fits, &[0]);
+    other(fits, "0: store a 0 b; fits a b; ret a", &[0], "");
+    // The second of two to one place may go in front.
+    same("0: store a 0 7; fits a b; store a 0 b; ret a", "0: store a 0 7; fits a b; store a 0 b; ret a", &[0]);
+    // A call may not come back.
+    other("0: x = call 3 a; store a 0 b; ret a", "0: store a 0 b; x = call 3 a; ret a", &[0], "");
+}
+
+/// What the numbers in a loop are at its end is not what they were at its start.
+#[test]
+fn the_values_behind_a_loop_are_those_of_its_last_turn() {
+    let old = "0: jump 1 a
+               1 i: j = add i 1; if j < b 1 j : 2
+               2: if i < 5 3 : 4
+               3: jump 5 i
+               4: jump 5 7
+               5 x: ret x";
+    same(old, old, &[0, 1, 2, 3, 4, 5]);
+    for new in ["0: if a < 5 1 : 2\n 1: ret a\n 2: ret 7", "0: ret a"] {
+        for was in [[0, 3, 4], [0, 99, 99], [0, 2, 5]] {
+            other(old, new, &was[..graph(new).blocks.len()], "");
+        }
+    }
+}
+
+/// A way out of a loop from its first turn, and one from its second, which leads through the start of the loop again.
+#[test]
+fn a_way_out_that_goes_around_once_more_has_other_values() {
+    let old = "0: jump 1 0
+               1 i: if i < 1 2 : 3
+               2: if a < b 3 : 4
+               3: ret i
+               4: j = add i 1; jump 1 j";
+    same(old, old, &[0, 1, 2, 3, 4]);
+    same(old, "0: if a < b 1 : 2\n 1: ret 0\n 2: ret 1", &[0, 3, 3]);
+    for (new, was) in
+        [("0: ret 0", [0].as_slice()), ("0: jump 1\n 1: ret 0", &[0, 3]), ("0: if a < b 1 : 2\n 1: ret 0\n 2: ret 0", &[0, 3, 3])]
+    {
+        other(old, new, was, "");
+    }
+}
+
+/// The remainder of a length is asked for, and after that the length turns out not to be negative: then the answer says which half is read.
+#[test]
+fn what_was_loaded_meanwhile_says_which_way_it_goes() {
+    let old = "0: m = load a 0; x = call 3 m; n = load a 0; h = div n 2; d = mul h -2; r = add n d; if r = 1 1 : 2
+               1: o = shl h 3; p = add a o; v = load p 16; jump 3 v
+               2: jump 3 0
+               3 w: if w = 7 4 : 5
+               4: ret 1
+               5: ret w";
+    let new = "0: m = load a 0; x = call 3 m; n = load a 0; h = div n 2; d = mul h -2; r = add n d; if r = 1 1 : 2
+               1: o = shl h 3; p = add a o; v = load p 16; if v = 7 3 : 4 v
+               2: jump 4 0
+               3: ret 1
+               4 w: ret w";
+    let was = Said { loads: vec![(value("n"), (0, 1 << 40))], ..said(&[0, 1, 2, 4, 5]) };
+    let was = Said { claims: vec![(value("w"), Claim::Same(value("w")))], ..was };
+    check(&graph(old), &graph(new), &was).expect("the same");
+    check(&graph(old), &graph(&new.replace("load p 16", "load p 24")), &was).expect_err("another element");
+}
+
+/// What is no graph, or uses what was never computed, is refused here and not followed for ever.
+#[test]
+fn a_graph_that_is_none_is_refused() {
+    let fine = graph("0: ret a");
+    for (text, why) in [
+        ("0: x = add a 1; jump 0", "its first block"),
+        ("0: ret x", "not there on all ways"),
+        ("0: x = add y 1; y = add a 1; ret x", "not there on all ways"),
+        ("0: if a < b 1 : 2\n 1: x = add a 1; jump 3\n 2: jump 3\n 3: ret x", "not there on all ways"),
+        ("0: x = add a 1; x = add a 2; ret x", "defined twice"),
+        ("0: jump 1 a\n 1: ret a", "another number of values"),
+        ("0: jump 7", "no graph"),
+    ] {
+        let wrong = graph(text);
+        for (old, new) in [(&wrong, &wrong), (&fine, &wrong), (&wrong, &fine)] {
+            let d = compare(old.clone(), new.clone(), said(&[0])).expect_err(text);
+            assert!(d.message.contains(why), "{text}: {}", d.message);
+            assert!(!d.unfinished);
+        }
+    }
+}
+
+/// A division of 128 bits traps, or gives anything, unless the upper half is below the divisor.
+#[test]
+fn a_wide_division_stays_behind_its_question() {
+    let divide = |f: &mut Function, b: usize| {
+        let args = ["a", "a", "b"];
+        f.blocks[b].insts.push(Inst { meaning: Meaning::DivideWide, ..inst(Does::Compute, &args, &["x"]) });
+    };
+    let (mut old, mut new) = (graph("0: if a < b 1 : 2\n 1: ret x\n 2: ret 0"), graph("0: if a < b 1 : 2\n 1: ret x\n 2: ret 0"));
+    for f in [&mut old, &mut new] {
+        let End::Branch { test: Some(test), .. } = &mut f.blocks[0].end else { panic!("a branch") };
+        test.is = Is::Below;
+    }
+    let mut early = new.clone();
+    [(&mut old, 1), (&mut new, 1), (&mut early, 0)].into_iter().for_each(|(f, b)| divide(f, b));
+    check(&old, &new, &said(&[0, 1, 2])).expect("the same");
+    check(&old, &early, &said(&[0, 1, 2])).expect_err("the upper half may be too large");
+}
+
+/// A shift to the left by `k` and one to the right by `-k` are a rotation only if they are put together bit by bit: for 0 their sum is `2 * x`.
+#[test]
+fn a_rotation_by_a_variable_is_no_sum() {
+    let two = |op: Whole, k: &str| {
+        let shift = |op, by: &str, to: &str| Inst { meaning: Meaning::Whole(op), ..inst(Does::Compute, &["a", by], &[to]) };
+        let mut f = graph("0: ret z");
+        let less = Inst { meaning: Meaning::Whole(Whole::Sub), ..inst(Does::Compute, &["0", k], &["d"]) };
+        let sum = Inst { meaning: Meaning::Whole(op), ..inst(Does::Compute, &["x", "y"], &["z"]) };
+        f.blocks[0].insts = vec![less, shift(Whole::Shl, k, "x"), shift(Whole::ShrU, "d", "y"), sum];
+        f
+    };
+    let turn = |k: &str| {
+        let mut f = graph("0: ret z");
+        f.blocks[0].insts = vec![Inst { meaning: Meaning::Whole(Whole::Rotate), ..inst(Does::Compute, &["a", k], &["z"]) }];
+        f
+    };
+    check(&two(Whole::Or, "b"), &turn("b"), &said(&[0])).expect("the same");
+    check(&two(Whole::Add, "b"), &turn("b"), &said(&[0])).expect_err("not for 0");
+    check(&two(Whole::Add, "5"), &turn("5"), &said(&[0])).expect("the same");
+}
+
+/// A fault of the checker ends no build where it is used. Where it is tested it does.
+#[test]
+fn a_checker_that_stops_has_not_finished() {
+    let found = super::caught(|| -> Result<(), super::Difference> { panic!("this is what the test is for") });
+    assert!(found.expect_err("it stopped").unfinished);
+    assert!(super::caught(|| Ok(5)) == Ok(5));
+}
+
+/// A function of which nothing is known keeps nothing, and the others may take nothing of it for granted.
+#[test]
+fn what_is_not_compared_keeps_no_promise() {
+    let ends = vec![(0, i64::MAX)];
+    let told = |own: u32| Said {
+        own,
+        was: vec![Was::Block(0)],
+        results: if own == 1 { ends.clone() } else { vec![] },
+        calls: if own == 0 { vec![(1, vec![], ends.clone())] } else { vec![] },
+        ..Said::default()
+    };
+    let (old, new) = (graph("0: x = call 1 a; if x < 0 1 : 2\n 1: ret 1\n 2: ret 2"), graph("0: x = call 1 a; ret 2"));
+    let first = compare(old, new, told(0)).expect("the same for what it is told");
+    let one = graph("0: ret 7");
+    let known = compare(one.clone(), one.clone(), told(1)).expect("the same");
+    settle(&mut [first.clone(), known], &[0], Workers(1)).expect("it gives 7");
+    let failed = settle(&mut [first.clone(), super::unknown(&one, &told(1))], &[0], Workers(1)).expect_err("nobody knows what it gives");
+    assert_eq!(failed.iter().map(|f| f.0).collect::<Vec<_>>(), [0]);
+    let same = graph("0: x = call 1 a; if x < 0 1 : 2\n 1: ret 1\n 2: ret 2");
+    let needs_nothing =
+        compare(same.clone(), same, Said { was: vec![Was::Block(0), Was::Block(1), Was::Block(2)], ..told(0) }).expect("the same");
+    let sum = settle(&mut [needs_nothing, super::unknown(&one, &told(1))], &[0], Workers(1)).expect("it does not matter");
+    assert_eq!((sum.functions, sum.unknown), (1, 1));
 }

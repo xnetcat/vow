@@ -1,0 +1,26 @@
+// Calls that are not put in place: the recursion is not at the end.
+proc tenth(n: i64, deep: i64) -> i64 {
+  if deep <= 0 {
+    i64.div(n, 10)
+  } else {
+    let x = tenth(n - 3, deep - 1);
+    let y = tenth(n + 5, deep - 2);
+    i64.div(x +% y *% 7, 3) +% i64.div(n, 10)
+  }
+}
+proc less(n: i64, deep: i64) -> i64 {
+  if deep <= 0 {
+    n - 50
+  } else {
+    let x = less(n, deep - 1);
+    i64.and(less(n - 1, deep - 2) +% x, 1023) - 900
+  }
+}
+proc use(n: i64, s: i64) -> i64 { if n < 8 { use(n + 1, s +% i64.div(less(n, 3), 7)) } else { s } }
+proc main() -> i64 {
+  io.print_i64(tenth(0 - 12345, 4));
+  io.print_i64(tenth(777, 4));
+  io.print_i64(tenth(0 - 9, 0));
+  io.print_i64(use(0, 0));
+  0
+}

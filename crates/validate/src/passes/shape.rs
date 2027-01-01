@@ -13,6 +13,9 @@ pub(super) struct Shape {
     pub(super) above: Vec<u32>,
     /// How many blocks dominate it.
     pub(super) depth: Vec<u32>,
+    /// Those that a block dominates have the numbers behind its own one, and how many they are, with itself. One that is not reached has no number.
+    number: Vec<u32>,
+    below: Vec<u32>,
     /// How many edges lead to it.
     pub(super) into: Vec<u32>,
     /// And how many of them do not come from behind it.
@@ -126,41 +129,63 @@ impl Shape {
         for b in order.iter().skip(1) {
             depth[*b as usize] = depth[above[*b as usize] as usize] + 1;
         }
-        let mut shape = Shape { order, place, above, depth, into, front: vec![0; n], head: vec![NO; n], outer: vec![NO; n] };
+        // A block comes before those that it dominates.
+        let (mut number, mut below) = (vec![NO; n], vec![0; n]);
+        order.iter().for_each(|b| below[*b as usize] = 1);
+        for b in order.iter().skip(1).rev() {
+            below[above[*b as usize] as usize] += below[*b as usize];
+        }
+        let mut next = vec![1; n];
+        number[0] = 0;
+        for b in order.iter().skip(1) {
+            let a = above[*b as usize] as usize;
+            number[*b as usize] = next[a];
+            next[*b as usize] = next[a] + 1;
+            next[a] += below[*b as usize];
+        }
+        let mut shape = Shape { order, place, above, depth, number, below, into, front: vec![0; n], head: vec![NO; n], outer: vec![NO; n] };
         for b in &shape.order {
             shape.front[*b as usize] = from[*b as usize].iter().filter(|p| !shape.dominates(*b, **p)).count() as u32;
         }
-        // Inner loops first.
+        // Inner loops first. Of one that is known only the outermost block is looked at once more, so that this takes no longer with many.
+        let mut top: Vec<u32> = (0..n as u32).collect();
         for b in shape.order.clone().into_iter().rev() {
             let mut stack: Vec<u32> = from[b as usize].iter().copied().filter(|p| shape.dominates(b, *p)).collect();
             if stack.is_empty() {
                 continue;
             }
-            let mut seen = vec![b];
-            let mut inside = std::collections::HashSet::from([b]);
-            while let Some(x) = stack.pop() {
-                if inside.insert(x) {
-                    seen.push(x);
+            while let Some(mut x) = stack.pop() {
+                while top[x as usize] != x {
+                    top[x as usize] = top[top[x as usize] as usize];
+                    x = top[x as usize];
+                }
+                if x != b {
+                    top[x as usize] = b;
+                    let known = if shape.head[x as usize] == x { &mut shape.outer } else { &mut shape.head };
+                    known[x as usize] = b;
                     stack.extend(&from[x as usize]);
                 }
             }
-            for x in seen {
-                let h = shape.head[x as usize];
-                if h == NO {
-                    shape.head[x as usize] = b;
-                } else if h == x && x != b && shape.outer[x as usize] == NO {
-                    shape.outer[x as usize] = b;
-                }
-            }
+            shape.head[b as usize] = b;
         }
         shape
     }
 
-    pub(super) fn dominates(&self, a: u32, mut b: u32) -> bool {
-        while self.depth[b as usize] > self.depth[a as usize] {
-            b = self.above[b as usize];
+    pub(super) fn dominates(&self, a: u32, b: u32) -> bool {
+        let (x, y) = (self.number[a as usize], self.number[b as usize]);
+        a == b || x != NO && y != NO && x <= y && y - x < self.below[a as usize]
+    }
+
+    /// The block that defines each value, as far as some way leads there.
+    pub(super) fn homes(&self, f: &Function) -> Vec<u32> {
+        let mut home = vec![NO; f.words.len()];
+        for b in &self.order {
+            let block = &f.blocks[*b as usize];
+            let all = block.params.iter().chain(block.insts.iter().flat_map(|i| i.results.iter()));
+            all.for_each(|v| home[*v as usize] = *b);
         }
-        a == b
+        f.params.iter().for_each(|v| home[*v as usize] = 0);
+        home
     }
 
     /// The first blocks of the loops that `b` is in, from the inside to the outside.

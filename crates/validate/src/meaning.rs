@@ -655,7 +655,8 @@ impl Meaning {
 }
 
 impl LaneOp {
-    fn computes(self) -> bool {
+    /// Its result is a number, and not bits or an answer.
+    pub(crate) fn computes(self) -> bool {
         use LaneOp::*;
         matches!(self, Splat | Add | Sub | Mul | Div | Min | Max | Root | Neg | Abs | Narrow | WidenLow | WidenHigh | OfInt)
     }

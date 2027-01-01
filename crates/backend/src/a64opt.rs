@@ -1667,14 +1667,16 @@ fn emit_told(
     let records = Records::new(program, &validated.layout);
     let mut module = middle(program, validated, &records, &traits, &[program.main.0], options.workers)?;
     vector::run(&mut module, vector::arm64_isas(vectors), vector::MAX_ARGS, options.workers)?;
+    #[cfg(debug_assertions)]
+    crate::faults::quiet(&mut module.effects);
     let make = |f: &mut Fun, effects: &[mopt::Effects]| {
         let mut split = mopt::finish(f, effects, &traits);
         let mut passed = passes::check(f, &Cfg::new(f), &ARM64, options.bounds_checks);
         let was = passed.as_ref().map_or(true, |p| p.as_ref().is_some_and(Passed::was_told)).then(|| passes::before(f)).flatten();
         // What cannot be followed is made with less. If that is another program, too, there is none.
-        for fewer in 1..=passes::FEWEST {
+        for fewer in 1..=passes::LAST {
             let Some(was) = was.as_ref().filter(|_| passed.is_err()) else { break };
-            *f = was.clone();
+            *f = was.with(fewer);
             split = passes::once_more(|| mopt::finish(f, effects, &Traits { fewer, ..traits }));
             passed = passes::check(f, &Cfg::new(f), &ARM64, options.bounds_checks);
             if let Ok(passed) = &mut passed {

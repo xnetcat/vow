@@ -2,7 +2,8 @@
 
 use super::bits::Bits;
 use super::facts::{Facts, Span};
-use super::terms::{Map, Node, OneK, Op, RealK, Terms, WholeK, HALF, T};
+use super::numbers::{fits, long, short, tidy, Numbers};
+use super::terms::{Map, Op, Terms, HALF, T};
 use crate::meaning::{double, double_one, Real, RealOne, Whole};
 
 pub(super) struct Dice(pub(super) u64);
@@ -31,7 +32,7 @@ impl Dice {
             _ => n,
         }
     }
-    fn float(&mut self) -> u64 {
+    pub(super) fn float(&mut self) -> u64 {
         const SOME: [f64; 14] =
             [0.0, -0.0, 1.0, -1.0, 2.0, 0.5, 3.0, 1e300, 1e-310, f64::INFINITY, f64::NEG_INFINITY, f64::NAN, 1.5, -7.25];
         match self.below(3) {
@@ -41,94 +42,17 @@ impl Dice {
     }
 }
 
-fn tidy(bits: u64) -> u64 {
-    if f64::from_bits(bits).is_nan() {
-        0x7ff8 << 48
-    } else {
-        bits
-    }
-}
-
-fn long(bits: u64) -> u64 {
-    tidy(f64::from(f32::from_bits(bits as u32)).to_bits())
-}
-
-fn short(bits: u64) -> u64 {
-    let s = f64::from_bits(bits) as f32;
-    if s.is_nan() { 0x7fc0_0000 } else { s.to_bits() }.into()
-}
-
 /// The value of `t`, if these are those of the leaves.
 pub(super) fn value(terms: &Terms, t: T, leaves: &Map<T, u64>) -> u64 {
-    let of = |t: T| value(terms, t, leaves);
-    let f = f64::from_bits;
-    match terms.node(t) {
-        Node::Const(k) => k,
-        Node::Leaf(_) => leaves[&t],
-        Node::Off(x, k) => of(x).wrapping_add(k),
-        Node::Plus(rest, x, by) => of(rest).wrapping_add(of(x).wrapping_mul(by)),
-        Node::In(x, lo, len) => (of(x).wrapping_sub(lo) < len).into(),
-        Node::Load(..) | Node::Store(..) => unreachable!("no memory here"),
-        Node::Op(op, [x, y, z]) => {
-            let (a, b) = (of(x), of(y));
-            let signed = |a: u64, b: u64| i128::from(a as i64) * i128::from(b as i64);
-            match op {
-                Op::Add => a.wrapping_add(b),
-                Op::Mul => a.wrapping_mul(b),
-                Op::And => a & b,
-                Op::Or => a | b,
-                Op::Xor => a ^ b,
-                Op::Shl => a << (b & 63),
-                Op::ShrU => a >> (b & 63),
-                Op::ShrS => (a as i64 >> (b & 63)) as u64,
-                Op::Rotate => a.rotate_left((b & 63) as u32),
-                Op::Signed(n) => ((a << (64 - n)) as i64 >> (64 - n)) as u64,
-                Op::HighS => (signed(a, b) >> 64) as u64,
-                Op::HighU => ((u128::from(a) * u128::from(b)) >> 64) as u64,
-                Op::Div if b == 0 => 0,
-                Op::Div => (a as i64).wrapping_div(b as i64) as u64,
-                Op::Zeros | Op::ZerosOr => a.trailing_zeros().into(),
-                Op::Less => ((a as i64) < b as i64).into(),
-                Op::Below => (a < b).into(),
-                Op::Equal => (f(a) == f(b)).into(),
-                Op::LessF => (f(a) < f(b)).into(),
-                Op::LessOrEqualF => (f(a) <= f(b)).into(),
-                Op::Choose => {
-                    if a == 0 {
-                        of(z)
-                    } else {
-                        b
-                    }
-                }
-                Op::Real(RealK(op)) => tidy(double(op, a, b)),
-                Op::One(OneK(op)) => tidy(double_one(op, a)),
-                Op::FromInt => (a as i64 as f64).to_bits(),
-                Op::ToInt => f(a) as i64 as u64,
-                Op::Short => short(a),
-                Op::Long => long(a),
-                Op::Fits(WholeK(op)) => fits(op, a, b).into(),
-                Op::DivWide | Op::Pair | Op::Word(_) | Op::Lanes(..) => unreachable!("not made here"),
-            }
-        }
-    }
+    Numbers::of(leaves).word(terms, t)
 }
 
-fn fits(op: Whole, a: u64, b: u64) -> bool {
-    let (a, b) = (i128::from(a as i64), i128::from(b as i64));
-    let exact = match op {
-        Whole::Add => a + b,
-        Whole::Sub => a - b,
-        _ => a * b,
-    };
-    i64::try_from(exact).is_ok()
-}
-
-const REALS: [Real; 6] = [Real::Add, Real::Sub, Real::Mul, Real::Div, Real::Min, Real::Max];
-const ONES: [RealOne; 8] =
+pub(super) const REALS: [Real; 6] = [Real::Add, Real::Sub, Real::Mul, Real::Div, Real::Min, Real::Max];
+pub(super) const ONES: [RealOne; 8] =
     [RealOne::Root, RealOne::Abs, RealOne::Neg, RealOne::Down, RealOne::Up, RealOne::Cut, RealOne::Nearest, RealOne::Single];
 
 /// One operation on some of the values, each of which is there for several choices of the numbers that come in.
-fn step(t: &mut Terms, d: &mut Dice, all: &[(T, Vec<u64>)], reals: &[(T, Vec<u64>)]) -> (T, Vec<u64>, bool) {
+pub(super) fn step(t: &mut Terms, d: &mut Dice, all: &[(T, Vec<u64>)], reals: &[(T, Vec<u64>)]) -> (T, Vec<u64>, bool) {
     let n = all[0].1.len();
     let pick = |d: &mut Dice| all[all.len() - 1 - d.below(all.len().min(10))].clone();
     let (a, b) = (pick(d), pick(d));
@@ -267,7 +191,9 @@ fn terms_have_the_value_of_what_they_were_made_of() {
             let (x, v, real) = step(&mut t, &mut d, &all, &reals);
             for (v, l) in v.iter().zip(&leaves) {
                 let is = value(&t, x, l);
-                assert_eq!(is, *v, "seed {seed}, step {at}: {:?} of {:?}", t.node(x), t.shown(x, 6));
+                // Which one of those that are no number a float is nobody says.
+                let same = is == *v || real && tidy(is) == tidy(*v);
+                assert!(same, "seed {seed}, step {at}: {is:#x} and not {v:#x}: {:?} of {:?}", t.node(x), t.shown(x, 6));
                 assert_eq!(is & !t.ones(x), 0, "seed {seed}, step {at}: the bits of {}", t.shown(x, 6));
             }
             if real { &mut reals } else { &mut all }.push((x, v));

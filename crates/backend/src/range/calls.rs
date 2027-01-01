@@ -122,7 +122,13 @@ impl Known {
 /// Finds out what is given for each function, and writes it there. `roots` are called from outside;
 /// `order` has callees first, and all but the functions of C. Those that are `untold` are given nothing.
 pub(crate) fn find(funs: &mut [Option<Fun>], roots: &[u32], order: &[usize], untold: Untold) {
-    let (params, results) = solve(funs, roots, order).unwrap_or_default();
+    let (mut params, mut results) = solve(funs, roots, order).unwrap_or_default();
+    for r in params.iter_mut().flatten().flatten().filter(|r| r.lo < 0 && r.hi >= 0) {
+        r.lo = if slip!(Params) { 0 } else { r.lo };
+    }
+    for r in results.iter_mut().flatten().flatten().filter(|r| r.lo < 0 && r.hi >= 0) {
+        r.lo = if slip!(Results) { 0 } else { r.lo };
+    }
     let (results, all) = (Arc::new(results), Arc::new(params));
     for (own, f) in funs.iter_mut().enumerate() {
         if let Some(f) = f {

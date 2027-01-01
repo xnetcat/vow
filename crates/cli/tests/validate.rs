@@ -16,10 +16,15 @@ fn examples() -> Vec<PathBuf> {
 }
 
 fn lowered(path: &Path) -> vow_ir::Program {
+    lowered_with(path).0
+}
+
+/// Also whether it has axioms: then its accesses are checked when it runs.
+fn lowered_with(path: &Path) -> (vow_ir::Program, bool) {
     let loaded = vow_cli::load::load(s(path), None, vow_cli::FIRST_USER_FILE).expect("read");
     let checked = vow_cli::check_loaded(vow_cli::new_checker(true, false), &loaded);
     assert!(checked.ok(), "{}: {:?}", path.display(), checked.diags);
-    vow_lower::lower(checked.checker.env()).expect("lower")
+    (vow_lower::lower(checked.checker.env()).expect("lower"), checked.declares_axioms())
 }
 
 /// Runs `f` on each of `all`, as many at a time as there are processors. The results are in the same order.
@@ -218,6 +223,100 @@ fn it_finds_mistakes_of_the_passes() {
     assert!(never.is_empty(), "none of these was found: {never:?}");
 }
 
+/// What the review of this check got past it: each mistake with a program that needs it. None is missed.
+#[cfg(all(debug_assertions, unix))]
+#[test]
+fn it_finds_the_mistakes_of_the_review() {
+    use vow_backend::faults::{Fault, Slip, REVIEW};
+    let all: [(Slip, &[&str]); 8] = [
+        (Slip::Once, &["digits", "neg"]),
+        (Slip::LowWord, &["seventh", "digits", "neg"]),
+        (Slip::Unasked, &["bounds"]),
+        (Slip::Ahead, &["above", "exit"]),
+        (Slip::Elsewhere, &["ways"]),
+        (Slip::Writes, &["effects"]),
+        (Slip::Params, &["neg", "seventh"]),
+        (Slip::Results, &["neg"]),
+    ];
+    assert!(all.iter().map(|(slip, _)| *slip).eq(REVIEW));
+    let (runs, host) = (Runs::new("review"), vow_backend::Target::host().expect("a native target"));
+    let counts = in_parallel(&all, |(slip, programs)| {
+        let programs: Vec<_> = programs.iter().map(|p| root().join(format!("crates/cli/tests/passes/{p}.vow"))).collect();
+        vow_backend::faults::count(&[Fault::Pass(*slip)], &runs.cases(&programs), host, 50, &|code| runs.run(code))
+    });
+    counts.iter().for_each(|c| print!("{}", c.report));
+    for c in counts {
+        assert!(c.wrong > 0 && c.found == c.wrong, "{}", c.report);
+    }
+}
+
+/// For this one the comparison took 82 seconds, in a release build. What it does for a function has a limit, and this is far from it.
+#[test]
+fn a_program_that_took_long_to_compare_does_not() {
+    static COUNTS: vow_backend::Counts = vow_backend::Counts::new(vow_backend::Compared::NOTHING);
+    let program = lowered(&root().join("crates/cli/tests/passes/slow.vow"));
+    for target in vow_backend::Target::NATIVE {
+        let begin = std::time::Instant::now();
+        let options = vow_backend::Options { counts: Some(&COUNTS), ..Default::default() };
+        vow_backend::emit_native(&program, &options, target).expect("a right program");
+        let passes = COUNTS.lock().expect("no panic").passes;
+        assert!(passes.functions > 5 && passes.unknown == 0 && passes.fewer <= 1, "{target:?}: {passes:?}");
+        assert!(begin.elapsed().as_secs() < 30, "{target:?} took {:?}", begin.elapsed());
+    }
+}
+
+/// A directory where programs with mistakes run.
+#[cfg(all(debug_assertions, unix))]
+struct Runs {
+    dir: TempDir,
+    files: AtomicUsize,
+}
+
+#[cfg(all(debug_assertions, unix))]
+impl Runs {
+    fn new(name: &str) -> Runs {
+        Runs { dir: TempDir::new(name), files: AtomicUsize::new(0) }
+    }
+
+    fn run(&self, code: &[u8]) -> vow_backend::faults::Ran {
+        // What it prints goes to a file: a mistake can print without end.
+        let limits = "ulimit -c 0; ulimit -t 2; ulimit -f 20000; exec \"$0\" > \"$0.out\" 2>&1";
+        let exe = self.dir.path(&self.files.fetch_add(1, Ordering::Relaxed).to_string());
+        std::fs::write(&exe, code).expect("write");
+        std::fs::set_permissions(&exe, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("chmod");
+        // While another thread starts a program, that one has the file open for writing, and the shell says 126.
+        let start = || run_until(std::process::Command::new("sh").args(["-c", limits]).arg(&exe).current_dir(&self.dir.0), LIMIT);
+        let mut out = start();
+        while out.status == Some(126) && out.stderr.contains("busy") {
+            out = start();
+        }
+        let printed = exe.with_extension("out");
+        let stdout = std::fs::read(&printed).expect("what it printed");
+        let _ = (std::fs::remove_file(&exe), std::fs::remove_file(&printed));
+        // What it was ended by counts, too.
+        (!out.timed_out).then(|| (stdout, out.status.unwrap_or_else(|| -out.signal.unwrap_or(1))))
+    }
+
+    fn cases(&self, programs: &[PathBuf]) -> Vec<vow_backend::faults::Case> {
+        let host = vow_backend::Target::host().expect("a native target");
+        in_parallel(programs, |path| {
+            let (program, checks) = lowered_with(path);
+            let options = vow_backend::Options { bounds_checks: checks, ..Default::default() };
+            let code = vow_backend::emit_native(&program, &options, host).expect("a right program");
+            let right = self.run(&code).expect("a program that ends");
+            if let Ok(text) = std::fs::read_to_string(path.with_extension("expected")) {
+                // The last line is the status.
+                let (output, status) = text.rsplit_once("main: ").expect("main line");
+                let status: i64 = status.trim_end().parse().expect("a number");
+                assert_eq!(right, (output.into(), (status & 0xff) as i32), "{}", path.display());
+            }
+            // The name chooses the places of the mistakes, so it says nothing about where the directories are.
+            let name = path.file_name().expect("a file").to_string_lossy().into_owned();
+            vow_backend::faults::Case { name, program, checks, right }
+        })
+    }
+}
+
 /// Makes `most` of each kind that change what a program does, or `$VOW_FAULTS`. At least `least` do, and the validator finds 95 of 100. Gives the kinds of which it found none.
 #[cfg(all(debug_assertions, unix))]
 fn count_mistakes(
@@ -227,42 +326,10 @@ fn count_mistakes(
     (most, least): (usize, usize),
 ) -> Vec<vow_backend::faults::Fault> {
     let most = std::env::var("VOW_FAULTS").map_or(most, |n| n.parse().expect("a number"));
-    let dir = TempDir::new(name);
-    let files = AtomicUsize::new(0);
-    // What it prints goes to a file: a mistake can print without end.
-    let limits = "ulimit -c 0; ulimit -t 2; ulimit -f 20000; exec \"$0\" > \"$0.out\" 2>&1";
-    let run = |code: &[u8]| {
-        let exe = dir.path(&files.fetch_add(1, Ordering::Relaxed).to_string());
-        std::fs::write(&exe, code).expect("write");
-        std::fs::set_permissions(&exe, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("chmod");
-        // While another thread starts a program, that one has the file open for writing, and the shell says 126.
-        let start = || run_until(std::process::Command::new("sh").args(["-c", limits]).arg(&exe).current_dir(&dir.0), LIMIT);
-        let mut out = start();
-        while out.status == Some(126) && out.stderr.contains("busy") {
-            out = start();
-        }
-        let printed = exe.with_extension("out");
-        let stdout = std::fs::read(&printed).expect("what it printed");
-        let _ = (std::fs::remove_file(&exe), std::fs::remove_file(&printed));
-        (!out.timed_out).then(|| (stdout, out.status.unwrap_or(-1)))
-    };
-    let host = vow_backend::Target::host().expect("a native target");
-    let programs: Vec<PathBuf> = more.iter().cloned().chain(examples()).chain(more_programs(&dir)).collect();
-    let cases = in_parallel(&programs, |path| {
-        let program = lowered(path);
-        let code = vow_backend::emit_native(&program, &vow_backend::Options::default(), host).expect("a right program");
-        let right = run(&code).expect("a program that ends");
-        if let Ok(text) = std::fs::read_to_string(path.with_extension("expected")) {
-            // The last line is the status.
-            let (output, status) = text.rsplit_once("main: ").expect("main line");
-            let status: i64 = status.trim_end().parse().expect("a number");
-            assert_eq!(right, (output.into(), (status & 0xff) as i32), "{}", path.display());
-        }
-        // The name chooses the places of the mistakes, so it says nothing about where the directories are.
-        let name = path.file_name().expect("a file").to_string_lossy().into_owned();
-        vow_backend::faults::Case { name, program, right }
-    });
-    let count = vow_backend::faults::count(all, &cases, host, most, &run);
+    let runs = Runs::new(name);
+    let programs: Vec<PathBuf> = more.iter().cloned().chain(examples()).chain(more_programs(&runs.dir)).collect();
+    let (cases, host) = (runs.cases(&programs), vow_backend::Target::host().expect("a native target"));
+    let count = vow_backend::faults::count(all, &cases, host, most, &|code| runs.run(code));
     println!("{}{} of {} found", count.report, count.found, count.wrong);
     assert!(count.wrong >= least, "too few faults change something: {}", count.wrong);
     assert!(100 * count.found >= 95 * count.wrong, "{}", count.report);

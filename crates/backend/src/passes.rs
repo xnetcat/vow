@@ -18,13 +18,13 @@ use vow_core::workers::Workers;
 use vow_ir::Program;
 use vow_validate::passes::{self, Claim, Part, Said};
 pub(crate) use vow_validate::passes::{Compared, Passed, Was};
-use vow_validate::Touches;
+use vow_validate::{Function, Touches};
 
 /// A function before the passes.
 #[derive(Clone, Debug)]
 pub(crate) struct Before {
     f: Fun,
-    claims: Vec<(V, Claim)>,
+    claims: HashMap<V, Claim>,
     /// Between which numbers parameters of blocks lie.
     ranges: Vec<(V, Range)>,
     /// What the functions that it calls may do, as the passes are told.
@@ -48,7 +48,7 @@ pub(crate) fn start(f: &mut Fun, funcs: &[Effects], fewer: u8) {
     }
     // What it promises to others follows from these, too.
     let ranges = if calls.is_empty() && f.given.gives().is_empty() { Vec::new() } else { crate::range::of_params(f) };
-    f.before = Some(Box::new(Before { f: f.clone(), claims: Vec::new(), ranges, calls, fewer }));
+    f.before = Some(Box::new(Before { f: f.clone(), claims: HashMap::new(), ranges, calls, fewer }));
 }
 
 impl Before {
@@ -61,23 +61,19 @@ impl Before {
         &self.f
     }
 
-    /// The value that `v` is another name for, if it is one.
-    fn root(&self, mut v: V) -> V {
-        while v >= self.f.nv {
-            match self.claims.iter().rev().find(|(q, _)| *q == v) {
-                Some((_, Claim::Same(w))) => v = *w,
-                _ => break,
-            }
+    /// The value of the old graph that `v` is another name for, if it is one.
+    fn root(&self, v: V) -> V {
+        match self.claim(v) {
+            Claim::Same(v) => v,
+            _ => v,
         }
-        v
     }
 
     /// All that is said of parameters. A name for a name of a value is one for the value.
     fn claims_of_new(&self) -> Vec<(V, Claim)> {
-        let of: HashMap<V, &Claim> = self.claims.iter().map(|(q, c)| (*q, c)).collect();
+        let of = &self.claims;
         let mut all = Vec::with_capacity(of.len());
-        for (q, c) in &of {
-            let mut c = *c;
+        for (q, mut c) in of {
             while let Claim::Same(v) = c {
                 match of.get(v).filter(|_| *v >= self.f.nv) {
                     Some(next) => c = next,
@@ -93,10 +89,9 @@ impl Before {
         all
     }
 
-    /// What is said of `v`.
+    /// What is said of `v` last. In it a value of the old graph is what it was there, whatever has its name by now.
     fn claim(&self, v: V) -> Claim {
-        let v = self.root(v);
-        self.claims.iter().rev().find(|(q, _)| *q == v).map_or(Claim::Same(v), |(_, c)| c.clone())
+        self.claims.get(&v).cloned().unwrap_or(Claim::Same(v))
     }
 
     /// The sum of the values that are operands, each times a constant, and of a constant.
@@ -105,16 +100,15 @@ impl Before {
         for (o, by) in parts {
             let by = *by as u64;
             match o {
-                Op::V(v) => match self.root(*v) {
-                    v if v < self.f.nv => all.push((Part::Old(v), by)),
-                    v => match self.claims.iter().rev().find(|(q, _)| *q == v) {
-                        // Which has changed since it was one.
-                        Some((_, Claim::Sum(parts, more))) => {
-                            all.extend(parts.iter().map(|(p, f)| (*p, f.wrapping_mul(by))));
-                            k = k.wrapping_add(more.wrapping_mul(by));
-                        }
-                        _ => all.push((Part::New(v), by)),
-                    },
+                Op::V(v) => match self.claim(*v) {
+                    // Which has changed since it was one.
+                    Claim::Sum(parts, more) => {
+                        all.extend(parts.iter().map(|(p, f)| (*p, f.wrapping_mul(by))));
+                        k = k.wrapping_add(more.wrapping_mul(by));
+                    }
+                    Claim::Same(v) if v < self.f.nv => all.push((Part::Old(v), by)),
+                    Claim::Same(v) => all.push((Part::New(v), by)),
+                    _ => all.push((Part::New(*v), by)),
                 },
                 Op::I(c) => k = k.wrapping_add((*c as u64).wrapping_mul(by)),
                 Op::F(_) => unreachable!("an address is no float"),
@@ -125,9 +119,9 @@ impl Before {
 }
 
 impl Fun {
-    /// `new` is `v` under another name.
+    /// `new` is `v` under another name: what that is now, as it may be something else later.
     pub(crate) fn is_like(&mut self, new: V, v: V) {
-        self.claims(new, |_| Claim::Same(v));
+        self.claims(new, |b| b.claim(v));
     }
 
     /// `new` is the sum of these, each times a constant.
@@ -163,7 +157,7 @@ impl Fun {
     fn claims(&mut self, new: V, what: impl FnOnce(&Before) -> Claim) {
         if let Some(b) = &mut self.before {
             let claim = what(b);
-            b.claims.push((new, claim));
+            b.claims.insert(new, claim);
         }
     }
 
@@ -202,6 +196,8 @@ impl Fun {
 
 /// How often a function is made again with fewer passes ([`crate::mopt::Traits::fewer`]).
 pub(crate) const FEWEST: u8 = 3;
+/// The last try: with these, and nothing is told of the numbers that others give. If it takes too long to compare that, too, it is taken.
+pub(crate) const LAST: u8 = FEWEST + 1;
 
 /// A mistake that a test has planted is in the first try only, or in all of them.
 pub(crate) fn once_more<R>(make: impl FnOnce() -> R) -> R {
@@ -217,6 +213,15 @@ pub(crate) fn before(f: &Fun) -> Option<Fun> {
 }
 
 impl Fun {
+    /// What it was before its passes, for the next try, which has this many fewer.
+    pub(crate) fn with(&self, fewer: u8) -> Fun {
+        let mut f = self.clone();
+        if fewer >= LAST {
+            f.knows_nothing();
+        }
+        f
+    }
+
     /// Its passes are told nothing any more of the numbers that others give it. Its comparison still is.
     pub(crate) fn knows_nothing(&mut self) {
         self.given = std::mem::take(&mut self.given).untold();
@@ -226,10 +231,6 @@ impl Fun {
 /// Compares `f` with what it was: `None` if nobody asked for it. What comes out goes to [`settle`].
 pub(crate) fn check(f: &Fun, cfg: &Cfg, m: &Machine, zero: bool) -> Result<Option<Passed>, BackendError> {
     let Some(before) = &f.before else { return Ok(None) };
-    #[cfg(debug_assertions)]
-    if crate::faults::unfollowed(before.fewer) {
-        return Err(refused(passes::Difference { at: (0, 0), message: "a test wants fewer passes".into() }));
-    }
     // Two loops in vector instructions are the same if they are equal.
     let kernels = RefCell::new(Vec::<*const Kernel>::new());
     let loops = |k: &Kernel| {
@@ -271,12 +272,25 @@ pub(crate) fn check(f: &Fun, cfg: &Cfg, m: &Machine, zero: bool) -> Result<Optio
         calls: calls.collect(),
         untold: given.is_untold(),
     };
-    let mut passed = passes::compare(old, new, said).map_err(refused)?;
+    let last = passes::unknown(&old, &said);
+    let mut passed = match compare(old, new, said, before.fewer) {
+        // Nothing was seen that is wrong, and a right program must not be refused because it is large.
+        Err(d) if d.unfinished && before.fewer >= LAST => last,
+        res => res.map_err(refused)?,
+    };
     // Its passes know less than they could.
     if given.is_untold() && passed.was_told() {
         passed.with_fewer();
     }
     Ok(Some(passed))
+}
+
+fn compare(old: Function, new: Function, said: Said, _fewer: u8) -> Result<Passed, passes::Difference> {
+    #[cfg(debug_assertions)]
+    if let Some(d) = crate::faults::unfollowed(_fewer) {
+        return Err(d);
+    }
+    passes::compare(old, new, said)
 }
 
 fn refused(d: passes::Difference) -> BackendError {

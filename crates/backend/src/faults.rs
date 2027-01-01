@@ -12,10 +12,11 @@ use crate::{ErrorKind, Options, Target};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use vow_ir::{Program, SimdOp};
+use vow_validate::passes::Difference;
 
 mod passes;
-pub(crate) use passes::left;
-pub use passes::{Slip, RARE, SLIPS};
+pub(crate) use passes::{left, quiet};
+pub use passes::{Slip, RARE, REVIEW, SLIPS};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {
@@ -124,6 +125,8 @@ pub enum Fault {
     /// No mistake: the validator says of every function with more passes than this level of [`crate::mopt::Traits::fewer`] leaves that it
     /// cannot follow them.
     Fewer(u8),
+    /// No mistake: it takes too long for the validator to compare any function with what it was before its passes.
+    Endless,
     /// No mistake of the compiler: the system refuses to map the pages of the constants, because the program asks for something that
     /// there is not. It has to run as always.
     Refused,
@@ -235,16 +238,20 @@ pub(crate) fn once_more<R>(make: impl FnOnce() -> R) -> R {
 /// Whether this is the place.
 pub(crate) fn here(fault: Fault) -> bool {
     let (plan, at, seen) = PLAN.get();
-    if plan != Some(fault) || matches!(fault, Fault::Pass(_)) && !COMPARED.get() {
+    if plan != Some(fault) || matches!(fault, Fault::Pass(slip) if !slip.is_early()) && !COMPARED.get() {
         return false;
     }
     PLAN.set((plan, at, seen + 1));
     at == seen || at == EVERYWHERE
 }
 
-/// Whether what has these passes is refused, whatever it is.
-pub(crate) fn unfollowed(fewer: u8) -> bool {
-    matches!(PLAN.get().0, Some(Fault::Fewer(level)) if fewer < level)
+/// Why what has these passes is not followed, whatever it is.
+pub(crate) fn unfollowed(fewer: u8) -> Option<Difference> {
+    match PLAN.get().0 {
+        Some(Fault::Fewer(level)) if fewer < level => Some(Difference::new("a test wants fewer passes")),
+        Some(Fault::Endless) => Some(Difference::unfinished("a test wants it to take too long")),
+        _ => None,
+    }
 }
 
 fn next(of: &[u8], r: u8) -> u8 {
@@ -520,6 +527,8 @@ pub type Ran = Option<(Vec<u8>, i32)>;
 pub struct Case {
     pub name: String,
     pub program: Program,
+    /// [`Options::bounds_checks`]
+    pub checks: bool,
     pub right: (Vec<u8>, i32),
 }
 
@@ -566,21 +575,21 @@ pub fn count(all: &[Fault], programs: &[Case], target: Target, most: usize, run:
 pub fn count_of(fault: Fault, programs: &[Case], target: Target, most: usize, run: &(dyn Fn(&[u8]) -> Ran + Sync)) -> Count {
     // For each program. Many places of a pass come to nothing.
     let pass = matches!(fault, Fault::Pass(_));
-    let tried = if pass { 16 } else { 4 };
-    let emit = |p: &Program, validate| {
-        let options = Options { validate, most_memory: Some(1 << 30), ..Options::default() };
+    let tried = if pass { most.max(16) } else { 4 };
+    let emit = |p: &Program, bounds_checks, validate| {
+        let options = Options { validate, bounds_checks, most_memory: Some(1 << 30), ..Options::default() };
         crate::emit_native(p, &options, target)
     };
     let (mut wrong, mut found, mut harmless, mut refused) = (0, 0, 0, 0);
     let mut missed = String::new();
-    for Case { name, program: p, right } in programs {
-        let (whole, places) = with(fault, usize::MAX, || emit(p, false).expect("a program without a fault"));
+    for Case { name, program: p, checks, right } in programs {
+        let (whole, places) = with(fault, usize::MAX, || emit(p, *checks, false).expect("a program without a fault"));
         // The places are taken in another order for each program, evenly spread.
         let step = (places / tried).max(1);
         let first = name.bytes().fold(format!("{fault:?}").len(), |h, b| h.wrapping_mul(31).wrapping_add(b.into())) % step;
         for at in (first..places).step_by(step).take(tried) {
             // An emitter may stop, or panic, at what no allocator does.
-            let made = std::panic::catch_unwind(|| with(fault, at, || emit(p, false)).0);
+            let made = std::panic::catch_unwind(|| with(fault, at, || emit(p, *checks, false)).0);
             let Ok(Ok(code)) = made else { continue };
             if code == whole {
                 continue;
@@ -591,7 +600,7 @@ pub fn count_of(fault: Fault, programs: &[Case], target: Target, most: usize, ru
                 harmless += 1;
                 continue;
             }
-            let seen = match with(fault, at, || emit(p, true)).0 {
+            let seen = match with(fault, at, || emit(p, *checks, true)).0 {
                 // A function with a mistake of a pass is made once more, without that pass.
                 Ok(again) if pass => again != code && run(&again).as_ref() == Some(right),
                 // With other passes there are fewer places, and this one is not among them.

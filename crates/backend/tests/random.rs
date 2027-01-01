@@ -904,7 +904,7 @@ fn the_validator_finds_mistakes_of_the_compiler() {
     let cases: Vec<vow_backend::faults::Case> = parallel(&(0..400).collect::<Vec<u64>>(), |seed| {
         let program = print_result(Gen::program(*seed));
         let run = interp_session(&program, &[("main", vec![])], None).ok()?;
-        Some(vow_backend::faults::Case { name: format!("seed {seed}"), program, right: (run.output, run.exits[0].status()) })
+        Some(vow_backend::faults::Case { name: format!("seed {seed}"), program, checks: false, right: (run.output, run.exits[0].status()) })
     })
     .into_iter()
     .flatten()
