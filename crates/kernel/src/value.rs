@@ -26,6 +26,7 @@ use vow_core::{canonical_f64, Arith, Arm, Decl, Link, Motive, Mult, Name, Span, 
 use crate::globals::{Constant, Fast, Global, Globals, Kind, Op};
 use crate::instances::{is_member, is_member_name, Law};
 use crate::look::{Finds, Watch};
+use crate::numbered::{Calls, Numbers};
 use crate::same::{Sieve, Table};
 use crate::search::Searches;
 use crate::term_util::{app, global, mk, var};
@@ -151,6 +152,9 @@ pub(crate) fn is_hole(v: &Val) -> bool {
 /// form; beyond this limit the kernel reports `E2025` instead of running out of memory.
 pub(crate) const QUOTE_LIMIT: usize = 1_000_000;
 
+/// The form of facts ([`Ev::form`]) in which everything that is no arithmetic is a number (numbered.rs).
+pub(crate) const NUMBERED: usize = 3;
+
 /// The most nodes that `quote` makes for the elaborated declaration, which holds them all. Those of a type that stands in it several times
 /// count once (`same.rs`). It is deterministic, as the steps are. The largest in the library has 55,000.
 pub(crate) const KEPT_LIMIT: usize = 1_000_000;
@@ -266,7 +270,7 @@ impl Budget {
     }
 
     /// Takes one step one level deeper; `false`, and spent for good, when out.
-    fn enter(&self) -> bool {
+    pub(crate) fn enter(&self) -> bool {
         if self.spent.get() {
             return false;
         }
@@ -310,7 +314,7 @@ impl Budget {
         self.deepest.set(self.deepest.get().max(depth));
     }
 
-    fn leave(&self) {
+    pub(crate) fn leave(&self) {
         self.depth.set(self.depth.get().saturating_sub(1));
     }
 
@@ -356,16 +360,21 @@ pub(crate) struct Ev<'g> {
     /// cannot be reused by another value while it is in the table.
     memo: RefCell<Memo>,
     /// Term nodes `quote` may still produce.
-    fuel: Cell<usize>,
+    pub(crate) fuel: Cell<usize>,
     /// How deep (`Budget::depth`) `quote_small` may go now.
     deepest: Cell<u32>,
     /// Set during `folding`: the values that have a name, by address, with the level
     /// of the variable. Its caller keeps those values alive.
     named: RefCell<Option<HashMap<usize, usize>>>,
+    /// With these, during `folding` for the solver: those that are calls of a global.
+    pub(crate) calls: RefCell<Calls>,
     /// Set during `opening`: a call that took an arm before it came to a stop is written as what it came to.
     open: Cell<bool>,
     /// Whether there was one, or was one that could have been.
     pub opened: Cell<bool>,
+    /// Set during `in_full`.
+    whole: Cell<bool>,
+    pub(crate) numbers: RefCell<Numbers>,
     /// The nodes that `q` may still make. One of a type that was written before is not made again.
     may_make: Cell<usize>,
     /// The same for all that `quote_kept` still writes.
@@ -435,8 +444,11 @@ impl<'g> Ev<'g> {
             fuel: Cell::new(0),
             deepest: Cell::new(u32::MAX),
             named: RefCell::new(None),
+            calls: RefCell::default(),
             open: Cell::new(false),
             opened: Cell::new(false),
+            whole: Cell::new(false),
+            numbers: RefCell::default(),
             may_make: Cell::new(usize::MAX),
             may_keep: Cell::new(KEPT_LIMIT),
             budget,
@@ -1028,9 +1040,10 @@ impl<'g> Ev<'g> {
     }
 
     /// Runs `f`, in which `quote` writes what `quote_folded` describes. With `numbers`, a
-    /// variable of type `i64` is not used as a name, so that sums stay visible.
+    /// variable of type `i64` is not used as a name, so that sums stay visible, and a call that is equal to
+    /// one that a variable was defined as is written as this variable, too, also if it was computed apart from it.
     pub fn folding<T>(&self, env: &[V], tys: &[V], numbers: bool, f: impl FnOnce() -> T) -> T {
-        let mut named = HashMap::new();
+        let (mut named, mut calls) = (HashMap::new(), Calls::default());
         for (level, (x, ty)) in env.iter().zip(tys).enumerate() {
             // Types and functions stay written out: what comes after the kernel reads them.
             let short = !matches!(**ty, Val::Type(_) | Val::Own | Val::Pi(..))
@@ -1042,11 +1055,15 @@ impl<'g> Ev<'g> {
                 };
             if short {
                 named.entry(Rc::as_ptr(x) as usize).or_insert(level);
+                if numbers {
+                    calls.add(level, x);
+                }
             }
         }
-        let saved = self.named.replace(Some(named));
+        let saved = (self.named.replace(Some(named)), self.calls.replace(calls));
         let r = f();
-        self.named.replace(saved);
+        self.named.replace(saved.0);
+        self.calls.replace(saved.1);
         r
     }
 
@@ -1061,9 +1078,18 @@ impl<'g> Ev<'g> {
         r
     }
 
-    /// How terms are written now: 0 in full, 1 during `folding`, 2 during `opening` too.
+    /// How facts are written now: 0 in full, 1 during `folding`, 2 during `opening` too, and [`NUMBERED`].
     pub fn form(&self) -> usize {
-        self.named.borrow().as_ref().map_or(0, |_| 1 + usize::from(self.open.get()))
+        let full = if self.whole.get() { 0 } else { NUMBERED };
+        self.named.borrow().as_ref().map_or(full, |_| 1 + usize::from(self.open.get()))
+    }
+
+    /// Runs `f`, in which facts that are not written shortly are written in full, for who reads their parts.
+    pub fn in_full<T>(&self, f: impl FnOnce() -> T) -> T {
+        let saved = self.whole.replace(true);
+        let r = f();
+        self.whole.set(saved);
+        r
     }
 
     /// The variable or the call that `v` is written as during `folding`.
@@ -1073,6 +1099,10 @@ impl<'g> Ev<'g> {
         drop(named);
         if let Some(l) = level {
             return Some(Some(var(u32::try_from(d - 1 - l).unwrap_or(u32::MAX))));
+        }
+        if let Val::Neu(Head::Global(_), _) = &**v {
+            let level = self.call_with_name(v)?;
+            return Some(Some(var(u32::try_from(d - 1 - level).unwrap_or(u32::MAX))));
         }
         let Val::Neu(Head::Match(m), sp) = &**v else { return None };
         let mut call = m.call.as_ref()?;
