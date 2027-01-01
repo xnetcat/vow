@@ -1,0 +1,141 @@
+// Declarations with linear values and `ref`, all inside of what apps/vcheck judges, for crates/cli/tests/vcheck.rs.
+
+type N { z, s(n: N) }
+type Pair : Own { pair(a: Str, n: i64, b: Str) }
+type Box(T: Own) : Own { box(x: T) }
+type L(T: Own) : Own { nil, more(x: T, rest: L(T)) }
+type Known(n: i64) : Own { known(s: Str, ghost is: Eq(i64, Str.len(s), n)) }
+type Two(T: Own, U: Own) : Own { left(x: T), right(y: U), both(x: T, y: U) }
+
+// Moved, and used once on every path.
+fn same(s: Str) -> Str { s }
+fn moved(s: Str) -> Str {
+  let t = s;
+  let u = t;
+  u
+}
+fn chosen(b: Bool, s: Str, t: Str) -> Str {
+  if b {
+    Str.drop(s);
+    t
+  } else {
+    Str.drop(t);
+    s
+  }
+}
+fn free(p: Pair) -> i64 {
+  match p {
+    pair(a, n, b) => {
+      Str.drop(a);
+      Str.drop(b);
+      n
+    },
+  }
+}
+fn turned(p: Pair) -> Pair { match p { pair(a, n, b) => Pair.pair(b, n, a) } }
+fn counted(s: Str) -> Known(Str.len(s)) { Known.known(Str.len(s), s, refl(i64, Str.len(s))) }
+
+// Lent, and lent again.
+fn length(ref s: Str) -> i64 { Str.len(s) }
+fn lengths(ref p: Pair) -> i64 { match p { pair(a, n, b) => length(a) +% n +% length(b) } }
+fn before(s: Str) -> i64 {
+  let n = length(s) +% length(s);
+  Str.drop(s);
+  n
+}
+fn twice(s: Str) -> Pair {
+  let n = Str.len(s);
+  Pair.pair(Str.clone(s), n, s)
+}
+
+// A type of which nothing is known, and the same at a type whose values may be copied.
+fn boxed(ghost T: Own, x: T) -> Box(T) { Box.box(x) }
+fn unboxed(ghost T: Own, b: Box(T)) -> T { match b { box(x) => x } }
+fn number(b: Box(i64)) -> i64 { match b { box(x) => x +% x } }
+fn seen(ref b: Box(i64)) -> i64 { match b { box(x) => x +% x } }
+fn round(n: i64) -> i64 { number(boxed(i64, unboxed(i64, boxed(i64, n)))) }
+
+// Values that hold their like.
+fn L.join(ghost T: Own, a: L(T), b: L(T)) -> L(T) {
+  match a {
+    nil => b,
+    more(x, rest) => L.more(x, L.join(T, rest, b)),
+  }
+}
+fn L.len(ghost T: Own, ref a: L(T)) -> i64 {
+  match a {
+    nil => 0,
+    more(_, rest) => L.len(T, rest) +% 1,
+  }
+}
+fn L.free(a: L(Str)) -> Unit {
+  match a {
+    nil => Unit.unit,
+    more(x, rest) => {
+      Str.drop(x);
+      L.free(rest)
+    },
+  }
+}
+fn L.each(ghost T: Own, a: L(T), f: (x: T) -> T) -> L(T) {
+  match a {
+    nil => L.nil(),
+    more(x, rest) => L.more(f(x), L.each(T, rest, f)),
+  }
+}
+fn L.sum(ref a: L(Str), f: (ref x: Str) -> i64) -> i64 {
+  match a {
+    nil => 0,
+    more(x, rest) => f(x) +% L.sum(rest, f),
+  }
+}
+fn doubled(a: L(Str)) -> L(Str) { L.each(Str, a, fn(x: Str) => same(x)) }
+fn measured(ref a: L(Str)) -> i64 { L.sum(a, fn(ref x: Str) => Str.len(x)) }
+fn against(ref a: L(Str), ref s: Str) -> i64 {
+  L.sum(a, fn(ref x: Str) => Str.len(x) +% Str.len(s))
+}
+
+// A part of what was lent.
+fn first(ref p: Pair) -> ref Str { match p { pair(a, _, _) => a } }
+fn longer(ref a: Str, ref b: Str) -> ref Str { if Str.len(a) < Str.len(b) { b } else { a } }
+fn key(ref a: Str, ref by: Str) -> ref(a) Str { a }
+fn either(ref p: Pair, ref q: Pair) -> i64 { Str.len(longer(first(p), first(q))) }
+fn kept(p: Pair) -> i64 {
+  let a = first(p);
+  let n = Str.len(a);
+  let _ = free(p);
+  n
+}
+
+// Only for the checker.
+fn told(ghost s: Str, t: Str) -> Str { t }
+fn telling(s: Str) -> Str { told(s, s) }
+fn L.len_join(ghost T: Own, ref a: L(T), ghost b: L(T)) -> Eq(
+  i64, L.len(T, L.join(T, a, b)), L.len(T, a) +% L.len(T, b)
+) {
+  match a {
+    nil => auto,
+    more(_, rest) => {
+      ghost let _ = L.len_join(T, rest, b);
+      auto
+    },
+  }
+}
+fn split(ghost T: Own, ghost U: Own, t: Two(T, U), no: (x: T) -> U, join: (x: U, y: U) -> U) -> U {
+  match t {
+    left(x) => no(x),
+    right(y) => y,
+    both(x, y) => join(no(x), y),
+  }
+}
+
+// With `decreases`.
+fn halves(n: i64, s: Str) -> Str decreases n {
+  if n <= 1 { s } else { halves(n -% 1, Str.push(s, 48)) }
+}
+fn times(n: N, s: Str) -> Pair {
+  match n {
+    z => Pair.pair(s, 0, ""),
+    s(m) => match times(m, s) { pair(a, k, b) => Pair.pair(b, k +% 1, a) },
+  }
+}

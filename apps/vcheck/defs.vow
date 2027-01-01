@@ -3,9 +3,13 @@ import "term.vow";
 
 // ----- What is declared -----
 
+// What is known of a declaration that is only believed: that it makes types, that it is no function with a body, or that it is one with `n`
+// parameters.
+type tt.Body { type_, none, some(n: i64) } derive (eq)
+
 type tt.Def {
   missing, // nothing is known, and nothing may mention it
-  given(ty: tt.Term), // believed: an axiom, a builtin, or what was not judged
+  given(ty: tt.Term, b: tt.Body), // believed: an axiom, a builtin, or what was not judged
   prim(op: i64, ty: tt.Term), // a function of `i64` that computes on numbers (5.2)
   // A `fn` with the body `b` in the scope of its `n` parameters. `on`: the one it recurses on, or -1.
   fun(ty: tt.Term, b: tt.Term, n: i64, on: i64),
@@ -40,13 +44,24 @@ fn tt.Def.known(d: tt.Def) -> Bool {
 fn tt.Def.says(d: tt.Def) -> tt.Term {
   match d {
     missing => tt.Term.done,
-    given(ty) => ty,
+    given(ty, _) => ty,
     prim(_, ty) => ty,
     fun(ty, _, _, _) => ty,
     falls(ty, _, _, _) => ty,
     unfold(ty, _) => ty,
     data(ty, _, _) => ty,
     ctor(ty, _, _, _) => ty,
+  }
+}
+
+// What is left to know of it if it is only believed.
+fn tt.Def.body(d: tt.Def) -> tt.Body {
+  match d {
+    given(_, b) => b,
+    fun(_, _, n, _) => tt.Body.some(n),
+    falls(_, _, n, _) => tt.Body.some(n),
+    data(_, _, _) => tt.Body.type_,
+    _ => tt.Body.none,
   }
 }
 

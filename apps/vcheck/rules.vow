@@ -3,6 +3,7 @@
 //
 // Each rule names the part of docs/LANGUAGE.md that it writes down.
 import "follow.vow";
+import "uses.vow";
 
 // ----- Variables in scope -----
 
@@ -195,6 +196,24 @@ fn tt.taken(l: tt.Defs, h: Bool, s: tt.Term, t: tt.Term, arms: tt.Term) -> tt.Te
   }
 }
 
+// `fn(params) => b`, as `ty` says the parameters. A function is checked like this lambda.
+fn tt.closed(ty: tt.Term, b: tt.Term, n: i64) -> tt.Term {
+  match ty {
+    pi(k, a, c) => if n <= 0 { b } else { tt.Term.lam(k, a, tt.closed(c, b, n - 1)) },
+    _ => b,
+  }
+}
+// Whether `b` is the lambda that the `fn` `a` is another name of. It has no argument that may be missing, so `f(x)` is the lambda for the rest.
+fn tt.spelled(l: tt.Defs, a: tt.Term, b: tt.Term) -> Bool {
+  match a {
+    glob(n) => match tt.find(l, n) {
+      fun(ty, c, k, on) => 0 <= n && on < 0 && tt.Term.eq(b, tt.closed(ty, c, k)),
+      _ => false,
+    },
+    _ => false,
+  }
+}
+
 // Whether `a` computes to `b` in one step at its head.
 fn tt.steps(l: tt.Defs, g: tt.Scope, a: tt.Term, b: tt.Term) -> Bool {
   match a {
@@ -202,7 +221,7 @@ fn tt.steps(l: tt.Defs, g: tt.Scope, a: tt.Term, b: tt.Term) -> Bool {
       set(_, _, v) => tt.Term.eq(b, tt.up(v, i + 1)),
       _ => false,
     },
-    glob(_) => tt.unfolds(l, a, b),
+    glob(_) => tt.unfolds(l, a, b) || tt.spelled(l, a, b),
     app(f, x) => match f {
       lam(_, _, c) => tt.Term.eq(b, tt.put(c, x)),
       _ => tt.unfolds(l, a, b),
@@ -230,25 +249,6 @@ fn tt.extends(a: tt.Term, b: tt.Term) -> Bool {
     case(h, l, s, t, p, arms) => !h
       && tt.Term.eq(b, tt.Term.case(true, l, s, t, p, tt.widen(arms))),
     _ => false,
-  }
-}
-
-// Whether two marks of a function type mean the same: that a parameter is linear follows from its type (7.1).
-fn tt.alike(k: tt.Mark, j: tt.Mark) -> Bool {
-  match k {
-    erased => match j {
-      erased => true,
-      _ => false,
-    },
-    lent => match j {
-      lent => true,
-      _ => false,
-    },
-    _ => match j {
-      erased => false,
-      lent => false,
-      _ => true,
-    },
   }
 }
 
@@ -390,13 +390,6 @@ fn tt.equal(l: tt.Defs, q: tt.Same, g: tt.Scope, a: tt.Term, b: tt.Term) -> Bool
 
 // ----- Typing (5.1, 5.4, 6.2, 6.3) -----
 
-fn tt.is_sort(s: tt.Term) -> Bool {
-  match s {
-    sort(_) => true,
-    own => true,
-    _ => false,
-  }
-}
 // `Own` counts as level 0.
 fn tt.level(s: tt.Term) -> i64 {
   match s {
@@ -426,35 +419,30 @@ fn tt.fits(k: tt.Mark, s: tt.Term) -> Bool {
     many => !tt.is_own(s),
     owned => tt.is_low(s),
     lent => tt.is_low(s),
+    kept => tt.is_low(s),
   }
 }
 // The same for a `let`: it borrows only what is owned.
 fn tt.fits_let(k: tt.Mark, s: tt.Term) -> Bool {
   match k {
     lent => tt.is_own(s),
+    kept => false,
     _ => tt.fits(k, s),
   }
 }
 // Whether no parameter of a function type is `ref`: a data type borrows nothing.
 fn tt.none_lent(t: tt.Term) -> Bool {
   match t {
-    pi(k, _, b) => !(k == tt.Mark.lent) && tt.none_lent(b),
+    pi(k, _, b) => !(k == tt.Mark.lent) && !(k == tt.Mark.kept) && tt.none_lent(b),
     _ => true,
   }
 }
-// Whether a binder with this mark is in the fragment here: in a proof every one is, and in what runs those that are erased or copied.
-fn tt.plain(proof: Bool, k: tt.Mark) -> Bool {
-  proof || match k {
-    erased => true,
-    many => true,
-    _ => false,
-  }
-}
-// Whether a variable with this mark may be used: in a proof any, and in what runs those that are copied (6.2).
+// Whether a variable with this mark may be used: in a proof any, and in what runs those that are there then (6.2). How often it may be used
+// there is asked by `tt.owns` in uses.vow.
 fn tt.usable(proof: Bool, k: tt.Mark) -> Bool {
   proof || match k {
-    many => true,
-    _ => false,
+    erased => false,
+    _ => true,
   }
 }
 // Whether what stands for such a binder is a proof.
@@ -465,19 +453,6 @@ fn tt.within(proof: Bool, k: tt.Mark) -> Bool {
   }
 }
 
-fn tt.pis(t: tt.Term) -> i64 {
-  match t {
-    pi(_, _, b) => tt.pis(b) + 1,
-    _ => 0,
-  }
-}
-// What is behind the first `n` parameters of a function type.
-fn tt.after(t: tt.Term, n: i64) -> tt.Term {
-  match t {
-    pi(_, _, b) => if n <= 0 { t } else { tt.after(b, n - 1) },
-    _ => t,
-  }
-}
 // The same call of the declaration `c`.
 fn tt.instead(t: tt.Term, c: i64) -> tt.Term {
   match t {
@@ -502,13 +477,6 @@ fn tt.fill(v: tt.Term, f: tt.Term) -> tt.Term {
     _ => v,
   }
 }
-fn tt.all_plain(proof: Bool, f: tt.Term) -> Bool {
-  match f {
-    pi(k, _, b) => tt.plain(proof, k) && tt.all_plain(proof, b),
-    _ => true,
-  }
-}
-
 // The scope of an arm of `match s as z with h returns p`, for `s : t`, and what its body has to have as its type. `f` are the fields and
 // `v` the constructor with them.
 fn tt.arm_scope(g: tt.Scope, h: Bool, s: tt.Term, t: tt.Term, f: tt.Term, v: tt.Term) -> tt.Scope {
@@ -544,6 +512,38 @@ fn tt.remarked(a: tt.Term, b: tt.Term) -> Bool {
       _ => false,
     },
     _ => tt.Term.eq(a, b),
+  }
+}
+
+// The mark of a variable. What is not there has none that anybody asks for.
+fn tt.Local.mark(d: tt.Local) -> tt.Mark {
+  match d {
+    bind(k, _) => k,
+    set(k, _, _) => k,
+    nothing => tt.Mark.erased,
+  }
+}
+// Whether a variable with the mark `k` is matched on as it has to be. `part`: a field of it is. What is lent, and each field, belongs to
+// somebody else, so a `match` only looks at it. An owned variable may be looked at or taken (7.3).
+fn tt.look_at(k: tt.Mark, look: Bool, part: Bool) -> Bool {
+  if part || k == tt.Mark.lent || k == tt.Mark.kept { look } else { !look || k == tt.Mark.owned }
+}
+// The same of a call of the declaration `d` with `n` arguments. Nothing here tells a constant, which is looked at, from a function without
+// parameters, whose result is taken.
+fn tt.Def.look_at(d: tt.Def, n: i64, look: Bool) -> Bool {
+  if tt.keeps_any(tt.Def.says(d), n) { look } else { !look || tt.Def.is_ctor(d) || n == 0 }
+}
+// Whether a `match` on `s` that runs says rightly with `look` whether it only looks at it. Of a block the rules of ownership say it.
+fn tt.look_well(l: tt.Defs, g: tt.Scope, look: Bool, s: tt.Term, part: Bool) -> Bool {
+  match s {
+    var(i) => tt.look_at(tt.Local.mark(tt.local(g, i)), look, part),
+    case(h, deep, x, _, _, arms) => !(deep && tt.reads(h, arms))
+      || tt.look_well(l, g, look, x, true),
+    glob(n) => tt.Def.look_at(tt.find(l, n), 0, look),
+    app(_, _) => tt.Def.look_at(tt.find(l, tt.called(s)), tt.count(s), look),
+    def(_, _, _, _) => true,
+    alien(_) => true,
+    _ => !look,
   }
 }
 
@@ -645,21 +645,20 @@ fn tt.holds(l: tt.Defs, w: tt.Why, proof: Bool, g: tt.Scope, c: tt.Claim) -> Boo
         _ => false,
       },
       lam(s, b, p, q) => match t {
-        lam(k, x, y) => tt.is_sort(s) && tt.fits(k, s) && tt.plain(proof, k)
+        lam(k, x, y) => tt.is_sort(s) && tt.fits(k, s)
           && tt.holds(l, p, true, g, tt.Claim.has(x, s))
           && tt.holds(l, q, proof, tt.Scope.bind(k, x, g), tt.Claim.has(y, b))
           && tt.Term.eq(a, tt.Term.pi(k, x, b)),
         _ => false,
       },
       app(k, x, b, p, q) => match t {
-        app(f, y) => tt.plain(proof, k)
-          && tt.holds(l, p, proof, g, tt.Claim.has(f, tt.Term.pi(k, x, b)))
+        app(f, y) => tt.holds(l, p, proof, g, tt.Claim.has(f, tt.Term.pi(k, x, b)))
           && tt.holds(l, q, tt.within(proof, k), g, tt.Claim.has(y, x))
           && tt.Term.eq(a, tt.put(b, y)) && tt.fine(a, tt.wide(g)),
         _ => false,
       },
       def(s, c, p, q, r) => match t {
-        def(k, x, v, y) => tt.is_sort(s) && tt.fits_let(k, s) && tt.plain(proof, k)
+        def(k, x, v, y) => tt.is_sort(s) && tt.fits_let(k, s)
           && tt.holds(l, p, true, g, tt.Claim.has(x, s))
           && tt.holds(l, q, tt.within(proof, k), g, tt.Claim.has(v, x))
           && tt.holds(l, r, proof, tt.Scope.set(k, x, v, g), tt.Claim.has(y, c))
@@ -698,11 +697,12 @@ fn tt.holds(l: tt.Defs, w: tt.Why, proof: Bool, g: tt.Scope, c: tt.Claim) -> Boo
           ) && tt.Term.eq(a, tt.Term.app(tt.Term.app(p, y), h)),
         _ => false,
       },
-      // `s : D(args)`, a type for `P`, and one arm for each constructor of `D`. What runs may not match on what is owned or lent.
+      // `s : D(args)`, a type for `P`, and one arm for each constructor of `D`.
       case(r, wt, wp, wa) => match t {
         case(h, look, s, ty, p, arms) => match tt.find(l, tt.called(ty)) {
-          data(dty, n, _) => tt.count(ty) == n && (proof || !look && !tt.is_own(tt.after(dty, n)))
-            && tt.is_sort(r) && tt.holds(l, wt, proof, g, tt.Claim.has(s, ty))
+          data(dty, n, _) => tt.count(ty) == n && tt.is_sort(r)
+            && (proof || tt.look_well(l, g, look, s, false))
+            && tt.holds(l, wt, proof, g, tt.Claim.has(s, ty))
             && tt.holds(l, wp, true, tt.Scope.bind(tt.Mark.erased, ty, g), tt.Claim.has(p, r))
             && tt.holds(l, wa, proof, g, tt.Claim.arms(arms, tt.called(ty) + 1, h, s, ty, p))
             && tt.Term.eq(a, tt.put(p, s)) && tt.fine(a, tt.wide(g)),
@@ -716,8 +716,9 @@ fn tt.holds(l: tt.Defs, w: tt.Why, proof: Bool, g: tt.Scope, c: tt.Claim) -> Boo
         && tt.fine(a, tt.wide(g)),
       // A type that may be copied stands where one of any kind is wanted (7.1).
       low(p) => tt.is_own(a) && tt.holds(l, p, proof, g, tt.Claim.has(t, tt.Term.sort(0))),
-      // Nobody owns anything in a proof (6.2).
-      marks(b, s, p, q) => proof && tt.is_sort(s) && tt.holds(l, p, true, g, tt.Claim.has(t, b))
+      // Nobody owns anything in a proof (6.2), and a value that may be copied is lent as it is given (7.1).
+      marks(b, s, p, q) => tt.lent_alike(l, proof, tt.until_case(t), b, a) && tt.is_sort(s)
+        && tt.holds(l, p, proof, g, tt.Claim.has(t, b))
         && tt.holds(l, q, true, g, tt.Claim.has(a, s)) && tt.remarked(b, a),
       // `auto` proves an equation whose sides are equal by definition: what `refl` has as its type (8.1).
       equal(b, x, p) => match t {
@@ -737,8 +738,7 @@ fn tt.holds(l: tt.Defs, w: tt.Why, proof: Bool, g: tt.Scope, c: tt.Claim) -> Boo
       arm(wb, wr) => match t {
         arm(d, m, b, rest) => match tt.find(l, c) {
           ctor(cty, of, n, k) => c == d && of == tt.called(ty) && n == tt.count(ty) && k == m
-            && tt.pis(tt.fields(cty, ty)) == m && tt.all_plain(proof, tt.fields(cty, ty))
-            && tt.fine(tt.fields(cty, ty), tt.wide(g))
+            && tt.pis(tt.fields(cty, ty)) == m && tt.fine(tt.fields(cty, ty), tt.wide(g))
             && tt.fine_arm(
               g, h, s, ty, p, tt.fields(cty, ty), tt.fill(tt.instead(ty, c), tt.fields(cty, ty))
             )
@@ -771,24 +771,6 @@ fn tt.holds(l: tt.Defs, w: tt.Why, proof: Bool, g: tt.Scope, c: tt.Claim) -> Boo
 }
 
 // ----- Recursion that ends (6.5) -----
-
-fn tt.mentions(t: tt.Term, n: i64) -> Bool {
-  match t {
-    glob(m) => m == n,
-    pi(_, a, b) => tt.mentions(a, n) || tt.mentions(b, n),
-    lam(_, a, b) => tt.mentions(a, n) || tt.mentions(b, n),
-    app(f, x) => tt.mentions(f, n) || tt.mentions(x, n),
-    def(_, a, v, b) => tt.mentions(a, n) || tt.mentions(v, n) || tt.mentions(b, n),
-    eqn(a, x, y) => tt.mentions(a, n) || tt.mentions(x, n) || tt.mentions(y, n),
-    refl(a, x) => tt.mentions(a, n) || tt.mentions(x, n),
-    elim(a, x, y, p, h, d) => tt.mentions(a, n) || tt.mentions(x, n) || tt.mentions(y, n)
-      || tt.mentions(p, n) || tt.mentions(h, n) || tt.mentions(d, n),
-    case(_, _, s, a, p, arms) => tt.mentions(s, n) || tt.mentions(a, n) || tt.mentions(p, n)
-      || tt.mentions(arms, n),
-    arm(_, _, b, rest) => tt.mentions(b, n) || tt.mentions(rest, n),
-    _ => false,
-  }
-}
 
 // Which variables are parts of the parameter that a function recurses on: at first none, and the variable `i` is the parameter; then `n`
 // more, which are parts of it or not.
@@ -971,8 +953,8 @@ fn tt.makes(ty: tt.Term, w: tt.Why, dty: tt.Term, of: i64, n: i64, i: i64) -> Bo
     pi(k, a, b) => match w {
       pi(s, _, _, q) => match dty {
         pi(_, x, y) => k == tt.Mark.erased && tt.Term.eq(a, x) && tt.makes(b, q, y, of, n, i),
-        _ => !(k == tt.Mark.lent) && (!(k == tt.Mark.owned) || tt.is_own(dty))
-          && tt.level(s) <= tt.level(dty)
+        _ => !(k == tt.Mark.lent) && !(k == tt.Mark.kept)
+          && (!(k == tt.Mark.owned) || tt.is_own(dty)) && tt.level(s) <= tt.level(dty)
           && (!tt.mentions(a, of) || tt.itself(a, of, i) && tt.count(a) == n)
           && tt.makes(b, q, dty, of, n, i + 1),
       },
@@ -984,14 +966,6 @@ fn tt.makes(ty: tt.Term, w: tt.Why, dty: tt.Term, of: i64, n: i64, i: i64) -> Bo
 
 // ----- A program -----
 
-// `fn(params) => b`, as `ty` says the parameters. A function is checked like this lambda.
-fn tt.closed(ty: tt.Term, b: tt.Term, n: i64) -> tt.Term {
-  match ty {
-    pi(k, a, c) => if n <= 0 { b } else { tt.Term.lam(k, a, tt.closed(c, b, n - 1)) },
-    _ => b,
-  }
-}
-
 // What a declaration needs: that its type has the sort `s`, by `p`, and that its body has this type, by `q`.
 type tt.Proof { proof(s: tt.Term, p: tt.Why, q: tt.Why) }
 type tt.Proofs { none, more(p: tt.Proof, rest: tt.Proofs) }
@@ -1001,16 +975,19 @@ fn tt.stands(l: tt.Defs, d: tt.Def, w: tt.Proof) -> Bool {
   match w {
     proof(s, p, q) => match d {
       missing => true,
-      given(ty) => tt.is_sort(s) && tt.fine(ty, 0)
+      given(ty, _) => tt.is_sort(s) && tt.fine(ty, 0)
         && tt.holds(l, p, true, tt.Scope.empty, tt.Claim.has(ty, s)),
       prim(op, ty) => false,
       // The function itself is in scope of its body, and does not unfold there.
       fun(ty, b, n, on) => tt.is_sort(s) && tt.fine(ty, 0) && tt.fine(tt.closed(ty, b, n), 0)
         && tt.holds(l, p, true, tt.Scope.empty, tt.Claim.has(ty, s)) && n <= tt.pis(ty)
         && tt.holds(
-          tt.Defs.more(tt.Def.given(ty), l), q, false, tt.Scope.empty,
+          tt.Defs.more(tt.Def.given(ty, tt.Body.some(n)), l), q, false, tt.Scope.empty,
           tt.Claim.has(tt.closed(ty, b, n), ty)
-        ) && tt.ends(b, tt.size(l), n, on),
+        )
+        && tt.owned_well(
+          tt.Defs.more(tt.Def.given(ty, tt.Body.some(n)), l), tt.closed(ty, b, n), ty, n, n
+        ) == tt.Sure.yes && tt.ends(b, tt.size(l), n, on),
       // The calls in it are those that fall. That the measure is a number is part of `tt.itself_as` being a type.
       falls(ty, b, n, m) => tt.is_sort(s) && tt.fine(ty, 0)
         && tt.fine(tt.closed(ty, tt.Term.lam(tt.Mark.many, tt.itself_as(ty, n, m), b), n), 0)
@@ -1021,7 +998,10 @@ fn tt.stands(l: tt.Defs, d: tt.Def, w: tt.Proof) -> Bool {
             tt.closed(ty, tt.Term.lam(tt.Mark.many, tt.itself_as(ty, n, m), b), n),
             tt.handed(ty, n, tt.itself_as(ty, n, m))
           ),
-        ),
+        )
+        && tt.owned_well(
+          l, tt.closed(ty, tt.Term.lam(tt.Mark.many, tt.itself_as(ty, n, m), b), n), ty, n, n + 1
+        ) == tt.Sure.yes,
       // It is a type because the function stands: `tt.caller` has the type of the variable whose place it takes.
       unfold(ty, of) => match tt.find(l, of) {
         falls(fty, b, n, m) => tt.fine(ty, 0) && tt.Term.eq(ty, tt.unfolded(fty, b, n, m, of)),
@@ -1082,7 +1062,7 @@ fn tt.prim.says(op: i64) -> tt.Term {
 }
 fn tt.first(n: i64) -> tt.Def {
   if n == 0 {
-    tt.Def.given(tt.Term.sort(0))
+    tt.Def.given(tt.Term.sort(0), tt.Body.type_)
   } else if n == 1 {
     tt.Def.data(tt.Term.sort(0), 0, 2)
   } else if n == 2 || n == 3 {
@@ -1094,7 +1074,7 @@ fn tt.first(n: i64) -> tt.Def {
   }
   // `i64.ctz`, about which only the axioms of the library say something here.
   else if n == 24 {
-    tt.Def.given(tt.Term.pi(tt.Mark.many, tt.i64(), tt.i64()))
+    tt.Def.given(tt.Term.pi(tt.Mark.many, tt.i64(), tt.i64()), tt.Body.none)
   } else {
     tt.Def.prim(n - 5, tt.prim.says(n - 5))
   }
@@ -1121,7 +1101,7 @@ fn tt.due(l: tt.Defs) -> i64 {
 fn tt.Def.fills(d: tt.Def) -> Bool {
   match d {
     missing => true,
-    given(_) => true,
+    given(_, _) => true,
     ctor(_, _, _, _) => true,
     _ => false,
   }

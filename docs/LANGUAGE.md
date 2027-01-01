@@ -2289,9 +2289,10 @@ In `a && b` and `a || b`, a `b` that consumes an owned variable has to run in an
 sides are computed when `b` calls no proc and has no loop, and `b` cannot rely on `a` for a proof there.
 
 **In core terms** a projection is an ordinary call, and a field an ordinary `match`. A `match` that
-borrows is marked `borrow` in the elaborated term. The kernel sets the mark, the ownership checker
-requires it exactly when what is matched on is a place other than an owned variable, or an owned
-variable whose field is read, and gives the arms' variables the multiplicity `ref`. The second
+borrows is marked `borrow` in the elaborated term. The kernel sets the mark. The ownership checker
+requires it when what is matched on is a place other than an owned variable, or an owned
+variable whose field is read; allows it on an owned variable, which is `match ref`; and refuses it on any other value
+that is not a block or a new value of a data type. It gives the arms' variables the multiplicity `ref`. The second
 checker derives the multiplicities on its own and requires the mark to agree with them (`E2651`).
 The mark has no meaning for reduction.
 

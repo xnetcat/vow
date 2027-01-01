@@ -3,8 +3,31 @@
 import "term.vow";
 
 // Where in the file the reason of an `auto` stands. No term says it, so all places are the same.
-type tt.Place { place(at: i64) }
+//
+// The reason names variables by their numbers, as they were where the `auto` was written. If a type with an `auto` in it goes elsewhere, the
+// numbers from `from` on are others, by `by`. This is only a hint, too: a plan with the wrong variables proves nothing.
+type tt.Place { place(at: i64, from: i64, by: i64) }
 fn tt.Place.eq(a: tt.Place, b: tt.Place) -> Bool { true }
+// The same after the variables from `from` on have changed by `by`. Two changes that do not make one are no longer known.
+fn tt.Place.move(p: tt.Place, by: i64, from: i64) -> tt.Place {
+  let place(at, old, was) = p;
+  if was == 0 {
+    tt.Place.place(at, from, by)
+  } else {
+    let low = if was < 0 { old +% was } else { old };
+    let high = old +% was;
+    if low <= from && from <= high {
+      tt.Place.place(at, old, was +% by)
+    } else {
+      tt.Place.place(-1, 0, 0)
+    }
+  }
+}
+fn tt.Place.var(p: tt.Place, i: i64) -> i64 { if i < p.from { i } else { i +% p.by } }
+
+// Where in the file the marks of an arm stand. A type of its own, because it is one word: every tree is as large as its largest form.
+type tt.Spot { spot(at: i64) }
+fn tt.Spot.eq(a: tt.Spot, b: tt.Spot) -> Bool { true }
 
 type tt.Tree : Own {
   var(i: i64),
@@ -20,7 +43,7 @@ type tt.Tree : Own {
   refl(a: tt.Tree, x: tt.Tree),
   elim(a: tt.Tree, x: tt.Tree, y: tt.Tree, p: tt.Tree, h: tt.Tree, d: tt.Tree),
   case(h: Bool, l: Bool, s: tt.Tree, t: tt.Tree, p: tt.Tree, arms: tt.Tree),
-  arm(c: i64, n: i64, b: tt.Tree, rest: tt.Tree),
+  arm(c: i64, n: i64, w: tt.Spot, b: tt.Tree, rest: tt.Tree), // `w`: where the marks of its variables stand
   done,
   alien(what: i64),
   unsaid(at: tt.Place), // `auto`
@@ -43,7 +66,7 @@ fn tt.of(ref t: tt.Tree) -> tt.Term {
       tt.of(a), tt.of(x), tt.of(y), tt.of(p), tt.of(h), tt.of(d)
     ),
     case(h, l, s, t, p, arms) => tt.Term.case(h, l, tt.of(s), tt.of(t), tt.of(p), tt.of(arms)),
-    arm(c, n, b, rest) => tt.Term.arm(c, n, tt.of(b), tt.of(rest)),
+    arm(c, n, _, b, rest) => tt.Term.arm(c, n, tt.of(b), tt.of(rest)),
     done => tt.Term.done,
     alien(what) => tt.Term.alien(what),
     unsaid(_) => tt.Term.unsaid,
@@ -105,7 +128,7 @@ fn tt.Tree.clone_is(ref t: tt.Tree) -> Eq(tt.Term, tt.of(tt.Tree.clone(t)), tt.o
       ghost let _ = tt.Tree.clone_is(arms);
       auto
     },
-    arm(c, n, b, rest) => {
+    arm(c, n, _, b, rest) => {
       ghost let _ = tt.Tree.clone_is(b);
       ghost let _ = tt.Tree.clone_is(rest);
       auto
@@ -211,8 +234,8 @@ fn tt.Tree.eq_is(ref a: tt.Tree, ref b: tt.Tree) -> Eq(tt.Term, tt.of(a), tt.of(
       },
       _ => auto,
     },
-    arm(c1, n1, b1, rest1) => match b {
-      arm(c2, n2, b2, rest2) => {
+    arm(c1, n1, _, b1, rest1) => match b {
+      arm(c2, n2, _, b2, rest2) => {
         ghost let _ = tt.Tree.eq_is(b1, b2);
         ghost let _ = tt.Tree.eq_is(rest1, rest2);
         auto
@@ -259,12 +282,12 @@ fn tt.Tree.shift(ref t: tt.Tree, by: i64, from: i64) -> tt.Tree {
       h, l, tt.Tree.shift(s, by, from), tt.Tree.shift(t, by, from), tt.Tree.shift(p, by, from + 1),
       tt.Tree.shift(arms, by, from + tt.extra(h))
     ),
-    arm(c, n, b, rest) => tt.Tree.arm(
-      c, n, tt.Tree.shift(b, by, from + n), tt.Tree.shift(rest, by, from)
+    arm(c, n, w, b, rest) => tt.Tree.arm(
+      c, n, w, tt.Tree.shift(b, by, from + n), tt.Tree.shift(rest, by, from)
     ),
     done => tt.Tree.done,
     alien(what) => tt.Tree.alien(what),
-    unsaid(at) => tt.Tree.unsaid(at),
+    unsaid(at) => tt.Tree.unsaid(tt.Place.move(at, by, from)),
   }
 }
 fn tt.Tree.shift_is(ref t: tt.Tree, by: i64, from: i64) -> Eq(
@@ -324,7 +347,7 @@ fn tt.Tree.shift_is(ref t: tt.Tree, by: i64, from: i64) -> Eq(
       ghost let _ = tt.Tree.shift_is(arms, by, from + tt.extra(h));
       auto
     },
-    arm(c, n, b, rest) => {
+    arm(c, n, _, b, rest) => {
       ghost let _ = tt.Tree.shift_is(b, by, from + n);
       ghost let _ = tt.Tree.shift_is(rest, by, from);
       auto
@@ -418,12 +441,12 @@ fn tt.Tree.open(ref t: tt.Tree, ref s: tt.Tree, n: i64, at: i64) -> tt.Tree {
       h, l, tt.Tree.open(c, s, n, at), tt.Tree.open(t, s, n, at), tt.Tree.open(p, s, n, at + 1),
       tt.Tree.open(arms, s, n, at + tt.extra(h))
     ),
-    arm(c, m, b, rest) => tt.Tree.arm(
-      c, m, tt.Tree.open(b, s, n, at + m), tt.Tree.open(rest, s, n, at)
+    arm(c, m, w, b, rest) => tt.Tree.arm(
+      c, m, w, tt.Tree.open(b, s, n, at + m), tt.Tree.open(rest, s, n, at)
     ),
     done => tt.Tree.done,
     alien(what) => tt.Tree.alien(what),
-    unsaid(at) => tt.Tree.unsaid(at),
+    unsaid(p) => tt.Tree.unsaid(tt.Place.move(p, -n, at +% n)),
   }
 }
 fn tt.Tree.open_is(ref t: tt.Tree, ref s: tt.Tree, n: i64, at: i64) -> Eq(
@@ -486,7 +509,7 @@ fn tt.Tree.open_is(ref t: tt.Tree, ref s: tt.Tree, n: i64, at: i64) -> Eq(
       ghost let _ = tt.Tree.open_is(arms, s, n, at + tt.extra(h));
       auto
     },
-    arm(c, m, b, rest) => {
+    arm(c, m, _, b, rest) => {
       ghost let _ = tt.Tree.open_is(b, s, n, at + m);
       ghost let _ = tt.Tree.open_is(rest, s, n, at);
       auto
@@ -546,7 +569,7 @@ fn tt.Tree.int_at_is(
 // The body of the arm for the constructor `c` with `m` fields, with the last `n` arguments of `s` for its variables.
 fn tt.Tree.taken(ref arms: tt.Tree, c: i64, m: i64, ref s: tt.Tree, n: i64) -> tt.Tree {
   match arms {
-    arm(d, k, b, rest) => if c == d && m == k {
+    arm(d, k, _, b, rest) => if c == d && m == k {
       tt.Tree.open(b, s, n, 0)
     } else {
       tt.Tree.taken(rest, c, m, s, n)
@@ -559,7 +582,7 @@ fn tt.Tree.taken_is(ref arms: tt.Tree, c: i64, m: i64, ref s: tt.Tree, n: i64) -
   tt.open(tt.body(tt.of(arms), c, m), tt.of(s), n, 0)
 ) {
   match arms {
-    arm(d, k, b, rest) => {
+    arm(d, k, _, b, rest) => {
       ghost let _ = tt.Tree.open_is(b, s, n, 0);
       ghost let _ = tt.Tree.taken_is(rest, c, m, s, n);
       auto
@@ -578,7 +601,7 @@ fn tt.Tree.is_call(ref t: tt.Tree) -> Bool {
 // The arms with an equation that they do not use.
 fn tt.Tree.widen(ref arms: tt.Tree) -> tt.Tree {
   match arms {
-    arm(c, n, b, rest) => tt.Tree.arm(c, n, tt.Tree.shift(b, 1, 0), tt.Tree.widen(rest)),
+    arm(c, n, w, b, rest) => tt.Tree.arm(c, n, w, tt.Tree.shift(b, 1, 0), tt.Tree.widen(rest)),
     _ => tt.Tree.clone(arms),
   }
 }
@@ -597,7 +620,7 @@ fn tt.Tree.nodes(ref t: tt.Tree) -> i64 {
       +% tt.Tree.nodes(p) +% tt.Tree.nodes(h) +% tt.Tree.nodes(d) +% 1,
     case(_, _, s, a, p, arms) => tt.Tree.nodes(s) +% tt.Tree.nodes(a) +% tt.Tree.nodes(p)
       +% tt.Tree.nodes(arms) +% 1,
-    arm(_, _, b, rest) => tt.Tree.nodes(b) +% tt.Tree.nodes(rest) +% 1,
+    arm(_, _, _, b, rest) => tt.Tree.nodes(b) +% tt.Tree.nodes(rest) +% 1,
     _ => 1,
   }
 }
@@ -617,7 +640,7 @@ fn tt.Tree.uses(ref t: tt.Tree, n: i64, at: i64) -> i64 {
       +% tt.Tree.uses(d, n, at),
     case(h, _, s, a, p, arms) => tt.Tree.uses(s, n, at) +% tt.Tree.uses(a, n, at)
       +% tt.Tree.uses(p, n, at +% 1) +% tt.Tree.uses(arms, n, at +% tt.extra(h)),
-    arm(_, m, b, rest) => tt.Tree.uses(b, n, at +% m) +% tt.Tree.uses(rest, n, at),
+    arm(_, m, _, b, rest) => tt.Tree.uses(b, n, at +% m) +% tt.Tree.uses(rest, n, at),
     _ => 0,
   }
 }
@@ -627,6 +650,12 @@ fn tt.Tree.room(ref b: tt.Tree, ref s: tt.Tree, n: i64) -> i64 {
   let u = tt.Tree.uses(b, n, 0);
   let w = tt.Tree.nodes(b) +% (if u == 0 { 0 } else { u *% tt.Tree.nodes(s) });
   if w < 0 || 2097152 < w { -1 } else { w }
+}
+// Whether `b[x]` is one that `tt.Tree.room` calls too large. A small one is found without counting how often `b` uses its variable.
+fn tt.Tree.bursts(ref b: tt.Tree, ref x: tt.Tree) -> Bool {
+  let n = tt.Tree.nodes(b);
+  let m = tt.Tree.nodes(x);
+  !(0 <= n && n <= 1024 && 0 <= m && m <= 1024) && tt.Tree.room(b, x, 1) < 0
 }
 // What is left of the steps after building this many nodes.
 fn tt.spend(fuel: i64, w: i64) -> i64 { fuel -% 1 -% i64.shr_u(w, 6) }
@@ -652,7 +681,7 @@ fn tt.Tree.small(ref t: tt.Tree, n: i64, d: i64, arms: Bool) -> Bool {
     case(h, _, s, a, p, rest) => !arms && tt.Tree.small(s, n, d - 1, false)
       && tt.Tree.small(a, n, d - 1, false) && tt.Tree.small(p, n + 1, d - 1, false)
       && tt.Tree.small(rest, n + tt.extra(h), d - 1, true),
-    arm(_, m, b, rest) => arms && 0 <= m && m <= 1000000 && tt.Tree.small(b, n + m, d - 1, false)
+    arm(_, m, _, b, rest) => arms && 0 <= m && m <= 1000000 && tt.Tree.small(b, n + m, d - 1, false)
       && tt.Tree.small(rest, n, d - 1, true),
     done => arms,
     alien(_) => false,
