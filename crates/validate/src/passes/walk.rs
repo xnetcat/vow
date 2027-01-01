@@ -1703,7 +1703,7 @@ impl<'a> Walk<'a> {
         if !back && self.would_do_the_same_again(to) {
             self.here.at = to;
         }
-        self.here.moved = !back && (to.1 > 0 || here.at == to && first);
+        self.here.moved = !back && (to.1 > 0 || self.here.at == to && first);
         self.go(to, e.to, &args, SPLITS)?;
         self.undo(m);
         Ok(())

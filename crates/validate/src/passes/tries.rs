@@ -1174,29 +1174,32 @@ fn a_check_goes_in_front_of_a_loop() {
             "",
         );
     }
-    // The old one is in the loop already where the new one asks.
+    // The old one is in the loop already where the new one asks, as its first test is made in front of it.
     let old =
-        old.replace("0: jump 1 0", "0: if b = 0 3 a : 1 0").replace("j = add i 1", "{}; j = add i 1").replace("3: ret i", "3 k: ret k");
-    let old = old.replace(": 3\n", ": 3 i\n");
-    let new = "0: if b = 0 3 a : 4\n 1 i: if i < n 2 : 3 i\n 2: store a 0 i; {}; j = add i 1; jump 1 j\n 3 k: ret k\n 4: fits a b; {} n = add a b; jump 1 0";
-    let with = |text: &str, what: &str| text.replace("{};", what);
-    let said = || Said { was: vec![Was::Block(0), Was::Block(1), Was::Block(2), Was::Block(3), Was::Before(1)], ..Said::default() };
-    check(&graph(&with(&old, "")), &graph(&with(new, "").replace("{}", "")), &said()).expect("it is the same");
+        "0: jump 1 0\n 1 i: m = load a 8; if i < m 2 : 3 i\n 2: fits a b; n = add a b; store a 0 n; store b 0 i; j = add i 1; jump 1 j\n 3 l: ret l";
+    let new = "0: jump 4\n 1: fits a b; n = add a b; jump 2 0\n 2 i: store a 0 n; store b 0 i; j = add i 1; k = load a 8; if j < k 2 j : 3 j\n 3 l: ret l\n 4: m = load a 8; if 0 < m 1 : 3 0";
+    let with = |old: &str, new: &str| {
+        let was = vec![Was::Block(0), Was::Before(2), Was::Block(2), Was::Block(3), Was::Block(1)];
+        check(&graph(old), &graph(new), &Said { was, claims: vec![(value("i"), Claim::Same(value("i")))], ..Said::default() })
+    };
+    with(old, new).expect("it is the same");
     for (from, to) in [
-        ("fits a b; {}", ""),
-        ("fits a b; {}", "fits a b; x = call 3 a;"),
-        ("jump 1 0", "jump 1 1"),
-        ("fits a b; {}", "fits a b; store b 0 a;"),
+        ("fits a b; ", ""),
+        ("fits a b", "fits a 1"),
+        ("jump 2 0", "jump 2 1"),
+        ("add a b; jump", "add a 1; jump"),
+        ("if j < k 2 j", "if j < m 2 j"),
     ] {
-        check(&graph(&with(&old, "")), &graph(&with(&new.replace(from, to), "").replace("{}", "")), &said())
-            .expect_err("it is another one");
+        with(old, &new.replace(from, to)).expect_err("it is another one");
     }
+    // What it does behind the check is not done twice.
     for what in ["y = load b 0; z = add y 1; store b 0 z;", "x = call 3 a;"] {
-        let old = with(&old, "").replace("fits a b; n", &format!("fits a b; {what} n"));
-        let inside = with(new, "").replace("{}", "").replace("1 i: ", &format!("1 i: {what} "));
-        check(&graph(&old), &graph(&inside), &said()).expect("it is the same");
-        let twice = inside.replace("fits a b;", &format!("fits a b; {}", what.replace('y', "v").replace('z', "w").replace("x =", "u =")));
-        check(&graph(&old), &graph(&twice), &said()).expect_err("once more than before");
+        let old = old.replace("fits a b;", &format!("fits a b; {what}"));
+        let other = what.replace('y', "v").replace('z', "w").replace("x =", "u =");
+        with(&old, &new.replace("2 i:", &format!("2 i: {what}"))).expect("it is the same");
+        with(&old, &new.replace("2 i:", &format!("2 i: {what}")).replace("fits a b;", &format!("fits a b; {other}")))
+            .expect_err("once more");
+        with(&old, &new.replace("fits a b;", &format!("fits a b; {other}"))).expect_err("less often");
     }
     // The old one goes around for ever without that it asks.
     let old = "0: jump 1 0\n 1 i: fits a b; if a < b 1 i : 2\n 2: ret i";
