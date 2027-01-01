@@ -112,17 +112,17 @@ impl Linear {
             };
             let eq = Row { lin: eq, deps, why };
             budget.charge(eqs.len())?;
-            let mut replace = |c: Row| {
+            // Most rows do not have `v`, and stay where they are. False for one whose numbers become too large.
+            let mut replace = |c: &mut Row| {
                 if c.lin.coef(v) == 0 {
-                    return Some(c);
+                    return true;
                 }
                 // Out of steps: the next charge says so.
                 let _ = budget.charge(c.lin.terms.len().saturating_add(eq.lin.terms.len()));
-                substitute(&c, &eq, v, tr)
+                substitute(c, &eq, v, tr).map(|new| *c = new).is_some()
             };
-            eqs = eqs.into_iter().filter_map(&mut replace).collect();
-            let solved = std::mem::take(&mut new.solved);
-            new.solved = solved.into_iter().filter_map(|(u, c)| Some((u, replace(c)?))).collect();
+            eqs.retain_mut(&mut replace);
+            new.solved.retain(|_, c| replace(c));
             new.solved.insert(v, eq);
         }
         for row in les {
