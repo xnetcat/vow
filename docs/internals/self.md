@@ -46,7 +46,7 @@ It says of each declaration one of five things:
 | `believed` | an axiom, a builtin, an `extern`: there is nothing to check but the type |
 | `not judged` | its type is right, and something in its body is not in the part that the checker knows. Others may use it by its type |
 | `out` | it is not judged at all, and what mentions it is not either |
-| `refused` | it breaks a rule, or cannot be read. What mentions it is `out` |
+| `refused` | it breaks a rule, or cannot be read. What mentions it says so behind its own verdict: `uses f, which was refused`. If nothing is left of it but its name, what mentions it is `out` |
 
 Not judged are an `auto` with neither equal sides nor a plan, functions that call each other and have a measure, texts, floating-point numbers, threads, and data types
 that have themselves inside another type, such as a tree with a list of trees. The reason stands behind the name.
@@ -88,8 +88,8 @@ Over `examples/`, 233 files of `std/` and 94 of `apps/` there are 84,709 procs: 
 
 A function that is not judged has its `f.unfold` left out, and what uses that is not judged either.
 
-The file with the checker itself has 2,543 declarations, which are 3,059 with each constructor and each `f.unfold` counted. It proves 2,573 of them: 1,900 outright, 371 with axioms and 302 with something that was not judged. 156 are believed,
-324 are not judged beyond their types, 121 of these for `auto`, 79 for texts and 36 for their end, and 6 are not judged at all.
+The file with the checker itself has 2,556 declarations, which are 3,073 with each constructor and each `f.unfold` counted. It proves 2,585 of them: 1,909 outright, 372 with axioms and 304 with something that was not judged. 156 are believed,
+326 are not judged beyond their types, 122 of these for `auto`, 79 for texts and 36 for their end, and 6 are not judged at all.
 
 ## What is proved
 
@@ -177,11 +177,14 @@ The file has no statements. `a; b` is a `let`, a test is a `match`, and a call o
 
 | Rule | What it says |
 |---|---|
-| `glob` | the name of a `proc` has its type only where the program runs, and none in a proof or in a type |
-| `give` | if `b : A`, then `b : proc(A)`: a statement that does nothing. Not in a proof |
+| `glob` | the name of a `proc` has its type only in the body of a `proc` |
+| `app` | so has a call that gives a `proc(A)`, also one of a variable |
+| `give` | if `b : A`, then `b : proc(A)`: a statement that does nothing. Only in the body of a `proc` |
 | `then` | if `v : proc(A)`, and `y : proc(C)` in the scope with `x : A`, then `let x: A = v; y` has the type `proc(C)`. `y` knows of `x` its type and not its value, `C` may not name `x`, and `x` is not `ghost` |
 | `case` with `acts` | a `match` with a motive `P`, whose arms are statements that give a `P`, has the type `proc(P)`. So the facts of a test are the ones that an `fn` has: `with h`, and a `match` on a `Bool` for `if` |
-| `round` | a loop, below. Not in a proof |
+| `round` | a loop, below |
+
+All of these hold only in the body of a `proc`, and not in a proof or a type inside of it (`tt.acting`). While such a body is judged, the `proc` itself is the last declaration in scope, with the mark `now`. So nothing in an `fn` is a statement, not even in a `proc(..) => ..` that it gives: `E2614`.
 
 No other rule has a premise or a parameter with such a type: `tt.holds` refuses it for the variable of a `Pi`, an `fn` and a `let`, and for an argument. And `proc(A)` may stand only as what a function gives (`tt.in_place`). So no declaration can give it another name, such as `fn P() -> Type { proc(Str) }`.
 
@@ -201,12 +204,13 @@ So `continue(v1, .., vn)` is a call with arguments of the types of the variables
 Each variable of a loop is settled like a parameter: an owned one is consumed on each path, by `continue` too, or the proc is refused. The rules of ownership have one new case for what a loop takes from outside. The body runs any number of times, so `taken` is `wrong` and `lent` is `held` until the loop is over (`tt.many_times`). A `ref` variable is a part of what its first value is a part of,
 and `continue` may not give it a part of something else (`tt.strays`, `E2553`). A loop that gives a view is not judged: these rules do not say what its `break` lends.
 
-**`ends`.** A proc that says `ends` stands if everything that its body names ends, if there is no loop in it, and if it does not call itself or does so on parts of one parameter (`tt.all_end`, `tt.ends`). `fn`s end, procs that say `ends` do, and so do builtins other than `fun.call`, `fun.run`, `fun.drop` and `fun.drop_once`.
-What is called without a name is a variable, and who gave it a value named it there, as in [5.12](../LANGUAGE.md#512-procs-that-end). A proc that says it and has a loop without `ends by` is refused.
+**`ends`.** A proc that says `ends` stands if everything that its body names ends, if there is no loop in it, and if it does not call itself or does so on parts of one parameter (`tt.all_end`, `tt.ends`). `fn`s end, as there is no statement in one. Procs that say `ends` do, and so do builtins other than `fun.call`, `fun.run`, `fun.drop` and `fun.drop_once`.
+An axiom, an `extern` and what is not judged are believed to end if they are `fn`s or say so, and what uses them has that behind its name.
+What is called without a name is a variable, and who gave it a value named it there, as in [5.12](../LANGUAGE.md#512-procs-that-end). A proc that says it and has a loop without `ends by` is refused, or is `not judged`: `that it ends` if the kernel found a reason of its own, which the file does not say.
 
 A loop with `ends by m` and a proc with `ends by m` are right if `m` falls. The file says that it does and not why: for a `fn` it has two proofs at each call, and for these it has none. So the checker reads such a proc as one without a claim, judges the types and the ownership of its body, and then says `not judged`: `that it ends`. For a proc with a measure of its own it judges the type alone.
 
-`par let` and `spawn` are not judged: `threads`.
+`par let` and `spawn` are not judged: `threads`. Nor is a loop with more than 62 variables, as the program has a bit for each (`linear values`), or a statement that gives a type, such as `proc f(n: i64) -> Type`. `proc(A)` asks here for an `A` whose values are no types.
 
 ### Ownership
 
@@ -310,10 +314,10 @@ A second review found that the rules took a type that is not positive, which the
 for `D` in the fields as they are written, and `F` does not show it. Nothing false is known to follow: a `match` on `D` had no right arms, because one of its constructors was missing. Now, as long as a data type lacks constructors, the next declaration
 has to be one, or one of which only the type is known, or nothing (`tt.due`, `tt.Def.fills`).
 
-These derivations are in `crates/cli/tests/vcheck/forged.txt`, written for the rules of today, with others. A test asks that `vow check` refuses each of the 59. It also takes the condition on steps out of the rules, and then four of them are accepted,
+These derivations are in `crates/cli/tests/vcheck/forged.txt`, written for the rules of today, with others. A test asks that `vow check` refuses each of the 68. It also takes the condition on steps out of the rules, and then four of them are accepted,
 the condition on what follows a data type, and then two others are, the condition that an `auto` whose sides are not equal has a plan, and then eight others are, the condition that `f.unfold` says what the body is, and then one other is,
-the condition on ownership, and then six others are, and the one on types that differ in marks, and then one other is. Seven conditions on [statements and loops](#procs-and-loops) are taken out one at a time in the same way: no proc in a proof, no `ghost` name for what a statement gives, no name for `proc(..)`, no loop in a proof, where `continue` and `break` stand, and the two behind `ends`.
-Each time one or two others are accepted.
+the condition on ownership, and then six others are, and the one on types that differ in marks, and then one other is. Ten conditions on [statements and loops](#procs-and-loops) are changed one at a time in the same way: that no statement is in a proof and that none is in an `fn`, and of what this rests on the name of a `proc`, a call and a value as a statement; no `ghost` name for what a statement gives, no name for `proc(..)`, where `continue` and `break` stand, and the two behind `ends`.
+Each time others are accepted, and exactly those that were written for it.
 
 ### What the rules of ownership had wrong
 
@@ -343,9 +347,13 @@ The damaged declarations of the test have such types now, too: in every third of
 - **A name for the type of a statement.** The first version took `fn P() -> Type { proc(Str) }`. Then `P()` is a type like any other for the rules that look for `proc(..)` as it is written, and a parameter or a field could have it. No proof of something false came of it, and the parser makes no such declaration. `tt.in_place` refuses it.
 - **A loop that gives a view** was refused, also if it was right. The programs of the second checker about ownership showed it. It is not judged now.
 - **A type whose own type has to be computed.** After `fn K() -> Type(1) { Type }` and `fn T() -> K() { i64 }` a proc with the result `T()` was refused, and a `fn` with a parameter `Box(T())` before there were procs here. The program did not compute `K()` to see that `T()` is a type that may be copied. It does now. The rules were right.
+- **A `fn` that is a `proc`.** Every `fn` was taken to end, and no rule asked that one may not be a loop or give a `proc(..) => ..` that calls something. So with a file in which `fn g() -> proc(n: i64) -> i64 { proc(k: i64) => spin(k) }` stands, a `proc` could say `ends`, call what `g` gives and run for ever, and was `proved`. The compiler writes no such file,
+  as the kernel refuses the `fn`. A review found it. Now a statement has a type only in the body of a `proc`.
+- **A proc that gives a `proc(..) => value`** was refused, such as `proc adder(n: i64) -> proc(m: i64) -> i64 { proc(m: i64) => n +% m }`, and so was one whose result has a name for this type. The body of the inner one was not compared with a statement. The same review found it. A statement that gives a type was refused, too, and is not judged now.
+- **A loop with more than 64 variables** could be refused, as the program took the mark of another variable. It is not judged now.
 - **A proc in a field of a named type.** `let a = f(k)` was refused if `f` came out of a field of the type `F()`, with `fn F() -> Type { proc(n: i64) -> i64 }`. The program guesses from the written type of `f` whether the rule `then` or the one for a plain `let` is meant. Where that does not show, a wrong guess is `not judged` now.
 
-The last two came out when each type of the procs in the tests was hidden in three ways. Nothing in `examples/`, `std/` or `apps/` has them.
+The one about a type whose own type has to be computed and the last one came out when each type of the procs in the tests was hidden in three ways. Nothing in `examples/`, `std/` or `apps/` has these two.
 
 ### Why evaluation should be confluent
 
@@ -398,28 +406,30 @@ program, with written rules, looks at the same declarations.
   dropped with an owned value in it, a `ghost` place taken for a use, a field left behind by `_`, and types behind computed types and type parameters. The first is refused by both, the second accepted by both;
 - 98 pairs of procs and loops, made in the same way: a value from outside that a loop consumes, an owned variable that `continue` or `break` leaves behind, a `ref` variable that gets a part of something else, `continue` with an argument of another type, one too few or a condition that does not hold, `break` in an argument or an `fn`, a proc in a proof, a type or a `ghost` place,
   and `ends` on what does not end. Some of them are damaged core terms that the parser cannot make. The first of each pair is refused by both, the second accepted by both;
-- each type in 24 procs, hidden in the same three ways as in the `fn`s below: 807 declarations. The second takes all of them, and the third proves 774 and refuses none;
+- each type in 31 procs, hidden in the same three ways as in the `fn`s below: 1,050 declarations. The second takes all of them, and the third proves 1,015 and refuses none;
+- five procs that go on for ever, or give a `proc`, each once as it is and once written as an `fn`: the second and the third take the first and refuse the other. Of the damaged declarations one in twelve is a `proc` that became an `fn`, or the other way round;
+- loops with 62, 63 and 70 variables, and statements that give a type: what the third does not know it does not refuse;
 - procs whose claim to end is not judged, each once as it is and once with a result of another type: the first is `not judged` with its reason, the second refused;
-- nine pairs with [a type that hides a function](#what-the-rules-of-ownership-had-wrong), and each type in a program of 20 declarations hidden in three ways, one at a time. Of the 771 declarations that this gives the second refuses 299, and the third proves none of these. It refuses none that the second takes;
+- nine pairs with [a type that hides a function](#what-the-rules-of-ownership-had-wrong), and each type in a program of 20 declarations hidden in three ways, one at a time. Of the 771 declarations that this gives the second refuses 205, and the third proves none of these. It refuses none that the second takes;
 - each mark that a variable of an arm can have, on ten kinds of fields: only the right one is accepted, by both;
 - the other mark at each `match` of 13 functions, each on a value of another kind, and `-> ref` at three results without an owner: both refuse the same ones;
 - functions of 1,000 lines that hand on a `Str`, with 400 owned fields, and with 1,000 views in each other: judged within the limit, or not at all;
 - 45 attacks made by hand: universes, wrong motives, recursion without an end, types that contain functions from themselves, a proof that uses itself, names twice;
 - small programs with one kind of step in each plan, and copies of their plans, most with changed bytes and 3,540 of them for the opposite of the goal: none of these is proved;
 - bounds of `&`, shifts, quotients and remainders by 16 numbers, with the ends of `i64` among them. The plan for each true bound is tried on all six operations and on a bound that is wrong by one: 709 of these are false for some number, and none is proved;
-- 59 derivations made by hand that the rules must not allow, and `laws.vow` and `once.vow`, which the program does not need;
+- 68 derivations made by hand that the rules must not allow, and `laws.vow` and `once.vow`, which the program does not need;
 - a declaration that cannot be read among others, and files with a name twice or a line feed in a name;
 - damaged files, files with a depth of 40,000, and terms of 2^60 nodes in a small file.
 
-Of 2,261 damaged declarations of the test in the CI 347 were accepted by both, 917 refused by both, and 997 not judged. In a long run (20 seeds, 393,669 damaged declarations: 55,601, 172,379 and 165,661) the third accepted none that the second refuses. The other 28 only the second accepted, none of them a proc.
+Of 2,447 damaged declarations of the test 549 were accepted by both, 950 refused by both, and 947 not judged, and one only the second accepted. In a long run (20 seeds, 407,581 damaged declarations: 88,038, 161,465 and 158,058) the third accepted none that the second refuses. The other 20 only the second accepted, one of them a proc.
 
 Differences that remain:
 
 - **`Type(0)` where `Own` is asked for.** The second takes `fn F() -> Own { i64 }`, [as it says](../LANGUAGE.md#71-linear-types). The third takes a type that may be copied only as an argument and where a term is checked
   against `Own` itself, and not against a name of it.
-- **Two `fn` that differ only in `ghost` or `ref` on a parameter** are equal for the second checker, as arguments of a type for example. For the third they are not.
+- **Two `fn` that differ only in `ghost` or `ref` on a parameter** are equal for the second checker, as arguments of a type for example, or as what a loop gives. For the third they are not.
 
-They make the third checker refuse what the second takes: 28 of the damaged declarations of the long run, and none of the library or the examples.
+They make the third checker refuse what the second takes: 20 of the damaged declarations of the long run, and none of the library or the examples.
 
 The comparison found one mistake in the rules of typing: they allowed `let ref` for a value that is copied, and `ref` parameters of data types, which are `E2625` in the language. Nothing false followed from it. The rules say so now.
 
@@ -441,10 +451,10 @@ Both checkers have accepted them then. Nothing in the file refers to another fil
 | What | Bytes |
 |---|---|
 | file | `vow-core 4` and a line feed; `u32 n, name..`; `u32 n, declaration..` |
-| name | `u32 n`, and the bytes. The reader in Vow refuses a file with a name twice, or with a name that has a byte outside of `!` to `~`, or `:`. Elsewhere `name` is a `u32`, a place in this table |
+| name | `u32 n`, and the bytes. The reader in Vow refuses a file with a name twice, or with a name that has a byte outside of printable ASCII, or `:`. A space is allowed, as in `bench "fill 1000"`. Elsewhere `name` is a `u32`, a place in this table |
 | declaration | `u32` length of the rest, a byte for the kind, and what follows below |
 | 0 data | name, params, sort, 0 or 1 and two `i64` (the ends of the first field that has some, `DataDecl::ends`), `u32 n`, and for each constructor its name `T.c` and params |
-| 1 function | name, bits (1 proc, 2 lends, 4 compile, 8 member, 16 export, 32 constant), ends (0 unsaid, 1 `ends`, 2 `forever`), params, type of the result, 0, or 1 or 2 and the measure, body. With 2 the body has one more variable behind the parameters, which stands for the function: its calls are calls of the variable, with two more arguments behind the parameters, the reasons that [the measure](#recursion-on-a-measure) is less and at least 0. Members of a group have 1, and their calls as they stand |
+| 1 function | name, bits (1 proc, 2 lends, 4 compile, 8 member, 16 export, 32 constant), ends (0 unsaid, 1 `ends`, 2 `forever`; with another number the declaration cannot be read), params, type of the result, 0, or 1 or 2 and the measure, body. With 2 the body has one more variable behind the parameters, which stands for the function: its calls are calls of the variable, with two more arguments behind the parameters, the reasons that [the measure](#recursion-on-a-measure) is less and at least 0. Members of a group have 1, and their calls as they stand |
 | 2 group | `u32 n`, and functions without their kind |
 | 3 axiom | name, type |
 | 4 extern | name, 0 `fn` or 1 `proc`, 0 builtin or 1 import or 2 C, params, type of the result, whether it lends |

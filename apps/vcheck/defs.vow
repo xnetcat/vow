@@ -4,8 +4,9 @@ import "term.vow";
 // ----- What is declared -----
 
 // What is known of a declaration that is only believed: that it makes types, that it is no function with a body, or that it is one with `n`
-// parameters. `acts`: that it is a `proc`, with `n` parameters, or -1 if it has no body, and whether it says that it ends.
-type tt.Body { type_, none, some(n: i64), acts(n: i64, ends: Bool) } derive (eq)
+// parameters. `acts`: that it is a `proc`, with `n` parameters, or -1 if it has no body, and whether it says that it ends; `now`:
+// that its body is being judged.
+type tt.Body { type_, none, some(n: i64), acts(n: i64, ends: Bool, now: Bool) } derive (eq)
 
 type tt.Def {
   missing, // nothing is known, and nothing may mention it
@@ -42,7 +43,7 @@ fn tt.find(l: tt.Defs, n: i64) -> tt.Def {
 fn tt.Def.is_proc(d: tt.Def) -> Bool {
   match d {
     given(_, b) => match b {
-      acts(_, _) => true,
+      acts(_, _, _) => true,
       _ => false,
     },
     acts(_, _, _, _, _) => true,
@@ -56,11 +57,12 @@ fn tt.Def.known(d: tt.Def) -> Bool {
     _ => !tt.Def.is_proc(d),
   }
 }
-// Whether a call of it ends. A `fn` always does; of a `proc` that says nothing it is not known.
+// Whether a call of it ends, and a call of what it gives. A `fn` always does, since no statement is in it (`tt.acting`); of a `proc` that says
+// nothing it is not known. What is believed without a body is believed to.
 fn tt.Def.ends(d: tt.Def) -> Bool {
   match d {
     given(_, b) => match b {
-      acts(_, ends) => ends,
+      acts(_, ends, _) => ends,
       _ => true,
     },
     acts(_, _, _, _, ends) => ends,
@@ -88,7 +90,7 @@ fn tt.Def.body(d: tt.Def) -> tt.Body {
     fun(_, _, n, _) => tt.Body.some(n),
     falls(_, _, n, _) => tt.Body.some(n),
     data(_, _, _) => tt.Body.type_,
-    acts(_, _, n, _, ends) => tt.Body.acts(n, ends),
+    acts(_, _, n, _, ends) => tt.Body.acts(n, ends, false),
     _ => tt.Body.none,
   }
 }

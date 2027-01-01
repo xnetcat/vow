@@ -836,9 +836,15 @@ fn a_function_that_takes_too_long_is_not_judged() {
             all(&|i| format!("Str.drop(a{i});"), " ")
         )
     };
+    // The same in a loop.
+    let rounds = |n: usize| {
+        let lines: String = (0..n).map(|i| format!("let s{} = s{i}; ", i + 1)).collect();
+        format!("proc rounds{n}(k: i64) -> i64 {{ loop (s0: Str = Str.from_i64(k)) -> i64 {{ {lines} Str.drop(s{n}); break(0) }} }} ")
+    };
     let text = format!(
-        "fn short{} fn long{} fn numbers{} {} {}",
+        "fn short{} {} fn long{} fn numbers{} {} {}",
         moves(200, "Str", drop),
+        rounds(200) + &rounds(1000),
         moves(1000, "Str", drop),
         moves(1000, "i64", "$"),
         fields(60),
@@ -867,7 +873,9 @@ fn a_function_that_takes_too_long_is_not_judged() {
         for name in ["short", "numbers", "Wide60", "wide60", "deep"] {
             assert_eq!(all[name].0, "proved", "{name}: {}", all[name].1);
         }
-        for name in ["long", "wide400"] {
+        // All of it is judged but its end.
+        assert_eq!(all["rounds200"], ("not judged", "that it ends"));
+        for name in ["long", "rounds1000", "wide400"] {
             assert_eq!(all[name], ("not judged", "too many steps"), "{name}");
         }
         assert!(took < Duration::from_secs(20), "it took {took:?}");

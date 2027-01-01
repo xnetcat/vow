@@ -613,7 +613,8 @@ fn tt.use_fits(
       let to = tt.At.turn(n, tt.At.flags(at));
       ghost let ih = tt.use_fits(l, g, b, to, tt.Term.done, w);
       tt.rounds_fits(
-        tt.At.is_lent(at), tt.use(l, g, b, to, tt.Term.done), tt.trace(l, g, b, to, tt.Term.done, w)
+        tt.At.unclear(at, n), tt.use(l, g, b, to, tt.Term.done),
+        tt.trace(l, g, b, to, tt.Term.done, w)
       )
     },
     app(f, x) => {
@@ -790,14 +791,16 @@ fn tt.every_round(
   match ws {
     last(w) => {
       ghost let i = tt.use_fits(l, g, b, to, tt.Term.done, w);
-      tt.rounds_fits(tt.At.is_lent(at), u, tt.trace(l, g, b, to, tt.Term.done, w))
+      tt.rounds_fits(tt.At.unclear(at, n), u, tt.trace(l, g, b, to, tt.Term.done, w))
     },
     more(w, rest) => {
       ghost let i = tt.use_fits(l, g, b, to, tt.Term.done, w);
-      ghost let i2 = tt.rounds_fits(tt.At.is_lent(at), u, tt.trace(l, g, b, to, tt.Term.done, w));
+      ghost let i2 = tt.rounds_fits(
+        tt.At.unclear(at, n), u, tt.trace(l, g, b, to, tt.Term.done, w)
+      );
       ghost let i3 = tt.every_round(l, g, n, a, b, at, ty, rest);
       tt.rounds_again(
-        tt.At.is_lent(at), u, tt.trace(l, g, b, to, tt.Term.done, w),
+        tt.At.unclear(at, n), u, tt.trace(l, g, b, to, tt.Term.done, w),
         tt.trace_all(l, g, b, to, rest)
       )
     },

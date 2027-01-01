@@ -62,6 +62,32 @@ proc twice(f: proc(n: i64) -> i64, k: i64) -> i64 {
 }
 proc given(ref s: Str, n: i64) -> i64 { twice(proc(k) => three(k, n == k, Str.len(s)), n) }
 
+// Procs that give a proc, which gives a value or does something.
+fn Act() -> Type { proc(n: i64) -> i64 }
+type Kept { kept(f: Act()) }
+proc adder(n: i64) ->
+proc(m: i64) -> i64 { proc(m: i64) => n +% m }
+proc handler(b: Bool) ->
+proc(n: i64) -> Bool { if b { proc(n: i64) => true } else { proc(n: i64) => n == 0 } }
+proc curried(a: i64) ->
+proc(b: i64) ->
+proc(c: i64) -> i64 {
+  proc(b: i64) => {
+    let k = say(a);
+    proc(c: i64) => k +% b +% c
+  }
+}
+proc nothing() ->
+proc(n: i64) { proc(n: i64) => {} }
+proc behind(n: i64) -> Act() { proc(k: i64) => k +% n }
+proc stored(n: i64) -> Kept { Kept.kept(proc(k: i64) => n) }
+proc ended(n: i64) ->
+proc(k: i64) -> i64 {
+  loop (i: i64 = 0) -> proc(k: i64) -> i64 {
+    if i == n { break(proc(k: i64) => i) } else { continue(i +% 1) }
+  }
+}
+
 // Loops: one variable, several, owned ones, one that is lent, one with a condition, one without a variable, and one in another.
 proc turns(n: i64) -> i64 {
   loop (i: i64 = 0) -> i64 { if i == n { break(i) } else { continue(i +% 1) } }

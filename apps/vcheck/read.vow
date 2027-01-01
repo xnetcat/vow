@@ -332,7 +332,8 @@ rec {
       let a = if ends == 1 { tt.Names.pass(depth - 1, s, n, a) } else { a };
       let got(b, a) = tt.Names.term(depth - 1, s, n, a);
       tt.Loop.loop_(
-        tt.Tree.effect(tt.Tree.shift(r, all, 0)), b, r, args, ends, if ends < 0 { -1 } else { a }
+        tt.Tree.effect(tt.Tree.shift(r, all, 0)), b, r, args, ends,
+        if ends < 0 || 3 < ends { -1 } else { a }
       )
     } else {
       let k = tt.mark(tt.u8(s, at));
@@ -533,6 +534,7 @@ fn tt.Names.function(
   let n = tt.Names.bare(n, false);
   let np = vec.len(ps);
   let ends = tt.u8(s, tt.move(at, 5));
+  let a = if ends < 0 || 2 < ends || 2 < measured { -1 } else { a };
   let how = if i64.and(bits, 2) == 2 && (i64.and(bits, 16) == 16 || !tt.any_kept(ps, np)) {
     // It lends from nothing, or to C.
     41
@@ -670,7 +672,7 @@ fn tt.Names.declaration(ref s: Str, n: tt.Names, at: i64, next: i64) -> tt.Items
     let lends = tt.u8(s, a) != 0 && !tt.any_kept(ps, vec.len(ps));
     let ty = tt.wrap(ps, vec.len(ps), false, if effects { tt.Tree.effect(ret) } else { ret });
     tt.Params.free(ps);
-    let b = if effects { tt.Body.acts(-1, ends) } else { tt.Body.none };
+    let b = if effects { tt.Body.acts(-1, ends, false) } else { tt.Body.none };
     tt.Items.items(
       n,
       vec.push(
@@ -784,11 +786,12 @@ fn tt.unseen(seen: map.Map(Bool)) -> Unit { map.free(seen, fn(_: Bool) => Unit.u
 
 // The names, and the place behind them.
 type tt.Header : Own { header(n: tt.Names, at: i64) }
-// Whether `t` can be a name: a line of the report has it, so it must not look like the end of the line or like a reason.
+// Whether `t` can be a name: a line of the report has it, so it must not look like the end of the line or like a reason. That of a benchmark has
+// spaces in it.
 fn tt.is_name(ref t: Str, i: i64) -> Bool where 0 <= i decreases Str.len(t) - i {
   if i < Str.len(t) {
     let b = Str.byte(t, i);
-    32 < b && b < 127 && b != 58 && tt.is_name(t, i + 1)
+    32 <= b && b < 127 && b != 58 && tt.is_name(t, i + 1)
   } else {
     true
   }

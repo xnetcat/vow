@@ -750,6 +750,7 @@ fn tt.Tree.toil(ref t: tt.Tree, own: i64, far: i64, deep: i64) -> i64 {
     },
     app(f, x) => here +% tt.Tree.toil(f, own, far, deep) +% tt.Tree.toil(x, own, far, deep +% 1),
     elim(_, _, _, _, _, d) => here +% tt.Tree.toil(d, own, far, deep),
+    round(_, _, b) => here +% tt.Tree.toil(b, own, far, deep),
     case(_, _, s, _, _, arms) => here +% tt.Tree.toil(s, own, far, deep +% 1)
       +% tt.Tree.toil(arms, own, far, deep),
     arm(_, n, _, b, rest) => {
@@ -816,7 +817,7 @@ fn tt.Tree.falls_on(ref b: tt.Tree, me: i64, n: i64) -> i64 {
 fn tt.Entry.ends(ref d: tt.Entry) -> Bool {
   match d {
     given(_, b) => match b {
-      acts(_, ends) => ends,
+      acts(_, ends, _) => ends,
       _ => true,
     },
     acts(_, _, _, _, ends) => ends,
@@ -826,7 +827,7 @@ fn tt.Entry.ends(ref d: tt.Entry) -> Bool {
 fn tt.Entry.ends_is(ref d: tt.Entry) -> Eq(Bool, tt.Entry.ends(d), tt.Def.ends(tt.def_of(d))) {
   match d {
     given(_, b) => match b {
-      acts(_, _) => auto,
+      acts(_, _, _) => auto,
       _ => auto,
     },
     _ => auto,
@@ -922,7 +923,7 @@ fn tt.Env.all_end_is(ref e: tt.Env, ref t: tt.Tree, me: i64) -> tt.all_end(e.l, 
 fn tt.acts_stands(
   l: tt.Defs, l1: tt.Defs, ty: tt.Term, b: tt.Term, n: i64, on: i64, ends: Bool, s: tt.Term,
   p: tt.Why, q: tt.Why, me: i64,
-  ghost is1: Eq(tt.Defs, l1, tt.Defs.more(tt.Def.given(ty, tt.Body.acts(n, ends)), l)),
+  ghost is1: Eq(tt.Defs, l1, tt.Defs.more(tt.Def.given(ty, tt.Body.acts(n, ends, true)), l)),
   ghost is2: Eq(i64, me, tt.size(l)),
   ghost stop: Eq(Bool, !ends || tt.all_end(l, b, me) && tt.ends(b, me, n, on), true)
 ) -> tt.next(l, tt.Def.acts(ty, b, n, on, ends), tt.Proof.proof(s, p, q))
@@ -955,6 +956,21 @@ fn tt.Env.stops_is(
     auto
   }
 }
+// A `proc` whose body is not proved: it is believed, and its body is judged no more.
+fn tt.Env.leave_proc(
+  e: tt.Env, ty: tt.Tree, n: i64, ghost on: i64, ends: Bool, why: tt.No, ghost l: tt.Defs,
+  ghost b: tt.Term, ghost s: tt.Term, ghost p: tt.Why,
+  ghost is: Eq(tt.Defs, e.l, tt.Defs.more(tt.Def.given(tt.of(ty), tt.Body.acts(n, ends, true)), l)),
+  ghost ok: tt.next(
+    l, tt.Def.given(tt.of(ty), tt.Body.acts(n, ends, false)), tt.Proof.proof(s, p, p)
+  ),
+) -> tt.Judged(l, tt.Def.acts(tt.of(ty), b, n, on, ends))
+  where 0 < vec.len(e.v), tt.due(l) <= 0 {
+  match tt.Env.put(
+    e, tt.Entry.given(ty, tt.Body.acts(n, ends, false)), l,
+    tt.Def.given(tt.of(ty), tt.Body.acts(n, ends, true)), auto, tt.Proof.proof(s, p, p), ok, 0, auto
+  ) { grown(e2, is2) => tt.Judged.open(e2, why, auto) }
+}
 // The `proc` `(ty) => b` after the declarations in `e`.
 fn tt.Env.judge_acts(
   e: tt.Env, ty: tt.Tree, b: tt.Tree, n: i64, on0: i64, ends: Bool
@@ -981,7 +997,8 @@ fn tt.Env.judge_acts(
       yes(s, p, is, fine, ok) => {
         ghost let _ = tt.Tree.clone_is(ty);
         match tt.Env.push(
-          e, tt.Entry.given(tt.Tree.clone(ty), tt.Body.acts(n, ends)), tt.Proof.proof(s, p, p), auto
+          e, tt.Entry.given(tt.Tree.clone(ty), tt.Body.acts(n, ends, true)),
+          tt.Proof.proof(s, p, p), auto
         ) {
           grown(e1, is1) => {
             ghost let size1 = e1.size;
@@ -991,27 +1008,26 @@ fn tt.Env.judge_acts(
             tt.Tree.free(t);
             match r {
               no(why) => {
-                tt.Tree.free(ty);
                 tt.Tree.free(b);
-                tt.Judged.open(e1, why, auto)
+                tt.Env.leave_proc(e1, ty, n, on0, ends, why, l, tt.of(b), s, p, auto, auto)
               },
               yes(q, fine2, okq, own) => if !stops {
-                tt.Tree.free(ty);
                 tt.Tree.free(b);
-                tt.Judged.open(e1, tt.No.goes_on, auto)
+                tt.Env.leave_proc(
+                  e1, ty, n, on0, ends, tt.No.goes_on, l, tt.of(b), s, p, auto, auto
+                )
               } else if 0 < vec.len(e1.v) {
                 ghost let ok3 = tt.acts_stands(
                   l, e1.l, tt.of(ty), tt.of(b), n, on, ends, s, p, q, me, auto, auto, stop(auto)
                 );
                 match tt.Env.put(
                   e1, tt.Entry.acts(ty, b, n, on, ends), l,
-                  tt.Def.given(tt.of(ty), tt.Body.acts(n, ends)), auto, tt.Proof.proof(s, p, q),
-                  ok3, 0, auto
+                  tt.Def.given(tt.of(ty), tt.Body.acts(n, ends, true)), auto,
+                  tt.Proof.proof(s, p, q), ok3, 0, auto
                 ) { grown(e2, is2) => tt.Judged.right(e2, on, auto) }
               } else {
-                tt.Tree.free(ty);
                 tt.Tree.free(b);
-                tt.Judged.open(e1, tt.No.wrong, auto)
+                tt.Env.leave_proc(e1, ty, n, on0, ends, tt.No.wrong, l, tt.of(b), s, p, auto, auto)
               },
             }
           },

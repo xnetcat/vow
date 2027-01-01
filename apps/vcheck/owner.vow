@@ -1354,7 +1354,7 @@ fn tt.Entry.arity(ref d: tt.Entry) -> i64 {
   match d {
     given(_, b) => match b {
       some(n) => n,
-      acts(n, _) => n,
+      acts(n, _, _) => n,
       _ => 0,
     },
     fun(_, _, n, _) => n,
@@ -2015,7 +2015,11 @@ fn tt.Env.use(
     },
     round(n, _, b) => match tt.Env.use(
       e, g, b, tt.At.turn(n, tt.At.flags(at)), tt.Tree.done, s, is
-    ) { is(u, ok) => tt.Usely.is(tt.rounds_use(lent, u), tt.rounds_as(ok, lent)) },
+    ) {
+      is(u, ok) => tt.Usely.is(
+        tt.rounds_use(tt.At.unclear(at, n), u), tt.rounds_as(ok, tt.At.unclear(at, n))
+      ),
+    },
     lam(_, a, b) => match tt.Near.param(g, tt.At.role(at), a, s, is) {
       is(i, ok) => match tt.Env.use(
         e, i, b, tt.At.body(at), tt.Tree.done,
@@ -2629,7 +2633,7 @@ fn tt.Entry.named(ref d: tt.Entry, all: i64) -> i64 {
   match d {
     given(_, b) => match b {
       some(n) => n,
-      acts(n, _) => if n < 0 { all } else { n },
+      acts(n, _, _) => if n < 0 { all } else { n },
       _ => all,
     },
     fun(_, _, n, _) => n,
@@ -3094,8 +3098,8 @@ fn tt.Env.owns(
       e, g, b, tt.At.params(n +% 2, false), false, tt.Tree.done, s, is
     ) {
       is(v, g, ok, is) => tt.Weighed.is(
-        tt.rounds_own(lent, tt.both(tt.sure(tt.At.is_call(at)), v)), g,
-        tt.rounds_owned(tt.both_first(ok, tt.sure(tt.At.is_call(at))), lent), is
+        tt.rounds_own(tt.At.unclear(at, n), tt.both(tt.sure(tt.At.is_call(at)), v)), g,
+        tt.rounds_owned(tt.both_first(ok, tt.sure(tt.At.is_call(at))), tt.At.unclear(at, n)), is
       ),
     },
     _ => tt.Weighed.is(tt.sure(!lent), g, auto, is),
