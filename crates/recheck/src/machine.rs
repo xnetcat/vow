@@ -148,7 +148,11 @@ struct Subst<'a> {
     /// The fuel that there was at its start.
     fuel: u64,
     made: Made,
+    /// A part that stands below no binder, and what becomes of it.
+    done: Option<&'a (TermRef, TermRef)>,
 }
+
+const LEAST_ROOM: usize = 1 << 13;
 
 pub(crate) struct Machine<'g> {
     pub g: &'g Globals,
@@ -163,6 +167,8 @@ pub(crate) struct Machine<'g> {
     /// `fv(t)` by node: one more than the largest free index (0 when closed). The term is kept alive so that its address is not
     /// reused.
     fv_memo: RefCell<HashMap<*const Term, (TermRef, u32), Fast>>,
+    /// With how many terms `fv_memo` forgets those that only it holds.
+    fv_room: Cell<usize>,
     /// `acts(t)` by node: whether it mentions a proc or a loop.
     acts_memo: RefCell<HashMap<*const Term, (TermRef, bool), Fast>>,
     /// The weak-head normal form of a term without free variables, by node. Such a term means the
@@ -186,6 +192,39 @@ pub(crate) struct Machine<'g> {
     proofs: RefCell<HashMap<Name, Rc<[bool]>>>,
 }
 
+/// See [`Machine::opened`].
+struct Opened {
+    body: TermRef,
+    /// The values of its last variables.
+    vals: Vec<TermRef>,
+    /// What it is applied to.
+    rest: Vec<TermRef>,
+    /// Whether nothing decides it, so that it is in weak-head normal form.
+    stuck: bool,
+    /// The part of `body` that would decide it, and the same with the values.
+    part: Option<(TermRef, TermRef)>,
+}
+
+impl Opened {
+    fn of(t: TermRef) -> Opened {
+        Opened { body: t, vals: Vec::new(), rest: Vec::new(), stuck: false, part: None }
+    }
+
+    fn whole(&self, m: &Machine) -> R<TermRef> {
+        let n = u32::try_from(self.vals.len()).map_err(|_| m.internal("too many values"))?;
+        let body = if n == 0 {
+            self.body.clone()
+        } else {
+            m.rb(
+                &self.body,
+                0,
+                &Subst { n, vals: &self.vals, lift: 0, fuel: m.fuel.get(), made: Made::default(), done: self.part.as_ref() },
+            )?
+        };
+        Ok(apps(body, &self.rest))
+    }
+}
+
 fn hole() -> TermRef {
     mk(Term::Hole { span: Span::NONE })
 }
@@ -206,6 +245,7 @@ impl<'g> Machine<'g> {
             span: Cell::new(span),
             paid: Paid::default(),
             fv_memo: RefCell::default(),
+            fv_room: Cell::new(LEAST_ROOM),
             acts_memo: RefCell::default(),
             closed: RefCell::default(),
             equals: RefCell::default(),
@@ -283,7 +323,7 @@ impl<'g> Machine<'g> {
             return Ok(t.clone());
         }
         let n = u32::try_from(vals.len()).map_err(|_| self.internal("too many values"))?;
-        self.rb(t, 0, &Subst { n, vals, lift, fuel: self.fuel.get(), made: Made::default() })
+        self.rb(t, 0, &Subst { n, vals, lift, fuel: self.fuel.get(), made: Made::default(), done: None })
     }
 
     pub fn shift(&self, t: &TermRef, by: u32) -> R<TermRef> {
@@ -324,8 +364,38 @@ impl<'g> Machine<'g> {
             v = v.max(self.fv(x)?.saturating_sub(k));
             Ok(())
         })?;
-        self.fv_memo.borrow_mut().insert(key, (t.clone(), v));
+        let mut known = self.fv_memo.borrow_mut();
+        if known.len() >= self.fv_room.get() {
+            self.forget(&mut known);
+            self.fv_room.set(LEAST_ROOM.max(2 * known.len()));
+        }
+        known.insert(key, (t.clone(), v));
         Ok(v)
+    }
+
+    /// Takes the terms out of `known` that nothing else holds. No one can ask for such a term again, and another one that gets its address
+    /// later is not there. A part of one that is taken out may have been held by that alone, so it comes after it.
+    fn forget(&self, known: &mut HashMap<*const Term, (TermRef, u32), Fast>) {
+        let mut gone = Vec::new();
+        known.retain(|_, (t, _)| {
+            let held = Rc::strong_count(t) > 1;
+            gone.extend((!held).then(|| t.clone()));
+            held
+        });
+        while let Some(t) = gone.pop() {
+            let mut parts = Vec::new();
+            // A term whose parts cannot be found has no number.
+            let _ = self.parts(&t, &mut |x, _| {
+                parts.push(Rc::as_ptr(x));
+                Ok(())
+            });
+            drop(t);
+            for part in parts {
+                if known.get(&part).is_some_and(|(t, _)| Rc::strong_count(t) == 1) {
+                    gone.extend(known.remove(&part).map(|(t, _)| t));
+                }
+            }
+        }
     }
 
     /// What [`Machine::opaque_value`] says. It looks once at a part that stands in many places.
@@ -428,6 +498,9 @@ impl<'g> Machine<'g> {
 
     /// `t` below `c` binders of what `s` is for.
     fn rb(&self, t: &TermRef, c: u32, s: &Subst) -> R<TermRef> {
+        if let Some((_, made)) = s.done.filter(|(of, _)| c == 0 && Rc::ptr_eq(of, t)) {
+            return Ok(made.clone());
+        }
         let _g = self.enter()?;
         self.tick(1)?;
         if self.fv(t)? <= c {
@@ -831,49 +904,114 @@ impl<'g> Machine<'g> {
         }
     }
 
-    /// `rebind(body, vals, 0)`, but a `match` on one of the values that is written as a constructor becomes its arm, with the
-    /// fields as further values. The other arms are not used, and for a type with many constructors they are most of the work.
-    fn opened(&self, body: &TermRef, mut vals: Vec<TermRef>) -> R<TermRef> {
-        let mut body = body;
-        while let Term::Match { scrut, scrut_ty, eq_name, arms, .. } = &**body {
-            let Term::Var { idx, .. } = &**scrut else { break };
-            let Some(value) = vals.len().checked_sub(*idx as usize + 1).and_then(|i| vals.get(i)).cloned() else { break };
-            let Some((data, ci, args)) = self.ctor_app(&value) else { break };
-            let Some(c) = data.ctors.get(ci) else { break };
-            let Some(arm) = arms.iter().find(|a| a.ctor == c.name && a.binders.len() == c.fields.len()) else { break };
-            self.tick(1)?;
-            let ty = scrut_ty.as_ref().filter(|_| eq_name.is_some()).map(|t| self.rebind(t, &vals, 0)).transpose()?;
-            vals.extend_from_slice(&args[data.params.len()..]);
-            if eq_name.is_some() {
-                vals.push(is_itself(ty, &value));
-            }
-            body = &arm.body;
+    /// What `body` comes to where its last variables are `vals`. As long as it is a `let`, a `match` or an `Eq.elim` only the part that
+    /// decides is computed, and the arm that is taken is gone on with, its fields as further values. The other arms are never written out,
+    /// and for a type with many constructors they are most of the work.
+    ///
+    /// A value in place of its variable first and the step then, or the step first and the value then, is the same term: to replace
+    /// variables one after the other, or all at once, gives the same, and which arm is taken depends on the computed scrutinee alone. So
+    /// this ends with what the steps one by one end with.
+    ///
+    /// Without `far` it takes only an arm for a value that is written as a constructor: `whnf_open` counts the arms that it takes after
+    /// that. `first` is the computed form of one of the values, by its place.
+    fn opened(&self, ctx: &Ctx, body: &TermRef, vals: Vec<TermRef>, first: Option<(usize, TermRef)>, far: bool) -> R<Opened> {
+        let mut heads = vec![None; vals.len()];
+        if let Some((at, head)) = first {
+            heads[at] = Some(head);
         }
-        self.rebind(body, &vals, 0)
+        let mut o = Opened { body: body.clone(), vals, rest: Vec::new(), stuck: false, part: None };
+        // `step` is a step of a loop that counts it.
+        let mut paid = o.vals.is_empty();
+        loop {
+            let next = match &*o.body {
+                Term::Match { scrut, scrut_ty, eq_name, arms, .. } => {
+                    let at = match &**scrut {
+                        Term::Var { idx, .. } => o.vals.len().checked_sub(*idx as usize + 1),
+                        _ => None,
+                    };
+                    if at.is_none() && !far {
+                        return Ok(o);
+                    }
+                    let value = match at {
+                        Some(at) => o.vals[at].clone(),
+                        None => self.rebind(scrut, &o.vals, 0)?,
+                    };
+                    o.part = Some((scrut.clone(), value.clone()));
+                    let known = at.and_then(|at| heads[at].clone()).unwrap_or_else(|| value.clone());
+                    let mut made = self.ctor_app(&known);
+                    if made.is_none() && far {
+                        let head = self.decided(ctx, &known)?;
+                        made = head.as_ref().and_then(|t| self.ctor_app(t));
+                        if let (Some(at), Some(head)) = (at, head) {
+                            heads[at] = Some(head);
+                        }
+                    }
+                    o.stuck = far;
+                    let Some((data, ci, args)) = made else { return Ok(o) };
+                    let Some(c) = data.ctors.get(ci) else { return Ok(o) };
+                    let Some(arm) = self.arm(arms, ci, &c.name)? else { return Ok(o) };
+                    if arm.binders.len() != c.fields.len() {
+                        return Ok(o);
+                    }
+                    let ty = scrut_ty.as_ref().filter(|_| eq_name.is_some()).map(|t| self.rebind(t, &o.vals, 0)).transpose()?;
+                    o.vals.extend_from_slice(&args[data.params.len()..]);
+                    if eq_name.is_some() {
+                        o.vals.push(is_itself(ty, &value));
+                    }
+                    arm.body.clone()
+                }
+                Term::Let { val, body, .. } if far => {
+                    let value = self.rebind(val, &o.vals, 0)?;
+                    o.part = Some((val.clone(), value.clone()));
+                    if self.acts(&value)? {
+                        o.stuck = true;
+                        return Ok(o);
+                    }
+                    o.vals.push(value);
+                    body.clone()
+                }
+                Term::EqElim { proof, base, .. } if far => {
+                    let value = self.rebind(proof, &o.vals, 0)?;
+                    o.part = Some((proof.clone(), value.clone()));
+                    let proof = self.decided(ctx, &value)?;
+                    if !proof.is_some_and(|p| matches!(*p, Term::Refl { .. })) {
+                        o.stuck = true;
+                        return Ok(o);
+                    }
+                    base.clone()
+                }
+                _ => return Ok(o),
+            };
+            self.tick(u64::from(!paid))?;
+            paid = false;
+            heads.resize(o.vals.len(), None);
+            o.body = next;
+            (o.stuck, o.part) = (false, None);
+        }
     }
 
     fn int_of(&self, ctx: &Ctx, t: &TermRef) -> R<Option<i64>> {
-        Ok(match &*self.whnf(ctx, t)? {
-            Term::Int { value, .. } => Some(*value),
+        Ok(match self.decided(ctx, t)?.as_deref() {
+            Some(Term::Int { value, .. }) => Some(*value),
             _ => None,
         })
     }
 
     /// One unfolding step of the global `name` applied to `args`, if the rules allow it
     /// (LANGUAGE.md 5.2 and 6.5).
-    fn unfold(&self, ctx: &Ctx, name: &str, args: &[TermRef]) -> R<Option<TermRef>> {
+    fn unfold(&self, ctx: &Ctx, name: &str, args: &[TermRef], far: bool) -> R<Option<Opened>> {
         let Some(g) = self.g.get(name) else { return Ok(None) };
         match &g.kind {
             Kind::Fn { arity, body: Some(body), rec_arg, .. } if args.len() >= *arity => {
+                let mut first = None;
                 if let Some(p) = rec_arg {
                     let Some(a) = args.get(*p) else { return Ok(None) };
-                    let a = self.whnf(ctx, a)?;
-                    if self.ctor_app(&a).is_none() {
-                        return Ok(None);
-                    }
+                    let Some(a) = self.decided(ctx, a)?.filter(|a| self.ctor_app(a).is_some()) else { return Ok(None) };
+                    first = Some((*p, a)).filter(|_| far && p < arity);
                 }
-                let b = self.opened(body, args[..*arity].to_vec())?;
-                Ok(Some(apps(b, &args[*arity..])))
+                let opened =
+                    if *arity == 0 { Opened::of(body.clone()) } else { self.opened(ctx, body, args[..*arity].to_vec(), first, far)? };
+                Ok(Some(Opened { rest: args[*arity..].to_vec(), ..opened }))
             }
             Kind::Length => {
                 let [s] = args else { return Ok(None) };
@@ -881,7 +1019,7 @@ impl<'g> Machine<'g> {
                     Term::Str { bytes, .. } => i64::try_from(bytes.len()).ok(),
                     _ => None,
                 };
-                Ok(n.map(|value| mk(Term::Int { value, span: Span::NONE })))
+                Ok(n.map(|value| Opened::of(mk(Term::Int { value, span: Span::NONE }))))
             }
             Kind::ByteAt => {
                 // The two proofs are not looked at: whether the byte is there is seen here.
@@ -891,16 +1029,16 @@ impl<'g> Machine<'g> {
                     Term::Str { bytes, .. } if 0 <= i => bytes.get(usize::try_from(i).unwrap_or(usize::MAX)).copied(),
                     _ => None,
                 };
-                Ok(byte.map(|b| mk(Term::Int { value: i64::from(b), span: Span::NONE })))
+                Ok(byte.map(|b| Opened::of(mk(Term::Int { value: i64::from(b), span: Span::NONE }))))
             }
             Kind::Prim(op @ Prim::TrailingZeros) if args.len() >= op.arity() => {
                 let Some(a) = self.int_of(ctx, &args[0])? else { return Ok(None) };
                 // A number without bits has 64 zeros.
                 let zeros = (0..64).find(|k| a >> k & 1 == 1).unwrap_or(64);
-                Ok(Some(apps(mk(Term::Int { value: zeros, span: Span::NONE }), &args[op.arity()..])))
+                Ok(Some(Opened::of(apps(mk(Term::Int { value: zeros, span: Span::NONE }), &args[op.arity()..]))))
             }
             Kind::Prim(op @ Prim::Same { of, .. }) if args.len() >= op.arity() => {
-                Ok(Some(apps(apps(global(of), &args[..2]), &args[op.arity()..])))
+                Ok(Some(Opened::of(apps(apps(global(of), &args[..2]), &args[op.arity()..]))))
             }
             Kind::Prim(op) if args.len() >= op.arity() => {
                 let (Some(a), Some(b)) = (self.int_of(ctx, &args[0])?, self.int_of(ctx, &args[1])?) else {
@@ -930,66 +1068,74 @@ impl<'g> Machine<'g> {
                     Prim::ProductFits => boolean(in_range(i128::from(a) * i128::from(b))),
                     Prim::TrailingZeros | Prim::Same { .. } => None,
                 };
-                Ok(r.map(|r| apps(r, &args[op.arity()..])))
+                Ok(r.map(|r| Opened::of(apps(r, &args[op.arity()..]))))
             }
             _ => Ok(None),
         }
     }
 
-    /// One step of `t`, a transparent `let`, a `match` on a constructor or an `Eq.elim` of
-    /// `refl`. `None` for anything else.
-    fn step(&self, ctx: &Ctx, t: &TermRef) -> R<Option<TermRef>> {
-        Ok(match &**t {
-            Term::Let { val, body, .. } if !self.acts(val)? => Some(self.subst1(body, val)?),
-            Term::Match { scrut, scrut_ty, eq_name, arms, .. } => {
-                let s = self.whnf(ctx, scrut)?;
-                let Some((data, ci, args)) = self.ctor_app(&s) else { return Ok(None) };
-                let Some(c) = data.ctors.get(ci) else { return Ok(None) };
-                let Some(arm) = self.arm(arms, ci, &c.name)? else { return Ok(None) };
-                if arm.binders.len() != c.fields.len() {
-                    return Ok(None);
-                }
-                let mut vals: Vec<TermRef> = args[data.params.len()..].to_vec();
-                if eq_name.is_some() {
-                    vals.push(is_itself(scrut_ty.clone(), scrut));
-                }
-                Some(self.opened(&arm.body, vals)?)
-            }
-            Term::EqElim { proof, base, .. } => matches!(&*self.whnf(ctx, proof)?, Term::Refl { .. }).then(|| base.clone()),
-            _ => None,
-        })
+    /// What `t` comes to, a transparent `let`, a `match` on a constructor or an `Eq.elim` of `refl`, as far as [`Machine::opened`] goes.
+    /// `None` if it is one that comes to nothing, and for anything else.
+    fn step(&self, ctx: &Ctx, t: &TermRef, far: bool) -> R<Option<Opened>> {
+        if far {
+            let is = matches!(**t, Term::Let { .. } | Term::Match { .. } | Term::EqElim { .. });
+            let opened = if is { Some(self.opened(ctx, t, Vec::new(), None, true)?) } else { None };
+            return Ok(opened.filter(|o| !Rc::ptr_eq(&o.body, t)));
+        }
+        let Term::Match { scrut, scrut_ty, eq_name, arms, .. } = &**t else { return Ok(None) };
+        let s = self.whnf(ctx, scrut)?;
+        let Some((data, ci, args)) = self.ctor_app(&s) else { return Ok(None) };
+        let Some(c) = data.ctors.get(ci) else { return Ok(None) };
+        let Some(arm) = self.arm(arms, ci, &c.name)?.filter(|a| a.binders.len() == c.fields.len()) else { return Ok(None) };
+        let mut vals: Vec<TermRef> = args[data.params.len()..].to_vec();
+        if eq_name.is_some() {
+            vals.push(is_itself(scrut_ty.clone(), scrut));
+        }
+        self.opened(ctx, &arm.body, vals, None, false).map(Some)
     }
 
     /// Weak-head normal form.
     pub fn whnf(&self, ctx: &Ctx, t: &TermRef) -> R<TermRef> {
+        self.head(ctx, t, true)?.ok_or_else(|| self.internal("a term without a form"))
+    }
+
+    /// The same for who asks which constructor, number or `refl` it is: `None` where it is found to be none, because nothing decides a
+    /// `match`, an `Eq.elim` or a `let`. That is not written out then.
+    fn decided(&self, ctx: &Ctx, t: &TermRef) -> R<Option<TermRef>> {
+        self.head(ctx, t, false)
+    }
+
+    fn head(&self, ctx: &Ctx, t: &TermRef, all: bool) -> R<Option<TermRef>> {
         if let Some(v) = eval::value(self, ctx, t)? {
-            return Ok(v);
+            return Ok(Some(v));
         }
         let mut steps = Vec::new();
-        let r = self.reduce(ctx, t, &mut steps)?;
+        let Some(r) = self.reduce(ctx, t, &mut steps, all)? else { return Ok(None) };
         let mut closed = self.closed.borrow_mut();
         for t in steps {
             closed.insert(Rc::as_ptr(&t), (t, r.clone()));
         }
-        Ok(r)
+        Ok(Some(r))
     }
 
-    /// The same. `steps` gets the terms without free variables that were on the way.
-    fn reduce(&self, ctx: &Ctx, t: &TermRef, steps: &mut Vec<TermRef>) -> R<TermRef> {
+    /// The same. `steps` gets the terms without free variables that were on the way. What such a one comes to is always written out, for
+    /// the next that asks.
+    fn reduce(&self, ctx: &Ctx, t: &TermRef, steps: &mut Vec<TermRef>, all: bool) -> R<Option<TermRef>> {
         let _g = self.enter()?;
         let mut t = t.clone();
         loop {
             self.tick(1)?;
             if matches!(&*t, Term::App { .. } | Term::Let { .. } | Term::Match { .. }) && self.fv(&t)? == 0 {
                 if let Some((_, r)) = self.closed.borrow().get(&Rc::as_ptr(&t)) {
-                    return Ok(r.clone());
+                    return Ok(Some(r.clone()));
                 }
                 steps.push(t.clone());
             }
+            let mut is_last = false;
             let next = match &*t {
                 Term::Var { idx, .. } => match ctx.get(*idx).and_then(|e| e.def.clone()) {
                     Some(d) => self.shift(&d, idx.saturating_add(1))?,
-                    None => return Ok(t),
+                    None => return Ok(Some(t)),
                 },
                 Term::App { .. } | Term::Global { .. } => {
                     let (head, args) = spine(&t);
@@ -1000,23 +1146,38 @@ impl<'g> Machine<'g> {
                             let b = self.subst1(body, &args[0])?;
                             apps(b, &args[1..])
                         }
-                        Term::Global { name, .. } => match self.unfold(ctx, name, &args)? {
-                            Some(r) => r,
-                            None if Rc::ptr_eq(&h, &head) => return Ok(t),
-                            None => return Ok(apps(h, &args)),
+                        Term::Global { name, .. } => match self.unfold(ctx, name, &args, true)? {
+                            Some(r) if r.stuck && !all && steps.is_empty() => return Ok(None),
+                            Some(r) => {
+                                is_last = r.stuck;
+                                r.whole(self)?
+                            }
+                            None if Rc::ptr_eq(&h, &head) => return Ok(Some(t)),
+                            None => return Ok(Some(apps(h, &args))),
                         },
                         Term::App { .. } => apps(h, &args),
-                        _ if Rc::ptr_eq(&h, &head) => return Ok(t),
-                        _ => return Ok(apps(h, &args)),
+                        _ if Rc::ptr_eq(&h, &head) => return Ok(Some(t)),
+                        _ => return Ok(Some(apps(h, &args))),
                     }
                 }
-                Term::Let { .. } | Term::Match { .. } | Term::EqElim { .. } => match self.step(ctx, &t)? {
-                    Some(next) => next,
-                    None => return Ok(t),
+                Term::Let { .. } | Term::Match { .. } | Term::EqElim { .. } => match self.step(ctx, &t, true)? {
+                    Some(r) if r.stuck && !all && steps.is_empty() => return Ok(None),
+                    Some(r) => {
+                        is_last = r.stuck;
+                        r.whole(self)?
+                    }
+                    None => return Ok(Some(t)),
                 },
-                _ => return Ok(t),
+                _ => return Ok(Some(t)),
             };
             t = next;
+            if is_last {
+                // As at the start of the loop.
+                if self.fv(&t)? == 0 {
+                    steps.push(t.clone());
+                }
+                return Ok(Some(t));
+            }
         }
     }
 
@@ -1030,7 +1191,7 @@ impl<'g> Machine<'g> {
         let Term::Match { scrut, .. } = &**body else { return Ok(false) };
         let Term::Var { idx, .. } = &**scrut else { return Ok(false) };
         let Some(a) = (arity + bound).checked_sub(*idx as usize + 1).and_then(|i| args.get(..*arity)?.get(i)) else { return Ok(false) };
-        Ok(self.ctor_app(&self.whnf(ctx, a)?).is_some())
+        Ok(self.decided(ctx, a)?.is_some_and(|a| self.ctor_app(&a).is_some()))
     }
 
     /// The same as `whnf_short`, but a call that took an arm of one `match` before it came to a stop at another is what it came to:
@@ -1043,18 +1204,18 @@ impl<'g> Machine<'g> {
             let (head, args) = spine(&t);
             t = match &*head {
                 Term::Global { name, .. } => {
-                    let Some(value) = self.unfold(ctx, name, &args)? else { return Ok((t, took)) };
+                    let Some(value) = self.unfold(ctx, name, &args, false)? else { return Ok((t, took)) };
                     let arm = self.takes_an_arm(ctx, name, &args)?;
-                    let (value, more) = self.whnf_open(ctx, &value)?;
+                    let (value, more) = self.whnf_open(ctx, &value.whole(self)?)?;
                     if is_match(&value) && !arm && !more {
                         return Ok((t, took));
                     }
                     return Ok((value, true));
                 }
-                Term::Match { .. } => match self.step(ctx, &head)? {
+                Term::Match { .. } => match self.step(ctx, &head, false)? {
                     Some(next) => {
                         took = true;
-                        apps(next, &args)
+                        apps(next.whole(self)?, &args)
                     }
                     None => return Ok((t, took)),
                 },
@@ -1091,17 +1252,20 @@ impl<'g> Machine<'g> {
                     apps(value, &args)
                 }
                 Term::Global { name, .. } => {
-                    let Some(value) = self.unfold(ctx, name, &args)? else { return Ok(t) };
-                    let value = self.whnf_short(ctx, &value)?;
-                    if !is_match(&value) {
-                        return Ok(value);
+                    let Some(value) = self.unfold(ctx, name, &args, true)? else { return Ok(t) };
+                    // Of one that stops at a `match` nothing more is asked.
+                    if !(value.stuck && matches!(*value.body, Term::Match { .. })) {
+                        let value = self.whnf_short(ctx, &value.whole(self)?)?;
+                        if !is_match(&value) {
+                            return Ok(value);
+                        }
                     }
                     self.left_one.set(true);
                     return Ok(t);
                 }
                 Term::Lam { body, .. } if !args.is_empty() => apps(self.subst1(body, &args[0])?, &args[1..]),
-                _ => match self.step(ctx, &head)? {
-                    Some(next) => apps(next, &args),
+                _ => match self.step(ctx, &head, true)? {
+                    Some(next) => apps(next.whole(self)?, &args),
                     None => return Ok(t),
                 },
             };
@@ -1643,5 +1807,330 @@ mod tests {
             }
             assert!(!matches!(&*m.whnf(&Ctx::default(), &t).unwrap_or(int(0)), Term::Int { value: 1 | 2, .. }));
         }
+    }
+
+    const FUNCTIONS: &str = "type L { nil, cons(n: i64, l: L) }
+type P { p(x: i64, l: L, b: Bool) }
+fn len(l: L) -> i64 { match l { nil => 0, cons(n, r) => len(r) + 1 } }
+fn onto(l: L, on: L) -> L { match l { nil => on, cons(n, r) => onto(r, L.cons(n, on)) } }
+fn front(l: L, or: i64) -> i64 { let first = match l { nil => or, cons(n, r) => n + or }; let twice = first + first; if twice < 3 { or } else { twice } }
+fn nested(l: L, k: L) -> L { match l { nil => k, cons(n, r) => match k { nil => r, cons(m, s) => if n < m { L.cons(m, r) } else { s } } } }
+fn said(l: L, b: Bool) -> i64 {
+  match l with h { nil => 1, cons(n, r) => match b with g { true => Eq.elim(L, l, L.cons(n, r), fn(z: L, _: Eq(L, l, z)) => i64, h, 1 + n), false => len(l) } }
+}
+fn held(x: i64, b: Bool) -> P { let l = L.cons(x, L.nil); if b { P.p(x, l, b) } else { P.p(len(l), onto(l, l), !b) } }
+fn taken(p: P, x: i64) -> i64 { let p(y, l, b) = p; let k = if b { l } else { L.nil }; match k { nil => x + y, cons(n, r) => front(r, n) } }
+";
+
+    /// The globals after the builtins and [`FUNCTIONS`].
+    fn declared() -> crate::Rechecker {
+        let builtins = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/builtins.vow")).expect("std/builtins.vow");
+        let std = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/std.vow")).expect("std/std.vow");
+        let operators =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/operators.vow")).expect("std/operators.vow");
+        let (mut names, mut kernel, mut second) = (vow_syntax::Globals::with_builtins(), vow_kernel::Env::new(), crate::Rechecker::new());
+        for (file, text) in [&*builtins, &std, &operators, FUNCTIONS].into_iter().enumerate() {
+            let options = vow_syntax::ParseOptions { allow_builtin: file < 3, visible: None };
+            for d in vow_syntax::parse_file(&mut names, file as u32, text, &options).unwrap_or_else(|e| panic!("{e:?}")) {
+                let d = kernel.check_decl(&d).unwrap_or_else(|e| panic!("{e:?}"));
+                second.add(&d).unwrap_or_else(|e| panic!("{e:?}"));
+            }
+        }
+        second
+    }
+
+    /// One step after the other, each with the whole term written out: what [`Machine::opened`] is a shorter way for.
+    fn one_by_one(m: &Machine, ctx: &Ctx, t: &TermRef) -> R<TermRef> {
+        if let Some(v) = eval::value(m, ctx, t)? {
+            return Ok(v);
+        }
+        let mut t = t.clone();
+        loop {
+            m.tick(1)?;
+            let (head, args) = spine(&t);
+            let next = match &*head {
+                Term::Var { idx, .. } => match ctx.get(*idx).and_then(|e| e.def.clone()) {
+                    Some(d) => m.shift(&d, idx + 1)?,
+                    None => return Ok(t),
+                },
+                Term::Lam { body, .. } if !args.is_empty() => apps(m.subst1(body, &args[0])?, &args[1..]),
+                Term::Global { name, .. } => match m.g.get(name).map(|g| &g.kind) {
+                    Some(Kind::Fn { arity, body: Some(body), rec_arg, .. }) if args.len() >= *arity => {
+                        if let Some(p) = rec_arg {
+                            if m.ctor_app(&one_by_one(m, ctx, &args[*p])?).is_none() {
+                                return Ok(t);
+                            }
+                        }
+                        apps(m.rebind(body, &args[..*arity], 0)?, &args[*arity..])
+                    }
+                    _ => match m.unfold(ctx, name, &args, true)? {
+                        Some(r) => r.whole(m)?,
+                        None => return Ok(t),
+                    },
+                },
+                Term::Let { val, body, .. } if !m.acts(val)? => apps(m.subst1(body, val)?, &args),
+                Term::Match { scrut, scrut_ty, eq_name, arms, .. } => {
+                    let s = one_by_one(m, ctx, scrut)?;
+                    let Some((data, ci, fields)) = m.ctor_app(&s) else { return Ok(t) };
+                    let arm = arms.iter().find(|a| a.ctor == data.ctors[ci].name).expect("an arm");
+                    let itself = eq_name.is_some().then(|| is_itself(scrut_ty.clone(), scrut));
+                    let vals: Vec<TermRef> = fields[data.params.len()..].iter().cloned().chain(itself).collect();
+                    apps(m.rebind(&arm.body, &vals, 0)?, &args)
+                }
+                Term::EqElim { proof, base, .. } if matches!(&*one_by_one(m, ctx, proof)?, Term::Refl { .. }) => apps(base.clone(), &args),
+                _ => return Ok(t),
+            };
+            t = next;
+        }
+    }
+
+    /// With the terms that were made, by their text.
+    struct Rng(u64, HashMap<String, TermRef>);
+
+    impl Rng {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 >> 11) as usize % n
+        }
+    }
+
+    /// The types of the terms that are made here. `H` is an equation.
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum T {
+        I,
+        B,
+        L,
+        P,
+        H,
+    }
+    use T::{B, H, I, L, P};
+
+    /// The constructors of each, and what they hold.
+    fn ctors(ty: T) -> &'static [(&'static str, &'static [T])] {
+        match ty {
+            B => &[("true", &[]), ("false", &[])],
+            L => &[("nil", &[]), ("cons", &[I, L])],
+            P => &[("p", &[I, L, B])],
+            _ => &[],
+        }
+    }
+
+    fn type_of(ty: T) -> TermRef {
+        global(match ty {
+            B => "Bool",
+            L => "L",
+            P => "P",
+            I | H => I64,
+        })
+    }
+
+    /// A term of the type `ty` whose variables have the types `scope`. What reads the same is one term, as in what the kernel writes, also
+    /// where it stands below other binders and means something else.
+    fn random(r: &mut Rng, ty: T, scope: &mut Vec<T>, depth: u32) -> TermRef {
+        let t = new_term(r, ty, scope, depth);
+        r.1.entry(format!("{t:?}")).or_insert(t).clone()
+    }
+
+    fn new_term(r: &mut Rng, ty: T, scope: &mut Vec<T>, depth: u32) -> TermRef {
+        let fits: Vec<usize> = (0..scope.len()).filter(|i| scope[*i] == ty).collect();
+        if !fits.is_empty() && (depth == 0 || r.below(3) == 0) {
+            // Mostly one that was bound last.
+            let at = fits[fits.len() - 1 - r.below(fits.len()).min(r.below(fits.len()))];
+            return var((scope.len() - 1 - at) as u32);
+        }
+        let call = |r: &mut Rng, scope: &mut Vec<T>, name: &str, of: &[T], depth: u32| {
+            of.iter().fold(global(name), |f, ty| ap(f, random(r, *ty, scope, depth)))
+        };
+        if depth == 0 {
+            return match ty {
+                I => int(r.below(5) as i64),
+                B => global(["Bool.true", "Bool.false"][r.below(2)]),
+                L => global("L.nil"),
+                P => call(r, scope, "P.p", &[I, L, B], 0),
+                H => mk(Term::Refl { ty: global(I64), val: int(r.below(5) as i64), span: S }),
+            };
+        }
+        let d = depth - 1;
+        match r.below(10) {
+            0 | 1 => {
+                let of = [I, B, L, P, H][r.below(5)];
+                let val = random(r, of, scope, d);
+                scope.push(of);
+                let body = random(r, ty, scope, d);
+                scope.pop();
+                if r.below(4) == 0 {
+                    ap(lam(body), val)
+                } else {
+                    let_(val, body)
+                }
+            }
+            2..=4 => {
+                let of = [B, L, P][r.below(3)];
+                let scrut = random(r, of, scope, d);
+                let with = r.below(3) == 0;
+                let n = scope.len();
+                let mut arms = Vec::new();
+                for (name, fields) in ctors(of) {
+                    scope.extend(*fields);
+                    scope.extend(with.then_some(H));
+                    let body = random(r, ty, scope, d);
+                    scope.truncate(n);
+                    let binders = vec!["y".into(); fields.len()];
+                    arms.push(Arm { ctor: (*name).into(), binders, mults: vec![Mult::Many; fields.len()], body, span: S });
+                }
+                let eq_name = with.then(|| "h".into());
+                mk(Term::Match { scrut, scrut_ty: Some(type_of(of)), eq_name, motive: None, arms, borrow: false, span: S })
+            }
+            5 => {
+                let (proof, base) = (random(r, H, scope, d), random(r, ty, scope, d));
+                mk(Term::EqElim { ty: global(I64), lhs: int(0), rhs: int(0), motive: lam(type_of(ty)), proof, base, span: S })
+            }
+            n => match ty {
+                I => {
+                    let (name, of): (_, &[T]) =
+                        [("i64.add", &[I, I][..]), ("len", &[L]), ("front", &[L, I]), ("said", &[L, B]), ("taken", &[P, I])][r.below(5)];
+                    call(r, scope, name, of, d)
+                }
+                B => call(r, scope, "i64.lt", &[I, I], d),
+                L if n < 8 => call(r, scope, "L.cons", &[I, L], d),
+                L => {
+                    let name = ["onto", "nested"][r.below(2)];
+                    call(r, scope, name, &[L, L], d)
+                }
+                P if n < 8 => call(r, scope, "P.p", &[I, L, B], d),
+                P => call(r, scope, "held", &[I, B], d),
+                H => mk(Term::Refl { ty: global(I64), val: random(r, I, scope, d), span: S }),
+            },
+        }
+    }
+
+    /// Variables of which nothing is known, and others that have a value, which can itself be one that nothing decides.
+    fn place(r: &mut Rng) -> (Ctx, Vec<T>) {
+        r.1.clear();
+        let (mut ctx, mut scope) = (Ctx::default(), vec![]);
+        for ty in [I, B, L, P, H, I, B, L] {
+            let def = (scope.len() > 4).then(|| random(r, ty, &mut scope.clone(), 2));
+            ctx.push("v".into(), type_of(ty), Mult::Many);
+            ctx.e.last_mut().expect("pushed").def = def;
+            scope.push(ty);
+        }
+        (ctx, scope)
+    }
+
+    const FUEL: u64 = 50_000_000;
+
+    fn stops(t: &TermRef) -> bool {
+        matches!(&*spine(t).0, Term::Let { .. } | Term::Match { .. } | Term::EqElim { .. })
+    }
+
+    /// What `let`, `match` and `Eq.elim` in each other come to is the same whether each is written out or only the last. Random terms with
+    /// unknown variables, so that many of them stop.
+    #[test]
+    fn steps_at_once_come_to_what_they_do_one_by_one() {
+        let second = declared();
+        let g = &second.core.globals;
+        let mut r = Rng(0x0dd5, HashMap::new());
+        let (mut stopped, mut came) = (0, 0);
+        for _ in 0..40_000 {
+            let (ctx, mut scope) = place(&mut r);
+            let ty = [I, B, L, P][r.below(4)];
+            let t = random(&mut r, ty, &mut scope, 4);
+            let want = one_by_one(&Machine::new(g, FUEL, S), &ctx, &t).expect("enough fuel");
+            let m = Machine::new(g, FUEL, S);
+            // Asked for whether it is decided first, or second.
+            let first = r.below(2) == 0;
+            let decided = if first { m.decided(&ctx, &t).expect("enough fuel") } else { None };
+            let got = m.whnf(&ctx, &t).expect("enough fuel");
+            assert!(m.syn_eq(&got, &want).expect("enough fuel"), "{t:?}\n{got:?}\n{want:?}");
+            let decided = if first { decided } else { m.decided(&ctx, &t).expect("enough fuel") };
+            match decided {
+                Some(d) => assert!(m.syn_eq(&d, &want).expect("enough fuel"), "{t:?}\n{d:?}\n{want:?}"),
+                None => assert!(stops(&want), "{t:?}\n{want:?}"),
+            }
+            *(if stops(&want) { &mut stopped } else { &mut came }) += 1;
+        }
+        assert!(stopped > 2_000 && came > 2_000, "{stopped} and {came}");
+    }
+
+    /// With less fuel there is no other answer, only none.
+    #[test]
+    fn without_fuel_steps_at_once_say_nothing() {
+        let second = declared();
+        let g = &second.core.globals;
+        let mut r = Rng(0xfe1, HashMap::new());
+        let (mut some, mut none) = (0, 0);
+        for _ in 0..300 {
+            let (ctx, mut scope) = place(&mut r);
+            let t = random(&mut r, L, &mut scope, 4);
+            let want = Machine::new(g, FUEL, S).whnf(&ctx, &t).expect("enough fuel");
+            for fuel in (0..40).chain([60, 100, 200]) {
+                match Machine::new(g, fuel, S).whnf(&ctx, &t) {
+                    Ok(got) => {
+                        some += 1;
+                        assert!(Machine::new(g, FUEL, S).syn_eq(&got, &want).expect("enough fuel"), "{t:?} with {fuel}");
+                    }
+                    Err(_) => none += 1,
+                }
+            }
+        }
+        assert!(some > 500 && none > 500, "{some} and {none}");
+    }
+
+    /// Who counts the arms that are taken gets a call after the arms for the values that are written as constructors, and after no other.
+    #[test]
+    fn without_far_only_written_constructors_choose() {
+        fn near(m: &Machine, body: &TermRef, mut vals: Vec<TermRef>) -> TermRef {
+            let mut body = body;
+            while let Term::Match { scrut, scrut_ty, eq_name, arms, .. } = &**body {
+                let Term::Var { idx, .. } = &**scrut else { break };
+                let Some(at) = vals.len().checked_sub(*idx as usize + 1) else { break };
+                let value = vals[at].clone();
+                let Some((data, ci, args)) = m.ctor_app(&value) else { break };
+                let ty = scrut_ty.as_ref().filter(|_| eq_name.is_some()).map(|t| m.rebind(t, &vals, 0).expect("enough fuel"));
+                vals.extend_from_slice(&args[data.params.len()..]);
+                vals.extend(eq_name.is_some().then(|| is_itself(ty, &value)));
+                body = &arms.iter().find(|a| a.ctor == data.ctors[ci].name).expect("an arm").body;
+            }
+            m.rebind(body, &vals, 0).expect("enough fuel")
+        }
+        let second = declared();
+        let g = &second.core.globals;
+        let mut r = Rng(0x4ea4, HashMap::new());
+        let mut stopped = 0;
+        for _ in 0..20_000 {
+            let (ctx, mut scope) = place(&mut r);
+            let (name, of): (_, &[T]) =
+                [("front", &[L, I][..]), ("nested", &[L, L]), ("said", &[L, B]), ("held", &[I, B]), ("taken", &[P, I])][r.below(5)];
+            let args: Vec<TermRef> = of.iter().map(|ty| random(&mut r, *ty, &mut scope, 2)).collect();
+            let Some(Kind::Fn { body: Some(body), .. }) = g.get(name).map(|g| &g.kind) else { panic!("a function") };
+            let m = Machine::new(g, FUEL, S);
+            let got = m.unfold(&ctx, name, &args, false).expect("enough fuel").expect("no recursive function");
+            let got = got.whole(&m).expect("enough fuel");
+            let want = near(&m, body, args);
+            assert!(m.syn_eq(&got, &want).expect("enough fuel"), "{name}\n{got:?}\n{want:?}");
+            stopped += usize::from(stops(&got));
+        }
+        assert!(stopped > 1_000, "{stopped}");
+    }
+
+    /// The number of free variables is known for the terms that somebody holds. When the others are forgotten, a new term at an address
+    /// that was in use has its own number.
+    #[test]
+    fn a_term_at_an_old_address_is_a_new_one() {
+        let g = globals();
+        let m = Machine::new(&g, FUEL, S);
+        m.fv_room.set(8);
+        // So large that they are looked up.
+        let term = |n: u32| (0..8).fold(var(n), |t, _| ap(ap(global("pure"), t.clone()), t));
+        let held: Vec<(TermRef, u32)> = (0..50).map(|n| (term(n), n + 1)).collect();
+        for n in 0..4 * LEAST_ROOM as u32 {
+            assert_eq!(m.fv(&term(n % 1000)).ok(), Some(n % 1000 + 1));
+        }
+        for (t, n) in &held {
+            assert_eq!(m.fv(t).ok(), Some(*n));
+        }
+        assert!(m.fv_memo.borrow().len() <= LEAST_ROOM, "{}", m.fv_memo.borrow().len());
     }
 }
