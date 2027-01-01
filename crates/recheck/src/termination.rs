@@ -271,14 +271,14 @@ pub(crate) fn rec_arg(m: &Machine, name: &str, arity: usize, body: &TermRef) -> 
     Ok(None)
 }
 
-/// Whether a loop with `vars` variables and this body goes on only with a part of one of them.
-pub(crate) fn rounds_take_apart(m: &Machine, vars: usize, body: &TermRef) -> R<bool> {
+/// The first of the `vars` variables of a loop with this body of which each round goes on with a part only.
+pub(crate) fn rounds_take_apart(m: &Machine, vars: usize, body: &TermRef) -> R<Option<usize>> {
     for p in 0..vars {
         // No declaration has this name.
         let mut w = Walk { m, name: "", arity: vars, p, smaller: vec![false; vars], rounds: true };
         if w.ok(body)? {
-            return Ok(true);
+            return Ok(Some(p));
         }
     }
-    Ok(false)
+    Ok(None)
 }

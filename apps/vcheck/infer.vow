@@ -294,6 +294,10 @@ fn tt.Env.says(ref e: tt.Env, n: i64) -> tt.Said(e.l, n) {
         ghost let _ = tt.Tree.clone_is(ty);
         tt.Said.acts(tt.Tree.clone(ty), auto, auto)
       },
+      lasts(ty, _, _, _) => {
+        ghost let _ = tt.Tree.clone_is(ty);
+        tt.Said.acts(tt.Tree.clone(ty), auto, auto)
+      },
       prim(_, ty) => {
         ghost let _ = tt.Tree.clone_is(ty);
         tt.Said.some(tt.Tree.clone(ty), auto, auto)
@@ -477,6 +481,19 @@ fn tt.Env.marked_in(
   let g = tt.Vars.enter(g, f);
   let v = tt.Env.marked(e, g, f, at, tt.Tree.pis(f), look, proof);
   match tt.Vars.leave_fields(g, f, s, auto) { left(g, at) => tt.Marked.is(g, v, at) }
+}
+
+// The rule for a loop, with each of its conditions by itself.
+fn tt.round_stands(
+  l: tt.Defs, proof: Bool, g: tt.Scope, n: i64, a: tt.Term, m: tt.Term, b: tt.Term, c: tt.Term,
+  s: tt.Term, r: tt.Term, p: tt.Why, q: tt.Why, ghost is: Eq(tt.Term, c, a)
+) -> tt.holds(l, tt.Why.round(s, r, p, q), proof, g, tt.Claim.has(tt.Term.round(n, a, m, b), c))
+  where !proof, tt.is_sort(s), 0 < n, n == tt.pis(a),
+    tt.Term.eq(tt.after(a, n), tt.effect(tt.up(r, n))), tt.turns(b, n), tt.reason(b, n, m),
+    tt.holds(l, p, true, g, tt.Claim.has(a, s)),
+    tt.holds(l, q, proof, g, tt.Claim.has(b, tt.rounds(a, n, m, r))) {
+  ghost let _ = tt.Term.eq_refl(a);
+  auto
 }
 
 rec {
@@ -758,10 +775,10 @@ rec {
         } else {
           tt.Env.infer_case(depth - 1, e, proof, g, h, look, x, ty, p, arms, want)
         },
-        round(n, a, b) => if proof || n <= 0 {
+        round(n, a, m, b) => if proof || n <= 0 {
           tt.Found.no(g, tt.No.wrong, auto)
         } else {
-          tt.Env.infer_round(depth - 1, e, proof, g, n, a, b)
+          tt.Env.infer_round(depth - 1, e, proof, g, n, a, m, b)
         },
         alien(what) => tt.Found.no(g, tt.No.unknown(what), auto),
         unsaid(_) => if tt.Tree.is_done(want) {
@@ -864,18 +881,20 @@ rec {
   }
   // A loop with `n` variables, before its arguments (6.6).
   fn tt.Env.infer_round(
-    depth: i64, ref e: tt.Env, proof: Bool, g: tt.Vars, n: i64, ref a: tt.Tree, ref b: tt.Tree
-  ) -> tt.Found(e.l, proof, tt.scope_of(g), tt.Term.round(n, tt.of(a), tt.of(b)))
+    depth: i64, ref e: tt.Env, proof: Bool, g: tt.Vars, n: i64, ref a: tt.Tree, ref m: tt.Tree,
+    ref b: tt.Tree
+  ) -> tt.Found(e.l, proof, tt.scope_of(g), tt.Term.round(n, tt.of(a), tt.of(m), tt.of(b)))
     where !proof decreases depth {
     ghost let s = tt.scope_of(g);
     if depth <= 0 {
       tt.Found.no(g, tt.No.tired, auto)
     } else if n <= 0 || n != tt.Tree.pis(a) || !tt.Tree.is_effect(tt.Tree.after(a, n))
-      || !tt.Tree.turns(b, n) {
+      || !tt.Tree.turns(b, n) || !tt.Tree.reason(b, n, m) {
       tt.Found.no(g, tt.No.wrong, auto)
     } else {
       ghost let _ = tt.Tree.pis_is(a);
       ghost let _ = tt.Tree.turns_is(b, n);
+      ghost let _ = tt.Tree.reason_is(b, n, m);
       ghost let _ = tt.Tree.after_is(a, n);
       let r = tt.Tree.lower(tt.Tree.gain(tt.Tree.after(a, n)), n);
       let back = tt.Tree.effect(tt.Tree.shift(r, n, 0));
@@ -898,8 +917,8 @@ rec {
           yes(g, z, w1, at, is1, ok1) => {
             ghost let s1 = tt.of(z);
             tt.Tree.free(z);
-            let c = tt.Tree.rounds(a, r);
-            ghost let _ = tt.Tree.rounds_is(a, r);
+            let c = tt.Tree.rounds(a, n, m, r);
+            ghost let _ = tt.Tree.rounds_is(a, n, m, r);
             tt.Tree.free(r);
             match tt.Env.check(depth - 1, e, proof, g, b, c) {
               no(g, why, at) => {
@@ -910,7 +929,16 @@ rec {
                 tt.Tree.free(c);
                 ghost let _ = tt.Tree.clone_is(a);
                 ghost let _ = tt.Term.eq_refl(tt.of(a));
-                tt.Found.yes(g, tt.Tree.clone(a), tt.Why.round(s1, r1, w1, w2), auto, auto)
+                ghost let ok3: tt.holds(
+                  e.l, w2, proof, s, tt.Claim.has(tt.of(b), tt.rounds(tt.of(a), n, tt.of(m), r1))
+                ) = auto;
+                let ty = tt.Tree.clone(a);
+                tt.Found.yes(
+                  g, ty, tt.Why.round(s1, r1, w1, w2), auto,
+                  tt.round_stands(
+                    e.l, proof, s, n, tt.of(a), tt.of(m), tt.of(b), tt.of(ty), s1, r1, w1, w2, auto
+                  ),
+                )
               },
             }
           },

@@ -63,7 +63,7 @@ type tt.Tree : Own {
   done,
   alien(what: i64),
   unsaid(at: tt.Place), // `auto`
-  round(n: i64, a: tt.Tree, b: tt.Tree),
+  round(n: i64, a: tt.Tree, m: tt.Tree, b: tt.Tree),
 } derive (free, clone, eq)
 
 fn tt.of(ref t: tt.Tree) -> tt.Term {
@@ -79,7 +79,7 @@ fn tt.of(ref t: tt.Tree) -> tt.Term {
     int(v) => tt.Term.int(v),
     eqn(a, x, y) => tt.Term.eqn(tt.of(a), tt.of(x), tt.of(y)),
     refl(a, x) => tt.Term.refl(tt.of(a), tt.of(x)),
-    round(z, a, x) => tt.Term.round(z, tt.of(a), tt.of(x)),
+    round(z, a, q, x) => tt.Term.round(z, tt.of(a), tt.of(q), tt.of(x)),
     elim(a, x, y, p, h, d) => tt.Term.elim(
       tt.of(a), tt.of(x), tt.of(y), tt.of(p), tt.of(h), tt.of(d)
     ),
@@ -130,8 +130,9 @@ fn tt.Tree.clone_is(ref t: tt.Tree) -> Eq(tt.Term, tt.of(tt.Tree.clone(t)), tt.o
       ghost let _ = tt.Tree.clone_is(x);
       auto
     },
-    round(z, a, x) => {
+    round(z, a, q, x) => {
       ghost let _ = tt.Tree.clone_is(a);
+      ghost let _ = tt.Tree.clone_is(q);
       ghost let _ = tt.Tree.clone_is(x);
       auto
     },
@@ -235,9 +236,10 @@ fn tt.Tree.eq_is(ref a: tt.Tree, ref b: tt.Tree) -> Eq(tt.Term, tt.of(a), tt.of(
       },
       _ => auto,
     },
-    round(z1, a1, x1) => match b {
-      round(z2, a2, x2) => {
+    round(z1, a1, q1, x1) => match b {
+      round(z2, a2, q2, x2) => {
         ghost let _ = tt.Tree.eq_is(a1, a2);
+        ghost let _ = tt.Tree.eq_is(q1, q2);
         ghost let _ = tt.Tree.eq_is(x1, x2);
         auto
       },
@@ -305,7 +307,9 @@ fn tt.Tree.shift(ref t: tt.Tree, by: i64, from: i64) -> tt.Tree {
       tt.Tree.shift(a, by, from), tt.Tree.shift(x, by, from), tt.Tree.shift(y, by, from)
     ),
     refl(a, x) => tt.Tree.refl(tt.Tree.shift(a, by, from), tt.Tree.shift(x, by, from)),
-    round(z, a, x) => tt.Tree.round(z, tt.Tree.shift(a, by, from), tt.Tree.shift(x, by, from)),
+    round(z, a, q, x) => tt.Tree.round(
+      z, tt.Tree.shift(a, by, from), tt.Tree.shift(q, by, from), tt.Tree.shift(x, by, from)
+    ),
     elim(a, x, y, p, h, d) => tt.Tree.elim(
       tt.Tree.shift(a, by, from), tt.Tree.shift(x, by, from), tt.Tree.shift(y, by, from),
       tt.Tree.shift(p, by, from), tt.Tree.shift(h, by, from), tt.Tree.shift(d, by, from)
@@ -363,8 +367,9 @@ fn tt.Tree.shift_is(ref t: tt.Tree, by: i64, from: i64) -> Eq(
       ghost let _ = tt.Tree.shift_is(x, by, from);
       auto
     },
-    round(z, a, x) => {
+    round(z, a, q, x) => {
       ghost let _ = tt.Tree.shift_is(a, by, from);
+      ghost let _ = tt.Tree.shift_is(q, by, from);
       ghost let _ = tt.Tree.shift_is(x, by, from);
       auto
     },
@@ -470,7 +475,9 @@ fn tt.Tree.open(ref t: tt.Tree, ref s: tt.Tree, n: i64, at: i64) -> tt.Tree {
       tt.Tree.open(a, s, n, at), tt.Tree.open(x, s, n, at), tt.Tree.open(y, s, n, at)
     ),
     refl(a, x) => tt.Tree.refl(tt.Tree.open(a, s, n, at), tt.Tree.open(x, s, n, at)),
-    round(z, a, x) => tt.Tree.round(z, tt.Tree.open(a, s, n, at), tt.Tree.open(x, s, n, at)),
+    round(z, a, q, x) => tt.Tree.round(
+      z, tt.Tree.open(a, s, n, at), tt.Tree.open(q, s, n, at), tt.Tree.open(x, s, n, at)
+    ),
     elim(a, x, y, p, h, d) => tt.Tree.elim(
       tt.Tree.open(a, s, n, at), tt.Tree.open(x, s, n, at), tt.Tree.open(y, s, n, at),
       tt.Tree.open(p, s, n, at), tt.Tree.open(h, s, n, at), tt.Tree.open(d, s, n, at)
@@ -531,8 +538,9 @@ fn tt.Tree.open_is(ref t: tt.Tree, ref s: tt.Tree, n: i64, at: i64) -> Eq(
       ghost let _ = tt.Tree.open_is(x, s, n, at);
       auto
     },
-    round(z, a, x) => {
+    round(z, a, q, x) => {
       ghost let _ = tt.Tree.open_is(a, s, n, at);
+      ghost let _ = tt.Tree.open_is(q, s, n, at);
       ghost let _ = tt.Tree.open_is(x, s, n, at);
       auto
     },
@@ -659,7 +667,7 @@ fn tt.Tree.nodes(ref t: tt.Tree) -> i64 {
     def(_, a, v, b) => tt.Tree.nodes(a) +% tt.Tree.nodes(v) +% tt.Tree.nodes(b) +% 1,
     eqn(a, x, y) => tt.Tree.nodes(a) +% tt.Tree.nodes(x) +% tt.Tree.nodes(y) +% 1,
     refl(a, x) => tt.Tree.nodes(a) +% tt.Tree.nodes(x) +% 1,
-    round(z, a, x) => tt.Tree.nodes(a) +% tt.Tree.nodes(x) +% 1,
+    round(z, a, q, x) => tt.Tree.nodes(a) +% tt.Tree.nodes(q) +% tt.Tree.nodes(x) +% 1,
     elim(a, x, y, p, h, d) => tt.Tree.nodes(a) +% tt.Tree.nodes(x) +% tt.Tree.nodes(y)
       +% tt.Tree.nodes(p) +% tt.Tree.nodes(h) +% tt.Tree.nodes(d) +% 1,
     case(_, _, s, a, p, arms) => tt.Tree.nodes(s) +% tt.Tree.nodes(a) +% tt.Tree.nodes(p)
@@ -679,7 +687,7 @@ fn tt.Tree.uses(ref t: tt.Tree, n: i64, at: i64) -> i64 {
       +% tt.Tree.uses(b, n, at +% 1),
     eqn(a, x, y) => tt.Tree.uses(a, n, at) +% tt.Tree.uses(x, n, at) +% tt.Tree.uses(y, n, at),
     refl(a, x) => tt.Tree.uses(a, n, at) +% tt.Tree.uses(x, n, at),
-    round(z, a, x) => tt.Tree.uses(a, n, at) +% tt.Tree.uses(x, n, at),
+    round(z, a, q, x) => tt.Tree.uses(a, n, at) +% tt.Tree.uses(q, n, at) +% tt.Tree.uses(x, n, at),
     elim(a, x, y, p, h, d) => tt.Tree.uses(a, n, at) +% tt.Tree.uses(x, n, at)
       +% tt.Tree.uses(y, n, at) +% tt.Tree.uses(p, n, at) +% tt.Tree.uses(h, n, at)
       +% tt.Tree.uses(d, n, at),
@@ -719,8 +727,8 @@ fn tt.Tree.small(ref t: tt.Tree, n: i64, d: i64, arms: Bool) -> Bool {
     eqn(a, x, y) => !arms && tt.Tree.small(a, n, d - 1, false) && tt.Tree.small(x, n, d - 1, false)
       && tt.Tree.small(y, n, d - 1, false),
     refl(a, x) => !arms && tt.Tree.small(a, n, d - 1, false) && tt.Tree.small(x, n, d - 1, false),
-    round(z, a, x) => !arms && tt.Tree.small(a, n, d - 1, false)
-      && tt.Tree.small(x, n, d - 1, false),
+    round(z, a, q, x) => !arms && tt.Tree.small(a, n, d - 1, false)
+      && tt.Tree.small(q, n, d - 1, false) && tt.Tree.small(x, n, d - 1, false),
     elim(a, x, y, p, h, e) => !arms && tt.Tree.small(a, n, d - 1, false)
       && tt.Tree.small(x, n, d - 1, false) && tt.Tree.small(y, n, d - 1, false)
       && tt.Tree.small(p, n, d - 1, false) && tt.Tree.small(h, n, d - 1, false)

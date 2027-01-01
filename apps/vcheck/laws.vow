@@ -12,7 +12,7 @@ fn tt.inside(t: tt.Term, n: i64, most: i64) -> Bool {
     def(_, a, v, b) => tt.inside(a, n, most) && tt.inside(v, n, most) && tt.inside(b, n + 1, most),
     eqn(a, x, y) => tt.inside(a, n, most) && tt.inside(x, n, most) && tt.inside(y, n, most),
     refl(a, x) => tt.inside(a, n, most) && tt.inside(x, n, most),
-    round(z, a, x) => tt.inside(a, n, most) && tt.inside(x, n, most),
+    round(z, a, q, x) => tt.inside(a, n, most) && tt.inside(q, n, most) && tt.inside(x, n, most),
     elim(a, x, y, p, h, d) => tt.inside(a, n, most) && tt.inside(x, n, most)
       && tt.inside(y, n, most) && tt.inside(p, n, most) && tt.inside(h, n, most)
       && tt.inside(d, n, most),
@@ -64,8 +64,9 @@ fn tt.shift_none(t: tt.Term, from: i64) -> Eq(tt.Term, tt.shift(t, 0, from), t) 
       ghost let _ = tt.shift_none(x, from);
       auto
     },
-    round(z, a, x) => {
+    round(z, a, q, x) => {
       ghost let _ = tt.shift_none(a, from);
+      ghost let _ = tt.shift_none(q, from);
       ghost let _ = tt.shift_none(x, from);
       auto
     },
@@ -140,8 +141,9 @@ fn tt.shift_twice(
       ghost let _ = tt.shift_twice(x, a1, b1, from, n, most);
       auto
     },
-    round(z, a, x) => {
+    round(z, a, q, x) => {
       ghost let _ = tt.shift_twice(a, a1, b1, from, n, most);
+      ghost let _ = tt.shift_twice(q, a1, b1, from, n, most);
       ghost let _ = tt.shift_twice(x, a1, b1, from, n, most);
       auto
     },
@@ -216,8 +218,9 @@ fn tt.open_shift(
       ghost let _ = tt.open_shift(x, s, n, at, all, most);
       auto
     },
-    round(z, a, x) => {
+    round(z, a, q, x) => {
       ghost let _ = tt.open_shift(a, s, n, at, all, most);
+      ghost let _ = tt.open_shift(q, s, n, at, all, most);
       ghost let _ = tt.open_shift(x, s, n, at, all, most);
       auto
     },
@@ -292,8 +295,9 @@ fn tt.shift_inside(
       ghost let _ = tt.shift_inside(x, by, from, n, most);
       auto
     },
-    round(z, a, x) => {
+    round(z, a, q, x) => {
       ghost let _ = tt.shift_inside(a, by, from, n, most);
+      ghost let _ = tt.shift_inside(q, by, from, n, most);
       ghost let _ = tt.shift_inside(x, by, from, n, most);
       auto
     },

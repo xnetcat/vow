@@ -1,0 +1,287 @@
+// Whether a function calls itself only on parts of a parameter (`tt.ends` in rules.vow), as a program over trees.
+import "parts.vow";
+
+type tt.Pieces : Own {
+  param(i: i64),
+  more(n: i64, part: Bool, rest: tt.Pieces),
+} derive (free, clone)
+fn tt.pieces(ref p: tt.Pieces) -> tt.Parts {
+  match p {
+    param(i) => tt.Parts.param(i),
+    more(n, part, rest) => tt.Parts.more(n, part, tt.pieces(rest)),
+  }
+}
+fn tt.Pieces.clone_is(ref p: tt.Pieces) -> Eq(
+  tt.Parts, tt.pieces(tt.Pieces.clone(p)), tt.pieces(p)
+) {
+  match p {
+    param(i) => auto,
+    more(n, part, rest) => {
+      ghost let _ = tt.Pieces.clone_is(rest);
+      auto
+    },
+  }
+}
+fn tt.Pieces.size(ref p: tt.Pieces, i: i64) -> tt.Size {
+  match p {
+    param(j) => if i == j { tt.Size.whole } else { tt.Size.other },
+    more(n, part, rest) => if i < n {
+      if part { tt.Size.part } else { tt.Size.other }
+    } else {
+      tt.Pieces.size(rest, i - n)
+    },
+  }
+}
+fn tt.Pieces.size_is(ref p: tt.Pieces, i: i64) -> Eq(
+  tt.Size, tt.Pieces.size(p, i), tt.size_of(tt.pieces(p), i)
+) {
+  match p {
+    param(j) => auto,
+    more(n, part, rest) => {
+      ghost let _ = tt.Pieces.size_is(rest, i - n);
+      auto
+    },
+  }
+}
+fn tt.Pieces.at(ref p: tt.Pieces, ref t: tt.Tree) -> tt.Size {
+  match t {
+    var(i) => tt.Pieces.size(p, i),
+    _ => tt.Size.other,
+  }
+}
+fn tt.Pieces.at_is(ref p: tt.Pieces, ref t: tt.Tree) -> Eq(
+  tt.Size, tt.Pieces.at(p, t), tt.size_at(tt.pieces(p), tt.of(t))
+) {
+  match t {
+    var(i) => {
+      ghost let _ = tt.Pieces.size_is(p, i);
+      auto
+    },
+    _ => auto,
+  }
+}
+fn tt.Pieces.is_part(ref p: tt.Pieces, ref t: tt.Tree) -> Bool {
+  match tt.Pieces.at(p, t) {
+    part => true,
+    _ => false,
+  }
+}
+fn tt.Pieces.is_part_is(ref p: tt.Pieces, ref t: tt.Tree) -> Eq(
+  Bool, tt.Pieces.is_part(p, t), tt.is_part(tt.pieces(p), tt.of(t))
+) {
+  ghost let _ = tt.Pieces.at_is(p, t);
+  auto
+}
+fn tt.Pieces.has_parts(ref p: tt.Pieces, ref t: tt.Tree) -> Bool {
+  match tt.Pieces.at(p, t) {
+    other => false,
+    _ => true,
+  }
+}
+fn tt.Pieces.has_parts_is(ref p: tt.Pieces, ref t: tt.Tree) -> Eq(
+  Bool, tt.Pieces.has_parts(p, t), tt.has_parts(tt.pieces(p), tt.of(t))
+) {
+  ghost let _ = tt.Pieces.at_is(p, t);
+  auto
+}
+// With `n` more variables.
+fn tt.Pieces.with_more(ref p: tt.Pieces, n: i64, part: Bool) -> tt.Pieces {
+  tt.Pieces.more(n, part, tt.Pieces.clone(p))
+}
+
+fn tt.Tree.falls(
+  ref t: tt.Tree, me: i64, n: i64, on: i64, ref ps: tt.Pieces, have: i64, part: Bool, h: Bool
+) -> Bool {
+  match t {
+    glob(m) => m != me || n <= have,
+    app(f, x) => (tt.Tree.called(f) != me || tt.Tree.count(f) != on || tt.Pieces.is_part(ps, x))
+      && tt.Tree.falls(f, me, n, on, ps, have + 1, false, false)
+      && tt.Tree.falls(x, me, n, on, ps, 0, false, false),
+    pi(_, a, b) => tt.Tree.falls(a, me, n, on, ps, 0, false, false) && {
+      let q = tt.Pieces.with_more(ps, 1, false);
+      let r = tt.Tree.falls(b, me, n, on, q, 0, false, false);
+      tt.Pieces.free(q);
+      r
+    },
+    lam(_, a, b) => tt.Tree.falls(a, me, n, on, ps, 0, false, false) && {
+      let q = tt.Pieces.with_more(ps, 1, false);
+      let r = tt.Tree.falls(b, me, n, on, q, 0, false, false);
+      tt.Pieces.free(q);
+      r
+    },
+    def(_, a, v, b) => tt.Tree.falls(a, me, n, on, ps, 0, false, false)
+      && tt.Tree.falls(v, me, n, on, ps, 0, false, false) && {
+      let q = tt.Pieces.with_more(ps, 1, false);
+      let r = tt.Tree.falls(b, me, n, on, q, 0, false, false);
+      tt.Pieces.free(q);
+      r
+    },
+    eqn(a, x, y) => tt.Tree.falls(a, me, n, on, ps, 0, false, false)
+      && tt.Tree.falls(x, me, n, on, ps, 0, false, false)
+      && tt.Tree.falls(y, me, n, on, ps, 0, false, false),
+    refl(a, x) => tt.Tree.falls(a, me, n, on, ps, 0, false, false)
+      && tt.Tree.falls(x, me, n, on, ps, 0, false, false),
+    round(z, a, q, x) => tt.Tree.falls(a, me, n, on, ps, 0, false, false)
+      && tt.Tree.falls(q, me, n, on, ps, 0, false, false)
+      && tt.Tree.falls(x, me, n, on, ps, 0, false, false),
+    elim(a, x, y, p, e, d) => tt.Tree.falls(a, me, n, on, ps, 0, false, false)
+      && tt.Tree.falls(x, me, n, on, ps, 0, false, false)
+      && tt.Tree.falls(y, me, n, on, ps, 0, false, false)
+      && tt.Tree.falls(p, me, n, on, ps, 0, false, false)
+      && tt.Tree.falls(e, me, n, on, ps, 0, false, false)
+      && tt.Tree.falls(d, me, n, on, ps, 0, false, false),
+    case(e, _, s, a, p, arms) => tt.Tree.falls(s, me, n, on, ps, 0, false, false)
+      && tt.Tree.falls(a, me, n, on, ps, 0, false, false) && {
+      let q = tt.Pieces.with_more(ps, 1, false);
+      let r = tt.Tree.falls(p, me, n, on, q, 0, false, false);
+      tt.Pieces.free(q);
+      r
+    }
+      && tt.Tree.falls(arms, me, n, on, ps, 0, tt.Pieces.has_parts(ps, s), e),
+    arm(_, m, _, b, rest) => (
+      if h {
+        let q = tt.Pieces.more(1, false, tt.Pieces.with_more(ps, m, part));
+        let r = tt.Tree.falls(b, me, n, on, q, 0, false, false);
+        tt.Pieces.free(q);
+        r
+      } else {
+        {
+          let q = tt.Pieces.with_more(ps, m, part);
+          let r = tt.Tree.falls(b, me, n, on, q, 0, false, false);
+          tt.Pieces.free(q);
+          r
+        }
+      }
+    ) && tt.Tree.falls(rest, me, n, on, ps, 0, part, h),
+    _ => true,
+  }
+}
+
+fn tt.Tree.falls_is(
+  ref t: tt.Tree, me: i64, n: i64, on: i64, ref ps: tt.Pieces, qs: tt.Parts, have: i64, part: Bool,
+  part2: Bool, h: Bool, ghost same: Eq(tt.Parts, tt.pieces(ps), qs),
+  ghost same2: Eq(Bool, part, part2)
+) -> Eq(
+  Bool, tt.Tree.falls(t, me, n, on, ps, have, part, h),
+  tt.falls(tt.of(t), me, n, on, qs, have, part2, h)
+) {
+  ghost let _ = tt.Pieces.clone_is(ps);
+  match t {
+    glob(m) => auto,
+    app(f, x) => {
+      ghost let _ = tt.Tree.called_is(f);
+      ghost let _ = tt.Tree.count_is(f);
+      ghost let k: Eq(Bool, tt.Pieces.is_part(ps, x), tt.is_part(qs, tt.of(x))) = {
+        ghost let _ = tt.Pieces.is_part_is(ps, x);
+        auto
+      };
+      ghost let _ = tt.Tree.falls_is(f, me, n, on, ps, qs, have + 1, false, false, false, auto);
+      ghost let _ = tt.Tree.falls_is(x, me, n, on, ps, qs, 0, false, false, false, auto);
+      auto
+    },
+    pi(_, a, b) => {
+      ghost let _ = tt.Tree.falls_is(a, me, n, on, ps, qs, 0, false, false, false, auto);
+      ghost let _ = tt.Tree.falls_is(
+        b, me, n, on, tt.Pieces.with_more(ps, 1, false), tt.Parts.more(1, false, qs), 0, false,
+        false, false, auto
+      );
+      auto
+    },
+    lam(_, a, b) => {
+      ghost let _ = tt.Tree.falls_is(a, me, n, on, ps, qs, 0, false, false, false, auto);
+      ghost let _ = tt.Tree.falls_is(
+        b, me, n, on, tt.Pieces.with_more(ps, 1, false), tt.Parts.more(1, false, qs), 0, false,
+        false, false, auto
+      );
+      auto
+    },
+    def(_, a, v, b) => {
+      ghost let _ = tt.Tree.falls_is(a, me, n, on, ps, qs, 0, false, false, false, auto);
+      ghost let _ = tt.Tree.falls_is(v, me, n, on, ps, qs, 0, false, false, false, auto);
+      ghost let _ = tt.Tree.falls_is(
+        b, me, n, on, tt.Pieces.with_more(ps, 1, false), tt.Parts.more(1, false, qs), 0, false,
+        false, false, auto
+      );
+      auto
+    },
+    eqn(a, x, y) => {
+      ghost let _ = tt.Tree.falls_is(a, me, n, on, ps, qs, 0, false, false, false, auto);
+      ghost let _ = tt.Tree.falls_is(x, me, n, on, ps, qs, 0, false, false, false, auto);
+      ghost let _ = tt.Tree.falls_is(y, me, n, on, ps, qs, 0, false, false, false, auto);
+      auto
+    },
+    refl(a, x) => {
+      ghost let _ = tt.Tree.falls_is(a, me, n, on, ps, qs, 0, false, false, false, auto);
+      ghost let _ = tt.Tree.falls_is(x, me, n, on, ps, qs, 0, false, false, false, auto);
+      auto
+    },
+    round(z, a, q, x) => {
+      ghost let _ = tt.Tree.falls_is(a, me, n, on, ps, qs, 0, false, false, false, auto);
+      ghost let _ = tt.Tree.falls_is(q, me, n, on, ps, qs, 0, false, false, false, auto);
+      ghost let _ = tt.Tree.falls_is(x, me, n, on, ps, qs, 0, false, false, false, auto);
+      auto
+    },
+    elim(a, x, y, p, e, d) => {
+      ghost let _ = tt.Tree.falls_is(a, me, n, on, ps, qs, 0, false, false, false, auto);
+      ghost let _ = tt.Tree.falls_is(x, me, n, on, ps, qs, 0, false, false, false, auto);
+      ghost let _ = tt.Tree.falls_is(y, me, n, on, ps, qs, 0, false, false, false, auto);
+      ghost let _ = tt.Tree.falls_is(p, me, n, on, ps, qs, 0, false, false, false, auto);
+      ghost let _ = tt.Tree.falls_is(e, me, n, on, ps, qs, 0, false, false, false, auto);
+      ghost let _ = tt.Tree.falls_is(d, me, n, on, ps, qs, 0, false, false, false, auto);
+      auto
+    },
+    case(e, _, s, a, p, arms) => {
+      ghost let k: Eq(Bool, tt.Pieces.has_parts(ps, s), tt.has_parts(qs, tt.of(s))) = {
+        ghost let _ = tt.Pieces.has_parts_is(ps, s);
+        auto
+      };
+      ghost let _ = tt.Tree.falls_is(s, me, n, on, ps, qs, 0, false, false, false, auto);
+      ghost let _ = tt.Tree.falls_is(a, me, n, on, ps, qs, 0, false, false, false, auto);
+      ghost let _ = tt.Tree.falls_is(
+        p, me, n, on, tt.Pieces.with_more(ps, 1, false), tt.Parts.more(1, false, qs), 0, false,
+        false, false, auto
+      );
+      ghost let _ = tt.Tree.falls_is(
+        arms, me, n, on, ps, qs, 0, tt.Pieces.has_parts(ps, s), tt.has_parts(qs, tt.of(s)), e, auto
+      );
+      auto
+    },
+    arm(_, m, _, b, rest) => {
+      ghost let _ = tt.Tree.falls_is(
+        b, me, n, on, tt.Pieces.with_more(ps, m, part), tt.Parts.more(m, part2, qs), 0, false,
+        false, false, auto
+      );
+      ghost let _ = tt.Tree.falls_is(
+        b, me, n, on, tt.Pieces.more(1, false, tt.Pieces.with_more(ps, m, part)),
+        tt.Parts.more(1, false, tt.Parts.more(m, part2, qs)), 0, false, false, false, auto
+      );
+      ghost let _ = tt.Tree.falls_is(rest, me, n, on, ps, qs, 0, part, part2, h, auto);
+      match h {
+        true => auto,
+        false => auto,
+      }
+    },
+    _ => auto,
+  }
+}
+
+fn tt.Tree.ends(ref b: tt.Tree, me: i64, n: i64, on: i64) -> Bool {
+  if on < 0 {
+    !tt.Tree.mentions(b, me)
+  } else {
+    let q = tt.Pieces.param(n - 1 - on);
+    let r = on < n && tt.Tree.falls(b, me, n, on, q, 0, false, false);
+    tt.Pieces.free(q);
+    r
+  }
+}
+fn tt.Tree.ends_is(ref b: tt.Tree, me: i64, n: i64, on: i64) -> Eq(
+  Bool, tt.Tree.ends(b, me, n, on), tt.ends(tt.of(b), me, n, on)
+) {
+  ghost let _ = tt.Tree.mentions_is(b, me);
+  ghost let _ = tt.Tree.falls_is(
+    b, me, n, on, tt.Pieces.param(n - 1 - on), tt.Parts.param(n - 1 - on), 0, false, false, false,
+    auto
+  );
+  auto
+}

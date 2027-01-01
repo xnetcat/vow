@@ -809,8 +809,11 @@ impl<'g> Checker<'g> {
         })();
         ctx.pop(ctx.len() - outer);
         r?;
-        if matches!(ends, Rounds::Apart) && !termination::rounds_take_apart(&self.m, vars.len(), body)? {
-            return err(E_ROUNDS, *span, "a round of this loop goes on with more than a part of what the one before had");
+        if matches!(ends, Rounds::Apart) {
+            let Some(part) = termination::rounds_take_apart(&self.m, vars.len(), body)? else {
+                return err(E_ROUNDS, *span, "a round of this loop goes on with more than a part of what the one before had");
+            };
+            self.keep(t, ctx.len(), Reason::Part(u32::try_from(part).unwrap_or(u32::MAX)));
         }
         Ok(ret.clone())
     }
@@ -838,8 +841,14 @@ impl<'g> Checker<'g> {
                     return err(E_INTERNAL, *span, "`continue` outside the scope of its loop");
                 };
                 let less = is_true(I64_LT, &self.m.rebind(&m, args, lift)?, &self.m.shift(&m, since)?);
-                if self.proved(ctx, &less)? != Some(true) {
+                let why = self.why(ctx, &less)?;
+                if matches!(why, Why::Unproved | Why::NoFact) {
                     return self.unproved(E_ROUNDS, *span, "cannot show that the measure of the loop gets smaller here");
+                }
+                if self.m.g.reasons.is_some() {
+                    if let Some(reason) = self.found(ctx, &less, why, *span)? {
+                        self.keep(t, ctx.len(), reason);
+                    }
                 }
                 Ok(())
             }

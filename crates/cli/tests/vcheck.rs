@@ -684,13 +684,23 @@ fn each_condition_on_a_statement_is_needed() {
     let text = include_str!("vcheck/forged.txt");
     let rules = std::fs::read_to_string(repo("apps/vcheck/rules.vow")).expect("rules");
     let bad: BTreeSet<String> = text.lines().filter_map(|l| Some(format!("bad{}", l.strip_prefix("fn bad")?.split('(').next()?))).collect();
-    let cases: [(&str, &str, &[&str]); 7] = [
+    let cases: [(&str, &str, &[&str]); 12] = [
         ("|| !proof && tt.Def.is_proc(", "|| tt.Def.is_proc(", &["bad_proc_in_proof"]),
         ("!proof && !(k == tt.Mark.erased) && tt.is_sort(s)", "!proof && tt.is_sort(s)", &["bad_statement_for_proof"]),
         ("tt.fine(t, 0) && tt.in_place(t, out) }", "tt.fine(t, 0) }", &["bad_alias"]),
-        ("round(n, b, c) => !proof && ", "round(n, b, c) => ", &["bad_round_in_proof"]),
+        ("round(n, b, m, c) => !proof && ", "round(n, b, m, c) => ", &["bad_round_in_proof"]),
         (" && tt.turns(c, n)", "", &["bad_round_ends", "bad_round_goes_on"]),
-        ("tt.all_end(l, b, tt.size(l)) && ", "", &["bad_ends_calls"]),
+        ("\n          && tt.reason(c, n, m)\n", "\n", &["bad_round_part", "bad_round_part_none", "bad_round_reason"]),
+        (
+            "    lam(_, _, _) => tt.onward(\n      tt.shift(a, n, 0), n, tt.shift(tt.peeled(m, n), n, n), tt.shift(tt.peeled(m, n), n, 0)\n    ),\n",
+            "",
+            &["bad_round_by_plain"],
+        ),
+        ("tt.says_why(m) && ", "", &["bad_ends_round"]),
+        (" == tt.Sure.yes && tt.all_end(l, b, tt.size(l)),", " == tt.Sure.yes,", &["bad_lasts_calls"]),
+        // The first is that of a `proc` without a measure.
+        ("&& tt.is_effect(tt.after(ty, n))\n        && tt.holds(\n          l, q,", "&& tt.holds(\n          l, q,", &["bad_lasts_value"]),
+        ("tt.all_end(l, b, tt.size(l)) && ", "", &["bad_ends_calls", "bad_ends_round"]),
         (
             "tt.all_end(l, b, tt.size(l)) && tt.ends(b, tt.size(l), n, on)",
             "tt.all_end(l, b, tt.size(l))",

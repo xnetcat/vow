@@ -334,7 +334,7 @@ fn tt.Tree.mentions(ref t: tt.Tree, n: i64) -> Bool {
     def(_, a, v, b) => tt.Tree.mentions(a, n) || tt.Tree.mentions(v, n) || tt.Tree.mentions(b, n),
     eqn(a, x, y) => tt.Tree.mentions(a, n) || tt.Tree.mentions(x, n) || tt.Tree.mentions(y, n),
     refl(a, x) => tt.Tree.mentions(a, n) || tt.Tree.mentions(x, n),
-    round(z, a, x) => tt.Tree.mentions(a, n) || tt.Tree.mentions(x, n),
+    round(z, a, q, x) => tt.Tree.mentions(a, n) || tt.Tree.mentions(q, n) || tt.Tree.mentions(x, n),
     elim(a, x, y, p, h, d) => tt.Tree.mentions(a, n) || tt.Tree.mentions(x, n)
       || tt.Tree.mentions(y, n) || tt.Tree.mentions(p, n) || tt.Tree.mentions(h, n)
       || tt.Tree.mentions(d, n),
@@ -381,8 +381,9 @@ fn tt.Tree.mentions_is(ref t: tt.Tree, n: i64) -> Eq(
       ghost let _ = tt.Tree.mentions_is(x, n);
       auto
     },
-    round(z, a, x) => {
+    round(z, a, q, x) => {
       ghost let _ = tt.Tree.mentions_is(a, n);
+      ghost let _ = tt.Tree.mentions_is(q, n);
       ghost let _ = tt.Tree.mentions_is(x, n);
       auto
     },

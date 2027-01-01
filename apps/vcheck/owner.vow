@@ -98,6 +98,7 @@ fn tt.Entry.says(ref d: tt.Entry) -> ref tt.Tree {
     data(ty, _, _) => ty,
     ctor(ty, _, _, _) => ty,
     acts(ty, _, _, _, _) => ty,
+    lasts(ty, _, _, _) => ty,
   }
 }
 fn tt.Entry.says_is(ref d: tt.Entry, ghost u: tt.Def, ghost is: Eq(tt.Def, tt.def_of(d), u)) -> Eq(
@@ -236,7 +237,7 @@ fn tt.Env.callee(ref e: tt.Env, ref g: tt.Near, ref f: tt.Tree) -> ref(e, g, f) 
     app(h, _) => tt.Env.callee(e, g, h),
     glob(n) => tt.Entry.says(tt.Env.at(e, n)),
     var(i) => tt.Near.kind(g, i),
-    round(_, a, _) => a,
+    round(_, a, _, _) => a,
     _ => tt.Tree.done,
   }
 }
@@ -1117,7 +1118,7 @@ fn tt.Env.arrow_in(
       },
     },
     alien(_) => tt.Truly.is(true, auto),
-    round(_, _, _) => tt.Truly.is(true, auto),
+    round(_, _, _, _) => tt.Truly.is(true, auto),
     _ => tt.Truly.is(false, auto),
   }
 }
@@ -1174,6 +1175,9 @@ fn tt.Env.plain(
       is(v, ok) => tt.Truly.is(v, auto),
     },
     acts(ty, _, _, _, _) => match tt.Env.gives_value(e, false, ty) {
+      is(v, ok) => tt.Truly.is(v, auto),
+    },
+    lasts(ty, _, _, _) => match tt.Env.gives_value(e, false, ty) {
       is(v, ok) => tt.Truly.is(v, auto),
     },
     _ => tt.Truly.is(true, auto),
@@ -1360,6 +1364,7 @@ fn tt.Entry.arity(ref d: tt.Entry) -> i64 {
     fun(_, _, n, _) => n,
     falls(_, _, n, _) => n,
     acts(_, _, n, _, _) => n,
+    lasts(_, _, n, _) => n,
     _ => 0,
   }
 }
@@ -1721,10 +1726,13 @@ fn tt.Near.strays(
     app(h, _) => match tt.Near.strays(g, h, n, s, m, is, isn) { is(v, ok) => tt.Truly.is(v, auto) },
     var(i) => {
       ghost let _ = tt.Near.role_is(g, i, s, is);
-      ghost let _ = tt.Near.role_is(g, i - 2 - n, s, is);
-      let r = tt.Near.role(g, i);
-      let q = tt.Near.role(g, i - 2 - n);
-      tt.Truly.is(r == tt.Role.again && q == tt.Role.other, auto)
+      match tt.Near.role(g, i) with h {
+        again(all) => {
+          ghost let _ = tt.Near.role_is(g, i + all - n, s, is);
+          tt.Truly.is(tt.Near.role(g, i + all - n) == tt.Role.other, auto)
+        },
+        _ => tt.Truly.is(false, auto),
+      }
     },
     _ => tt.Truly.is(false, auto),
   }
@@ -1935,7 +1943,7 @@ fn tt.unless(
 fn tt.Tree.is_round(ref f: tt.Tree) -> Bool {
   match f {
     app(h, _) => tt.Tree.is_round(h),
-    round(_, _, _) => true,
+    round(_, _, _, _) => true,
     _ => false,
   }
 }
@@ -2013,8 +2021,8 @@ fn tt.Env.use(
       ghost let _ = tt.Near.role_is(g, i, s, is);
       tt.Usely.is(tt.stood(tt.Near.role(g, i), at), auto)
     },
-    round(n, _, b) => match tt.Env.use(
-      e, g, b, tt.At.turn(n, tt.At.flags(at)), tt.Tree.done, s, is
+    round(n, _, _, b) => match tt.Env.use(
+      e, g, b, tt.At.vars(n, n, tt.At.flags(at)), tt.Tree.done, s, is
     ) { is(u, ok) => tt.Usely.is(tt.rounds_use(lent, u), tt.rounds_as(ok, lent)) },
     lam(_, a, b) => match tt.Near.param(g, tt.At.role(at), a, s, is) {
       is(i, ok) => match tt.Env.use(
@@ -2635,6 +2643,7 @@ fn tt.Entry.named(ref d: tt.Entry, all: i64) -> i64 {
     fun(_, _, n, _) => n,
     falls(_, _, n, _) => n,
     acts(_, _, n, _, _) => if n < 0 { all } else { n },
+    lasts(_, _, n, _) => if n < 0 { all } else { n },
     _ => all,
   }
 }
@@ -3090,7 +3099,7 @@ fn tt.Env.owns(
       _ => tt.Weighed.is(tt.Sure.no, g, auto, is),
     },
     alien(_) => tt.Weighed.is(tt.Sure.unknown, g, auto, is),
-    round(n, _, b) => match tt.Env.owns(
+    round(n, _, _, b) => match tt.Env.owns(
       e, g, b, tt.At.params(n +% 2, false), false, tt.Tree.done, s, is
     ) {
       is(v, g, ok, is) => tt.Weighed.is(

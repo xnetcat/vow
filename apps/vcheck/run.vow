@@ -33,7 +33,9 @@ fn tt.Tree.rests(ref t: tt.Tree, ref levels: vec.Vec(i64)) -> i64 {
       tt.Tree.rests(a, levels), std.max(tt.Tree.rests(x, levels), tt.Tree.rests(y, levels))
     ),
     refl(a, x) => std.max(tt.Tree.rests(a, levels), tt.Tree.rests(x, levels)),
-    round(z, a, x) => std.max(tt.Tree.rests(a, levels), tt.Tree.rests(x, levels)),
+    round(z, a, q, x) => std.max(
+      std.max(tt.Tree.rests(a, levels), tt.Tree.rests(x, levels)), tt.Tree.rests(q, levels)
+    ),
     elim(a, x, y, p, h, d) => std.max(
       std.max(
         tt.Tree.rests(a, levels), std.max(tt.Tree.rests(x, levels), tt.Tree.rests(y, levels))
@@ -64,6 +66,9 @@ fn tt.Entry.rests(ref d: tt.Entry, ref levels: vec.Vec(i64)) -> i64 {
     data(ty, _, _) => tt.Tree.rests(ty, levels),
     ctor(ty, _, _, _) => tt.Tree.rests(ty, levels),
     acts(ty, b, _, _, _) => std.max(tt.Tree.rests(ty, levels), tt.Tree.rests(b, levels)),
+    lasts(ty, b, _, m) => std.max(
+      tt.Tree.rests(ty, levels), std.max(tt.Tree.rests(b, levels), tt.Tree.rests(m, levels))
+    ),
   }
 }
 fn tt.Entry.only_type(d: tt.Entry) -> tt.Entry {
@@ -87,6 +92,11 @@ fn tt.Entry.only_type(d: tt.Entry) -> tt.Entry {
       tt.Tree.free(b);
       tt.Entry.given(ty, tt.Body.acts(n, ends))
     },
+    lasts(ty, b, n, m) => {
+      tt.Tree.free(b);
+      tt.Tree.free(m);
+      tt.Entry.given(ty, tt.Body.acts(n, true))
+    },
   }
 }
 
@@ -99,8 +109,6 @@ fn tt.how(k: i64) -> Str {
     "floating-point numbers"
   } else if k == 15 {
     "`auto`"
-  } else if k == 16 {
-    "a loop that says it ends"
   } else if k == 32 {
     "that it goes on only in a loop that says `forever`"
   } else if k == 33 {
@@ -375,9 +383,9 @@ fn tt.Run.unread(r: tt.Run) -> tt.Run {
           out(e, _, _) => e,
         }
       };
-      let names(texts, number, bare) = n;
+      let names(texts, number) = n;
       let name = tt.numbered(number, k, 0);
-      let n = tt.Names.names(texts, tt.forget(number, k, 0), bare);
+      let n = tt.Names.names(texts, tt.forget(number, k, 0));
       tt.Run.note(tt.Run.run(e, n, who, levels, counts, out), name, 0, 2, "cannot be read")
     },
   }
@@ -467,7 +475,13 @@ proc main() -> i64 {
           io.eprint_line($"vcheck: cannot read {path}");
           2
         },
-        ok(s) => {
+        ok(s) => if 0 <= tt.other_version(s) {
+          io.eprint_line(
+            $"vcheck: {path} has version {tt.other_version(s)} of the format, and this program reads version 5; write it again with `vow core`",
+          );
+          Str.drop(s);
+          2
+        } else {
           let report(out, counts, ok) = tt.report(s);
           Str.drop(s);
           if !quiet {

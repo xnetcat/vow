@@ -68,7 +68,8 @@ fn tt.small(t: tt.Term, n: i64, d: i64, arms: Bool) -> Bool {
     eqn(a, x, y) => !arms && tt.small(a, n, d - 1, false) && tt.small(x, n, d - 1, false)
       && tt.small(y, n, d - 1, false),
     refl(a, x) => !arms && tt.small(a, n, d - 1, false) && tt.small(x, n, d - 1, false),
-    round(_, a, x) => !arms && tt.small(a, n, d - 1, false) && tt.small(x, n, d - 1, false),
+    round(_, a, q, x) => !arms && tt.small(a, n, d - 1, false) && tt.small(q, n, d - 1, false)
+      && tt.small(x, n, d - 1, false),
     elim(a, x, y, p, h, e) => !arms && tt.small(a, n, d - 1, false) && tt.small(x, n, d - 1, false)
       && tt.small(y, n, d - 1, false) && tt.small(p, n, d - 1, false)
       && tt.small(h, n, d - 1, false) && tt.small(e, n, d - 1, false),
@@ -575,15 +576,147 @@ fn tt.picked(g: tt.Scope, vs: tt.Picks) -> tt.Lits {
   }
 }
 
-// What a loop with the type `a`, `(variables) -> proc(r)`, hands to its body: itself as `continue`, and `break`, which gives the value of the
-// loop (6.6). So a round that ends with `continue` is a call at the end of a proc, and nothing is left to do after it.
-fn tt.rounds(a: tt.Term, r: tt.Term) -> tt.Term {
-  tt.Term.pi(
-    tt.Mark.many, a,
-    tt.Term.pi(
-      tt.Mark.many, tt.Term.pi(tt.Mark.owned, tt.up(r, 1), tt.effect(tt.up(r, 2))), tt.up(a, 2)
+// ----- Recursion that ends (6.5) -----
+
+// Which variables are parts of the parameter that a function recurses on: at first none, and the variable `i` is the parameter; then `n`
+// more, which are parts of it or not.
+type tt.Parts { param(i: i64), more(n: i64, part: Bool, rest: tt.Parts) }
+type tt.Size { other, whole, part } derive (eq)
+
+fn tt.size_of(ps: tt.Parts, i: i64) -> tt.Size {
+  match ps {
+    param(j) => if i == j { tt.Size.whole } else { tt.Size.other },
+    more(n, part, rest) => if i < n {
+      if part { tt.Size.part } else { tt.Size.other }
+    } else {
+      tt.size_of(rest, i - n)
+    },
+  }
+}
+fn tt.size_at(ps: tt.Parts, t: tt.Term) -> tt.Size {
+  match t {
+    var(i) => tt.size_of(ps, i),
+    _ => tt.Size.other,
+  }
+}
+
+// Whether `t` is a part of the parameter, and whether the fields of `t` are parts of it.
+fn tt.is_part(ps: tt.Parts, t: tt.Term) -> Bool {
+  match tt.size_at(ps, t) {
+    part => true,
+    _ => false,
+  }
+}
+fn tt.has_parts(ps: tt.Parts, t: tt.Term) -> Bool {
+  match tt.size_at(ps, t) {
+    other => false,
+    _ => true,
+  }
+}
+
+// Whether each call of the function `me` in `t` has all `n` arguments, and that number `on` is a part of the parameter `on`. `have` is how
+// many arguments `t` itself has. Of arms: whether their fields are parts, and whether they get an equation.
+fn tt.falls(
+  t: tt.Term, me: i64, n: i64, on: i64, ps: tt.Parts, have: i64, part: Bool, h: Bool
+) -> Bool {
+  match t {
+    glob(m) => m != me || n <= have,
+    app(f, x) => tt.falls(f, me, n, on, ps, have + 1, false, false)
+      && tt.falls(x, me, n, on, ps, 0, false, false)
+      && (tt.called(f) != me || tt.count(f) != on || tt.is_part(ps, x)),
+    pi(_, a, b) => tt.falls(a, me, n, on, ps, 0, false, false)
+      && tt.falls(b, me, n, on, tt.Parts.more(1, false, ps), 0, false, false),
+    lam(_, a, b) => tt.falls(a, me, n, on, ps, 0, false, false)
+      && tt.falls(b, me, n, on, tt.Parts.more(1, false, ps), 0, false, false),
+    def(_, a, v, b) => tt.falls(a, me, n, on, ps, 0, false, false)
+      && tt.falls(v, me, n, on, ps, 0, false, false)
+      && tt.falls(b, me, n, on, tt.Parts.more(1, false, ps), 0, false, false),
+    eqn(a, x, y) => tt.falls(a, me, n, on, ps, 0, false, false)
+      && tt.falls(x, me, n, on, ps, 0, false, false) && tt.falls(y, me, n, on, ps, 0, false, false),
+    refl(a, x) => tt.falls(a, me, n, on, ps, 0, false, false)
+      && tt.falls(x, me, n, on, ps, 0, false, false),
+    round(_, a, q, x) => tt.falls(a, me, n, on, ps, 0, false, false)
+      && tt.falls(q, me, n, on, ps, 0, false, false) && tt.falls(x, me, n, on, ps, 0, false, false),
+    elim(a, x, y, p, e, d) => tt.falls(a, me, n, on, ps, 0, false, false)
+      && tt.falls(x, me, n, on, ps, 0, false, false) && tt.falls(y, me, n, on, ps, 0, false, false)
+      && tt.falls(p, me, n, on, ps, 0, false, false) && tt.falls(e, me, n, on, ps, 0, false, false)
+      && tt.falls(d, me, n, on, ps, 0, false, false),
+    case(e, _, s, a, p, arms) => tt.falls(s, me, n, on, ps, 0, false, false)
+      && tt.falls(a, me, n, on, ps, 0, false, false)
+      && tt.falls(p, me, n, on, tt.Parts.more(1, false, ps), 0, false, false)
+      && tt.falls(arms, me, n, on, ps, 0, tt.has_parts(ps, s), e),
+    arm(_, m, b, rest) => tt.falls(
+      b, me, n, on,
+      if h {
+        tt.Parts.more(1, false, tt.Parts.more(m, part, ps))
+      } else {
+        tt.Parts.more(m, part, ps)
+      },
+      0, false, false
+    ) && tt.falls(rest, me, n, on, ps, 0, part, h),
+    _ => true,
+  }
+}
+
+// Whether the function `me` with this body ends: it does not call itself, or on parts of the parameter `on`.
+fn tt.ends(b: tt.Term, me: i64, n: i64, on: i64) -> Bool {
+  if on < 0 {
+    !tt.mentions(b, me)
+  } else {
+    on < n && tt.falls(b, me, n, on, tt.Parts.param(n - 1 - on), 0, false, false)
+  }
+}
+
+// `x < y` and `x <= y` as types.
+fn tt.less(x: tt.Term, y: tt.Term) -> tt.Term {
+  tt.Term.eqn(tt.bool(), tt.Term.app(tt.Term.app(tt.Term.glob(16), x), y), tt.truth(true))
+}
+fn tt.upto(x: tt.Term, y: tt.Term) -> tt.Term {
+  tt.Term.eqn(tt.bool(), tt.Term.app(tt.Term.app(tt.Term.glob(17), x), y), tt.truth(true))
+}
+// `(x) -> a -> R(x)` for `ty`, which is `(x) -> R(x)`: the type of a body that is handed its function.
+fn tt.handed(ty: tt.Term, n: i64, a: tt.Term) -> tt.Term {
+  let end = tt.Term.pi(tt.Mark.many, a, tt.shift(ty, 1, 0));
+  match ty {
+    pi(k, x, c) => if n <= 0 { end } else { tt.Term.pi(k, x, tt.handed(c, n - 1, a)) },
+    _ => end,
+  }
+}
+// ----- Loops (6.6) -----
+
+// `m` without its first `n` lambdas.
+fn tt.peeled(m: tt.Term, n: i64) -> tt.Term {
+  match m {
+    lam(_, _, b) => if n <= 0 { m } else { tt.peeled(b, n - 1) },
+    _ => m,
+  }
+}
+// `(y) -> m(y) < now -> R(y)` for `ty`, which is what is left of `(y) -> R(y)`. `m` and `now` stand in the scope of `y`.
+fn tt.onward(ty: tt.Term, n: i64, m: tt.Term, now: tt.Term) -> tt.Term {
+  let end = tt.Term.pi(tt.Mark.erased, tt.less(m, now), tt.shift(ty, 1, 0));
+  match ty {
+    pi(k, a, c) => if n <= 0 { end } else { tt.Term.pi(k, a, tt.onward(c, n - 1, m, now)) },
+    _ => end,
+  }
+}
+// The type of `continue` in the body of a loop with the type `a`, `(x) -> proc(r)`, and `n` variables, where it stands behind them. If the loop
+// has the measure `m`, `fn(x) => m(x)`, then it is `(y) -> m(y) < m(x) -> proc(r)`: each `continue` has to say why the measure is less.
+fn tt.goes(a: tt.Term, n: i64, m: tt.Term) -> tt.Term {
+  match m {
+    lam(_, _, _) => tt.onward(
+      tt.shift(a, n, 0), n, tt.shift(tt.peeled(m, n), n, n), tt.shift(tt.peeled(m, n), n, 0)
     ),
-  )
+    _ => tt.shift(a, n, 0),
+  }
+}
+// The type of `break` behind `n` variables and `continue`. It gives the value of the loop.
+fn tt.leaves(r: tt.Term, n: i64) -> tt.Term {
+  tt.Term.pi(tt.Mark.owned, tt.up(r, n + 1), tt.effect(tt.up(r, n + 2)))
+}
+// The type of the body of a loop: a function of the variables, of `continue` and of `break`. A round that ends with `continue` is a call at the
+// end of a proc, and nothing is left to do after it.
+fn tt.rounds(a: tt.Term, n: i64, m: tt.Term, r: tt.Term) -> tt.Term {
+  tt.handed(tt.handed(a, n, tt.goes(a, n, m)), n + 1, tt.leaves(r, n))
 }
 // Whether the variable `i` or the one behind it is in `t`.
 fn tt.names_two(t: tt.Term, i: i64) -> Bool {
@@ -595,7 +728,7 @@ fn tt.names_two(t: tt.Term, i: i64) -> Bool {
     def(_, a, v, b) => tt.names_two(a, i) || tt.names_two(v, i) || tt.names_two(b, i + 1),
     eqn(a, x, y) => tt.names_two(a, i) || tt.names_two(x, i) || tt.names_two(y, i),
     refl(a, x) => tt.names_two(a, i) || tt.names_two(x, i),
-    round(_, a, b) => tt.names_two(a, i) || tt.names_two(b, i),
+    round(_, a, q, b) => tt.names_two(a, i) || tt.names_two(q, i) || tt.names_two(b, i),
     elim(a, x, y, p, h, d) => tt.names_two(a, i) || tt.names_two(x, i) || tt.names_two(y, i)
       || tt.names_two(p, i) || tt.names_two(h, i) || tt.names_two(d, i),
     case(h, _, s, a, p, arms) => tt.names_two(s, i) || tt.names_two(a, i) || tt.names_two(p, i + 1)
@@ -613,28 +746,52 @@ fn tt.calls_two(t: tt.Term, i: i64) -> Bool {
   }
 }
 // Whether each path through `t` ends with `break`, which is the variable `i`, or `continue`, the one behind it, and neither is anywhere else
-// (6.6). A path may end in a `match` without arms too. `n`: `t` is a function that begins with so many parameters.
-fn tt.jumps(t: tt.Term, n: i64, i: i64) -> Bool {
+// (6.6). A path may end in a `match` without arms too.
+fn tt.jumps(t: tt.Term, i: i64) -> Bool {
   match t {
-    lam(_, a, b) => 0 < n && !tt.names_two(a, i) && tt.jumps(b, n - 1, i + 1),
-    app(_, _) => n <= 0 && tt.calls_two(t, i),
-    var(_) => n <= 0 && tt.calls_two(t, i),
-    def(_, a, v, b) => n <= 0 && !tt.names_two(a, i) && !tt.names_two(v, i)
-      && tt.jumps(b, 0, i + 1),
-    case(h, _, s, a, p, arms) => n <= 0 && !tt.names_two(s, i) && !tt.names_two(a, i)
-      && !tt.names_two(p, i + 1) && tt.jumps(arms, 0, i + tt.extra(h)),
-    arm(_, m, b, rest) => tt.jumps(b, 0, i + m) && tt.jumps(rest, 0, i),
+    app(_, _) => tt.calls_two(t, i),
+    var(_) => tt.calls_two(t, i),
+    def(_, a, v, b) => !tt.names_two(a, i) && !tt.names_two(v, i) && tt.jumps(b, i + 1),
+    case(h, _, s, a, p, arms) => !tt.names_two(s, i) && !tt.names_two(a, i)
+      && !tt.names_two(p, i + 1) && tt.jumps(arms, i + tt.extra(h)),
+    arm(_, m, b, rest) => tt.jumps(b, i + m) && tt.jumps(rest, i),
     done => true,
     _ => false,
   }
 }
-// The same of `b`, which begins with these two parameters and then with `n` more.
+// The same of `b`, the body of a loop with `n` variables.
 fn tt.turns(b: tt.Term, n: i64) -> Bool {
   match b {
-    lam(_, _, c) => match c {
-      lam(_, _, d) => tt.jumps(d, n, 0),
-      _ => false,
+    lam(_, _, c) => if 0 < n {
+      tt.turns(c, n - 1)
+    } else {
+      match c {
+        lam(_, _, d) => tt.jumps(d, 0),
+        _ => false,
+      }
     },
+    _ => false,
+  }
+}
+// Whether each `continue` in `b`, the body of a loop with `n` variables, goes on with a part of what the variable number `p` is, as a function
+// that calls itself on parts of its parameter `p`, or that there is none if `p` is below 0. `left`: how many of the variables stand before `b`. No declaration has the number -2.
+fn tt.apart(b: tt.Term, left: i64, n: i64, p: i64) -> Bool {
+  match b {
+    lam(_, _, c) => if 0 < left {
+      tt.apart(c, left - 1, n, p)
+    } else {
+      tt.ends(tt.put(c, tt.Term.glob(-2)), -2, n, p)
+    },
+    _ => false,
+  }
+}
+// Whether `m` says something of a loop with the body `b` and `n` variables that is so: nothing, or that it ends because a measure gets smaller, or
+// because each round takes the variable `m` apart. That a measure does is part of the type of the body (`tt.goes`).
+fn tt.reason(b: tt.Term, n: i64, m: tt.Term) -> Bool {
+  match m {
+    own => true,
+    lam(_, _, _) => true,
+    int(p) => tt.apart(b, n, n, p),
     _ => false,
   }
 }
@@ -822,10 +979,10 @@ fn tt.holds(l: tt.Defs, w: tt.Why, proof: Bool, g: tt.Scope, c: tt.Claim) -> Boo
       },
       // `b` is the body, and it may call the loop again. A loop without variables is written here with one of the type `Unit`. What the loop gives may not depend on a variable of it: `r` stands outside.
       round(s, r, p, q) => match t {
-        round(n, b, c) => !proof && tt.is_sort(s) && 0 < n && n == tt.pis(b)
+        round(n, b, m, c) => !proof && tt.is_sort(s) && 0 < n && n == tt.pis(b)
           && tt.Term.eq(tt.after(b, n), tt.effect(tt.up(r, n))) && tt.turns(c, n)
-          && tt.holds(l, p, true, g, tt.Claim.has(b, s))
-          && tt.holds(l, q, proof, g, tt.Claim.has(c, tt.rounds(b, r))) && tt.Term.eq(a, b),
+          && tt.reason(c, n, m) && tt.holds(l, p, true, g, tt.Claim.has(b, s))
+          && tt.holds(l, q, proof, g, tt.Claim.has(c, tt.rounds(b, n, m, r))) && tt.Term.eq(a, b),
         _ => false,
       },
       arm(_, _) => false,
@@ -867,98 +1024,17 @@ fn tt.holds(l: tt.Defs, w: tt.Why, proof: Bool, g: tt.Scope, c: tt.Claim) -> Boo
   }
 }
 
-// ----- Recursion that ends (6.5) -----
+// ----- What ends (5.12) -----
 
-// Which variables are parts of the parameter that a function recurses on: at first none, and the variable `i` is the parameter; then `n`
-// more, which are parts of it or not.
-type tt.Parts { param(i: i64), more(n: i64, part: Bool, rest: tt.Parts) }
-type tt.Size { other, whole, part } derive (eq)
-
-fn tt.size_of(ps: tt.Parts, i: i64) -> tt.Size {
-  match ps {
-    param(j) => if i == j { tt.Size.whole } else { tt.Size.other },
-    more(n, part, rest) => if i < n {
-      if part { tt.Size.part } else { tt.Size.other }
-    } else {
-      tt.size_of(rest, i - n)
-    },
-  }
-}
-fn tt.size_at(ps: tt.Parts, t: tt.Term) -> tt.Size {
-  match t {
-    var(i) => tt.size_of(ps, i),
-    _ => tt.Size.other,
-  }
-}
-
-// Whether `t` is a part of the parameter, and whether the fields of `t` are parts of it.
-fn tt.is_part(ps: tt.Parts, t: tt.Term) -> Bool {
-  match tt.size_at(ps, t) {
-    part => true,
+// Whether `m` is a reason why a loop ends (`tt.reason`).
+fn tt.says_why(m: tt.Term) -> Bool {
+  match m {
+    lam(_, _, _) => true,
+    int(_) => true,
     _ => false,
   }
 }
-fn tt.has_parts(ps: tt.Parts, t: tt.Term) -> Bool {
-  match tt.size_at(ps, t) {
-    other => false,
-    _ => true,
-  }
-}
-
-// Whether each call of the function `me` in `t` has all `n` arguments, and that number `on` is a part of the parameter `on`. `have` is how
-// many arguments `t` itself has. Of arms: whether their fields are parts, and whether they get an equation.
-fn tt.falls(
-  t: tt.Term, me: i64, n: i64, on: i64, ps: tt.Parts, have: i64, part: Bool, h: Bool
-) -> Bool {
-  match t {
-    glob(m) => m != me || n <= have,
-    app(f, x) => tt.falls(f, me, n, on, ps, have + 1, false, false)
-      && tt.falls(x, me, n, on, ps, 0, false, false)
-      && (tt.called(f) != me || tt.count(f) != on || tt.is_part(ps, x)),
-    pi(_, a, b) => tt.falls(a, me, n, on, ps, 0, false, false)
-      && tt.falls(b, me, n, on, tt.Parts.more(1, false, ps), 0, false, false),
-    lam(_, a, b) => tt.falls(a, me, n, on, ps, 0, false, false)
-      && tt.falls(b, me, n, on, tt.Parts.more(1, false, ps), 0, false, false),
-    def(_, a, v, b) => tt.falls(a, me, n, on, ps, 0, false, false)
-      && tt.falls(v, me, n, on, ps, 0, false, false)
-      && tt.falls(b, me, n, on, tt.Parts.more(1, false, ps), 0, false, false),
-    eqn(a, x, y) => tt.falls(a, me, n, on, ps, 0, false, false)
-      && tt.falls(x, me, n, on, ps, 0, false, false) && tt.falls(y, me, n, on, ps, 0, false, false),
-    refl(a, x) => tt.falls(a, me, n, on, ps, 0, false, false)
-      && tt.falls(x, me, n, on, ps, 0, false, false),
-    round(_, a, x) => tt.falls(a, me, n, on, ps, 0, false, false)
-      && tt.falls(x, me, n, on, ps, 0, false, false),
-    elim(a, x, y, p, e, d) => tt.falls(a, me, n, on, ps, 0, false, false)
-      && tt.falls(x, me, n, on, ps, 0, false, false) && tt.falls(y, me, n, on, ps, 0, false, false)
-      && tt.falls(p, me, n, on, ps, 0, false, false) && tt.falls(e, me, n, on, ps, 0, false, false)
-      && tt.falls(d, me, n, on, ps, 0, false, false),
-    case(e, _, s, a, p, arms) => tt.falls(s, me, n, on, ps, 0, false, false)
-      && tt.falls(a, me, n, on, ps, 0, false, false)
-      && tt.falls(p, me, n, on, tt.Parts.more(1, false, ps), 0, false, false)
-      && tt.falls(arms, me, n, on, ps, 0, tt.has_parts(ps, s), e),
-    arm(_, m, b, rest) => tt.falls(
-      b, me, n, on,
-      if h {
-        tt.Parts.more(1, false, tt.Parts.more(m, part, ps))
-      } else {
-        tt.Parts.more(m, part, ps)
-      },
-      0, false, false
-    ) && tt.falls(rest, me, n, on, ps, 0, part, h),
-    _ => true,
-  }
-}
-
-// Whether the function `me` with this body ends: it does not call itself, or on parts of the parameter `on`.
-fn tt.ends(b: tt.Term, me: i64, n: i64, on: i64) -> Bool {
-  if on < 0 {
-    !tt.mentions(b, me)
-  } else {
-    on < n && tt.falls(b, me, n, on, tt.Parts.param(n - 1 - on), 0, false, false)
-  }
-}
-
-// Whether all that is named in `t` ends, leaving out `me`, and there is no loop. What is called is named, or it is a variable: who gave
+// Whether all that is named in `t` ends, leaving out `me`, and each loop in it says why it does. What is called is named, or it is a variable: who gave
 // it a value named it there (5.12).
 fn tt.all_end(l: tt.Defs, t: tt.Term, me: i64) -> Bool {
   match t {
@@ -969,7 +1045,8 @@ fn tt.all_end(l: tt.Defs, t: tt.Term, me: i64) -> Bool {
     def(_, a, v, b) => tt.all_end(l, a, me) && tt.all_end(l, v, me) && tt.all_end(l, b, me),
     eqn(a, x, y) => tt.all_end(l, a, me) && tt.all_end(l, x, me) && tt.all_end(l, y, me),
     refl(a, x) => tt.all_end(l, a, me) && tt.all_end(l, x, me),
-    round(_, _, _) => false,
+    round(_, a, m, b) => tt.says_why(m) && tt.all_end(l, a, me) && tt.all_end(l, m, me)
+      && tt.all_end(l, b, me),
     elim(a, x, y, p, h, d) => tt.all_end(l, a, me) && tt.all_end(l, x, me) && tt.all_end(l, y, me)
       && tt.all_end(l, p, me) && tt.all_end(l, h, me) && tt.all_end(l, d, me),
     case(_, _, s, a, p, arms) => tt.all_end(l, s, me) && tt.all_end(l, a, me)
@@ -981,13 +1058,6 @@ fn tt.all_end(l: tt.Defs, t: tt.Term, me: i64) -> Bool {
 
 // ----- Recursion on a measure (6.5) -----
 
-// `x < y` and `x <= y` as types.
-fn tt.less(x: tt.Term, y: tt.Term) -> tt.Term {
-  tt.Term.eqn(tt.bool(), tt.Term.app(tt.Term.app(tt.Term.glob(16), x), y), tt.truth(true))
-}
-fn tt.upto(x: tt.Term, y: tt.Term) -> tt.Term {
-  tt.Term.eqn(tt.bool(), tt.Term.app(tt.Term.app(tt.Term.glob(17), x), y), tt.truth(true))
-}
 // The type of the function in its own body. For `f : (x) -> R(x)` with the measure `m(x)` it is `(y) -> m(y) < m(x) -> 0 <= m(y) -> R(y)`, so
 // that each call has to say why it ends, wherever it stands. `ty` is what is left of the type of `f`, `m` stands in the scope of `y`, and `now` is
 // the measure of `x` there.
@@ -998,14 +1068,6 @@ fn tt.again(ty: tt.Term, n: i64, m: tt.Term, now: tt.Term) -> tt.Term {
   );
   match ty {
     pi(k, a, c) => if n <= 0 { end } else { tt.Term.pi(k, a, tt.again(c, n - 1, m, now)) },
-    _ => end,
-  }
-}
-// `(x) -> a -> R(x)` for `ty`, which is `(x) -> R(x)`: the type of a body that is handed its function.
-fn tt.handed(ty: tt.Term, n: i64, a: tt.Term) -> tt.Term {
-  let end = tt.Term.pi(tt.Mark.many, a, tt.shift(ty, 1, 0));
-  match ty {
-    pi(k, x, c) => if n <= 0 { end } else { tt.Term.pi(k, x, tt.handed(c, n - 1, a)) },
     _ => end,
   }
 }
@@ -1107,7 +1169,7 @@ fn tt.in_place(t: tt.Term, out: Bool) -> Bool {
     elim(a, x, y, p, h, d) => tt.in_place(a, false) && tt.in_place(x, false)
       && tt.in_place(y, false) && tt.in_place(p, false) && tt.in_place(h, false)
       && tt.in_place(d, false),
-    round(_, a, b) => tt.in_place(a, false) && tt.in_place(b, false),
+    round(_, a, q, b) => tt.in_place(a, false) && tt.in_place(q, false) && tt.in_place(b, false),
     case(_, _, s, a, p, arms) => tt.in_place(s, false) && tt.in_place(a, false)
       && tt.in_place(p, false) && tt.in_place(arms, false),
     arm(_, _, b, rest) => tt.in_place(b, false) && tt.in_place(rest, false),
@@ -1161,6 +1223,21 @@ fn tt.stands(l: tt.Defs, d: tt.Def, w: tt.Proof) -> Bool {
           tt.Defs.more(tt.Def.given(ty, tt.Body.acts(n, ends)), l), tt.closed(ty, b, n), ty, n, n
         ) == tt.Sure.yes
         && (!ends || tt.all_end(l, b, tt.size(l)) && tt.ends(b, tt.size(l), n, on)),
+      // The same of a `proc`, and of what else is in its body.
+      lasts(ty, b, n, m) => tt.is_sort(s) && tt.neat(ty, true)
+        && tt.neat(tt.closed(ty, tt.Term.lam(tt.Mark.many, tt.itself_as(ty, n, m), b), n), false)
+        && tt.holds(l, p, true, tt.Scope.empty, tt.Claim.has(ty, s)) && 0 <= n && n <= tt.pis(ty)
+        && tt.is_effect(tt.after(ty, n))
+        && tt.holds(
+          l, q, false, tt.Scope.empty,
+          tt.Claim.has(
+            tt.closed(ty, tt.Term.lam(tt.Mark.many, tt.itself_as(ty, n, m), b), n),
+            tt.handed(ty, n, tt.itself_as(ty, n, m))
+          ),
+        )
+        && tt.owned_well(
+          l, tt.closed(ty, tt.Term.lam(tt.Mark.many, tt.itself_as(ty, n, m), b), n), ty, n, n + 1
+        ) == tt.Sure.yes && tt.all_end(l, b, tt.size(l)),
       // It is a type because the function stands: `tt.caller` has the type of the variable whose place it takes.
       unfold(ty, of) => match tt.find(l, of) {
         falls(fty, b, n, m) => tt.neat(ty, true) && tt.Term.eq(ty, tt.unfolded(fty, b, n, m, of)),
@@ -1254,6 +1331,7 @@ fn tt.due(l: tt.Defs) -> i64 {
       unfold(_, _) => 0,
       prim(_, _) => 0,
       acts(_, _, _, _, _) => 0,
+      lasts(_, _, _, _) => 0,
       _ => if 0 < tt.due(rest) { tt.due(rest) - 1 } else { 0 },
     },
   }

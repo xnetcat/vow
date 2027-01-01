@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use crate::{Arm, Decl, Ends, FnDecl, FnKind, Link, Mult, Name, Param, Rounds, Run, Sort, Term, TermRef};
 
 /// The first bytes. A change of the format changes the number.
-pub const MAGIC: &[u8] = b"vow-core 4\n";
+pub const MAGIC: &[u8] = b"vow-core 5\n";
 
 /// The most nodes that one declaration is written with, bytes of texts among them. A term can hold the same part many times, and here
 /// each is written out.
@@ -28,6 +28,8 @@ pub enum Reason {
     Term(TermRef),
     /// Of a call of the function itself, in one with a measure: why the measure is less there, and why it is not below 0.
     Falls(Box<[Option<Reason>; 2]>),
+    /// Of a loop: each round goes on with a part of what this variable of it is, 0 for the first.
+    Part(u32),
     /// The term is at several places with as many variables in scope, whose goals have other reasons. Only one could be written.
     Several,
 }
@@ -117,6 +119,20 @@ struct Writer<'r> {
     /// In the body of a function that ends because a measure falls: its name and its parameters. The body is written with one more variable
     /// behind them, which stands for the function.
     falls: Option<(Name, u32)>,
+    /// The variables that are written and are not in the program: how many, and how many of the program stand in front of them. The innermost last.
+    more: Vec<(u32, u32)>,
+    loops: Vec<Around>,
+}
+
+/// A loop that is being written.
+#[derive(Clone, Copy)]
+struct Around {
+    /// The variables of the program in front of its body.
+    scope: u32,
+    /// It has no variables. It is written with one of the type `Unit`.
+    bare: bool,
+    /// It ends because a measure gets smaller.
+    measured: bool,
 }
 
 impl Writer<'_> {
@@ -215,10 +231,14 @@ impl Writer<'_> {
         self.u8(if f.decreases.is_none() { 0 } else { 1 + u8::from(alone) });
         if let Some(m) = &f.decreases {
             self.term(m);
-            self.falls = alone.then(|| (f.name.clone(), self.scope));
+            if alone {
+                self.falls = Some((f.name.clone(), self.scope));
+                self.more.push((1, self.scope));
+            }
         }
         self.term(&f.body);
         self.falls = None;
+        self.more.clear();
         self.scope = outside;
     }
 
@@ -297,10 +317,8 @@ impl Writer<'_> {
 
     /// The variable `idx`, where it is written.
     fn place(&self, idx: u32) -> u32 {
-        match &self.falls {
-            Some((_, n)) if idx >= self.scope - n.min(&self.scope) => idx.saturating_add(1),
-            _ => idx,
-        }
+        let before = self.scope.saturating_sub(idx).saturating_sub(1);
+        self.more.iter().rev().take_while(|(_, scope)| before < *scope).fold(idx, |i, (n, _)| i.saturating_add(*n))
     }
 
     /// A plan, whose first bytes name the variables that it takes its facts from: how many, and for each its kind and its number.
@@ -336,7 +354,9 @@ impl Writer<'_> {
         self.nodes += args.len() + 2;
         (0..args.len() + 2).for_each(|_| self.u8(6));
         self.u8(0);
-        self.u32(self.scope - n.min(self.scope));
+        // It stands right behind the parameters, in front of what loops add.
+        let added: u32 = self.more.iter().skip(1).map(|(n, _)| n).sum();
+        self.u32(self.scope.saturating_sub(n).saturating_add(added));
         args.reverse();
         self.all(&args[..args.len() - rest]);
         self.reason(less);
@@ -351,7 +371,7 @@ impl Writer<'_> {
             self.u8(15);
         }
         match reason {
-            None | Some(Reason::Falls(_) | Reason::Several) => self.u8(0),
+            None | Some(Reason::Falls(_) | Reason::Part(_) | Reason::Several) => self.u8(0),
             Some(Reason::Equal) => self.u8(1),
             Some(Reason::Facts { form, facts, certificate, plan }) => {
                 self.nodes += facts.len() + certificate.len() + plan.as_ref().map_or(0, Vec::len);
@@ -370,6 +390,11 @@ impl Writer<'_> {
             }
             Some(Reason::Term(t)) => self.term(t),
         }
+    }
+
+    fn global(&mut self, name: &str) {
+        self.u8(1);
+        self.name(name);
     }
 
     fn all(&mut self, ts: &[&TermRef]) {
@@ -478,7 +503,14 @@ impl Writer<'_> {
             Term::Auto { .. } => self.reason(self.reasons.and_then(|r| r.get(&(address(t), self.scope)))),
             Term::Loop { vars, ret, ends, body, .. } => {
                 self.u8(16);
-                self.len(vars.len());
+                let bare = vars.is_empty();
+                self.len(vars.len().max(1));
+                if bare {
+                    self.mark(Mult::Many);
+                    self.name("_");
+                    self.global("Unit");
+                    self.global("Unit.unit");
+                }
                 for (i, v) in vars.iter().enumerate() {
                     self.mark(v.mult);
                     self.name(&v.name);
@@ -486,21 +518,50 @@ impl Writer<'_> {
                     self.term(&v.init);
                 }
                 self.term(ret);
-                self.u8(match ends {
-                    Rounds::Unsaid => 0,
-                    Rounds::By(_) => 1,
-                    Rounds::Apart => 2,
-                    Rounds::Forever => 3,
-                });
-                ends.measure().into_iter().chain([body]).for_each(|t| self.under(vars.len(), t));
+                let inside = self.scope.saturating_add(u32::try_from(vars.len()).unwrap_or(u32::MAX));
+                match ends {
+                    Rounds::Unsaid => self.u8(0),
+                    Rounds::By(m) => {
+                        self.u8(1);
+                        self.more.push((u32::from(bare), inside));
+                        self.under(vars.len(), m);
+                        self.more.pop();
+                    }
+                    Rounds::Apart => {
+                        self.u8(2);
+                        let part = self.reasons.and_then(|r| r.get(&(address(t), self.scope)));
+                        self.u32(if let Some(Reason::Part(p)) = part { *p } else { 0 });
+                    }
+                    Rounds::Forever => self.u8(3),
+                }
+                // `continue` and `break` are two more variables behind those of the loop.
+                self.more.push((2 + u32::from(bare), inside));
+                self.loops.push(Around { scope: inside, bare, measured: matches!(ends, Rounds::By(_)) });
+                self.under(vars.len(), body);
+                self.loops.pop();
+                self.more.pop();
             }
             Term::Continue { args, .. } => {
-                self.u8(17);
-                self.len(args.len());
+                let Some(around) = self.loops.last().copied() else { return self.u8(21) };
+                let calls = args.len() + usize::from(around.bare) + usize::from(around.measured);
+                self.nodes += calls;
+                (0..calls).for_each(|_| self.u8(6));
+                self.u8(0);
+                self.u32(1 + self.scope.saturating_sub(around.scope));
+                if around.bare {
+                    self.global("Unit.unit");
+                }
                 args.iter().for_each(|a| self.term(a));
+                if around.measured {
+                    self.reason(self.reasons.and_then(|r| r.get(&(address(t), self.scope))));
+                }
             }
             Term::Break { value, .. } => {
-                self.u8(18);
+                let Some(around) = self.loops.last().copied() else { return self.u8(21) };
+                self.nodes += 1;
+                self.u8(6);
+                self.u8(0);
+                self.u32(self.scope.saturating_sub(around.scope));
                 self.term(value);
             }
             Term::Field { scrut, field, .. } => {
@@ -526,13 +587,13 @@ mod tests {
         Decl::Data(DataDecl { name: name.into(), params, sort: Sort::Type(0), ctors: Vec::new(), ends: Vec::new(), span: Span::NONE })
     }
 
-    /// The fourth version of the format, byte by byte: a reader that somebody wrote must not find another one under the same number.
+    /// The fifth version of the format, byte by byte: a reader that somebody wrote must not find another one under the same number.
     #[test]
-    fn version_4() {
+    fn version_5() {
         let sort: TermRef = Rc::new(Term::Type { level: 7, span: Span::NONE });
         let (bytes, left_out) = write(&[axiom("D", sort)], &Reasons::new());
         assert!(left_out.is_empty());
-        let mut want = b"vow-core 4\n".to_vec();
+        let mut want = b"vow-core 5\n".to_vec();
         // Two names: `D` and `p`.
         want.extend([2, 0, 0, 0, 1, 0, 0, 0, b'D', 1, 0, 0, 0, b'p']);
         // One declaration, and its length.
@@ -605,7 +666,7 @@ mod tests {
         let d = decl(lam(lam(auto.clone())));
         let (bytes, _) = write([&d], &reasons);
         // The names `D` and `p`, one declaration, an axiom with the name `D`.
-        let mut want = b"vow-core 4\n".to_vec();
+        let mut want = b"vow-core 5\n".to_vec();
         want.extend([2, 0, 0, 0, 1, 0, 0, 0, b'D', 1, 0, 0, 0, b'p', 1, 0, 0, 0, 38, 0, 0, 0, 3, 0, 0, 0, 0]);
         want.extend([5, 1, 1, 0, 0, 0, 15, 1]);
         want.extend([5, 1, 1, 0, 0, 0, 15, 2, 3, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 1, 1]);

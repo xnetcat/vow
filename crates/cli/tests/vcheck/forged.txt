@@ -412,60 +412,121 @@ fn bad_alias() -> x.alias(
   tt.Why.app(tt.Mark.many, tt.Term.own, tt.Term.sort(0), tt.Why.glob, tt.Why.low(tt.Why.glob))
 ) { auto }
 
-// `loop (x: i64) -> i64 { b }` with `n` for the number of its variables; `b` sees `continue`, `break` and `x`.
-fn x.round(n: i64, b: tt.Term, w: tt.Why, proof: Bool) -> Bool {
+// `loop (x: i64) -> i64 { b }` with `n` for the number of its variables and `m` for why it ends; `b` sees `x`, `continue` and `break`. `go` is the
+// type that the body gives `continue`, and `gw` why it is one.
+fn x.round_as(
+  n: i64, m: tt.Term, go: tt.Term, gs: tt.Term, gw: tt.Why, b: tt.Term, w: tt.Why, proof: Bool
+) -> Bool {
   let z = tt.Term.sort(0);
   let i = tt.i64();
   let e = tt.effect(i);
-  let a = x.proc_type();
   let ew = tt.Why.app(tt.Mark.many, tt.Term.own, z, tt.Why.glob, tt.Why.low(tt.Why.glob));
-  let aw = tt.Why.pi(z, z, tt.Why.glob, ew);
   let stop = tt.Term.pi(tt.Mark.owned, i, e);
   tt.holds(
     x.first(),
     tt.Why.round(
-      z, i, aw,
+      z, i, tt.Why.pi(z, z, tt.Why.glob, ew),
       tt.Why.lam(
-        z, tt.Term.pi(tt.Mark.many, stop, a), aw,
+        z, tt.Term.pi(tt.Mark.many, go, tt.Term.pi(tt.Mark.many, stop, e)), tt.Why.glob,
         tt.Why.lam(
-          z, a, tt.Why.pi(tt.Term.own, z, tt.Why.low(tt.Why.glob), ew),
-          tt.Why.lam(z, e, tt.Why.glob, w)
+          gs, tt.Term.pi(tt.Mark.many, stop, e), gw,
+          tt.Why.lam(z, e, tt.Why.pi(tt.Term.own, z, tt.Why.low(tt.Why.glob), ew), w)
         )
       )
     ),
     proof, tt.Scope.empty,
     tt.Claim.has(
       tt.Term.round(
-        n, a,
+        n, x.proc_type(), m,
         tt.Term.lam(
-          tt.Mark.many, a, tt.Term.lam(tt.Mark.many, stop, tt.Term.lam(tt.Mark.many, i, b))
+          tt.Mark.many, i, tt.Term.lam(tt.Mark.many, go, tt.Term.lam(tt.Mark.many, stop, b))
         )
-      ), a
+      ), x.proc_type()
     )
   )
 }
-fn x.stop(x: tt.Term) -> tt.Term { tt.Term.app(tt.Term.var(1), x) }
+fn x.round_for(n: i64, m: tt.Term, b: tt.Term, w: tt.Why, proof: Bool) -> Bool {
+  let z = tt.Term.sort(0);
+  let e = tt.Why.app(tt.Mark.many, tt.Term.own, z, tt.Why.glob, tt.Why.low(tt.Why.glob));
+  x.round_as(n, m, x.proc_type(), z, tt.Why.pi(z, z, tt.Why.glob, e), b, w, proof)
+}
+fn x.round(n: i64, b: tt.Term, w: tt.Why, proof: Bool) -> Bool {
+  x.round_for(n, tt.Term.own, b, w, proof)
+}
+fn x.stop(x: tt.Term) -> tt.Term { tt.Term.app(tt.Term.var(0), x) }
 fn x.stop_is(w: tt.Why) -> tt.Why {
   tt.Why.app(tt.Mark.owned, tt.i64(), tt.effect(tt.i64()), tt.Why.var, w)
 }
-fn x.next(x: tt.Term) -> tt.Term { tt.Term.app(tt.Term.var(2), x) }
+fn x.next(x: tt.Term) -> tt.Term { tt.Term.app(tt.Term.var(1), x) }
 fn x.next_is(w: tt.Why) -> tt.Why {
   tt.Why.app(tt.Mark.many, tt.i64(), tt.effect(tt.i64()), tt.Why.var, w)
 }
-fn x.round_is() -> x.round(1, x.stop(tt.Term.var(0)), x.stop_is(tt.Why.var), false) { auto }
+fn x.round_is() -> x.round(1, x.stop(tt.Term.var(2)), x.stop_is(tt.Why.var), false) { auto }
 fn x.round_next_is() -> x.round(1, x.next(tt.Term.int(3)), x.next_is(tt.Why.int), false) { auto }
-fn bad_round_in_proof() -> x.round(1, x.stop(tt.Term.var(0)), x.stop_is(tt.Why.var), true) { auto }
-fn bad_round_count() -> x.round(2, x.stop(tt.Term.var(0)), x.stop_is(tt.Why.var), false) { auto }
-fn bad_round_none() -> x.round(0, x.stop(tt.Term.var(0)), x.stop_is(tt.Why.var), false) { auto }
+fn bad_round_in_proof() -> x.round(1, x.stop(tt.Term.var(2)), x.stop_is(tt.Why.var), true) { auto }
+fn bad_round_count() -> x.round(2, x.stop(tt.Term.var(2)), x.stop_is(tt.Why.var), false) { auto }
+fn bad_round_none() -> x.round(0, x.stop(tt.Term.var(2)), x.stop_is(tt.Why.var), false) { auto }
 // A round that ends with neither, one that goes on with a truth value, and one that does something after `continue`.
-fn bad_round_ends() -> x.round(1, tt.Term.var(0), tt.Why.give(tt.i64(), tt.Why.var), false) { auto }
+fn bad_round_ends() -> x.round(1, tt.Term.var(2), tt.Why.give(tt.i64(), tt.Why.var), false) { auto }
 fn bad_round_other() -> x.round(1, x.next(tt.Term.glob(2)), x.next_is(tt.Why.glob), false) { auto }
 fn bad_round_goes_on() -> x.round(
-  1, tt.Term.def(tt.Mark.many, tt.i64(), x.next(tt.Term.int(3)), tt.Term.app(tt.Term.var(2), tt.Term.var(0))),
+  1, tt.Term.def(tt.Mark.many, tt.i64(), x.next(tt.Term.int(3)), tt.Term.app(tt.Term.var(1), tt.Term.var(0))),
   tt.Why.then(
     tt.Term.sort(0), tt.i64(), tt.Why.glob, x.next_is(tt.Why.int),
     tt.Why.app(tt.Mark.owned, tt.i64(), tt.effect(tt.i64()), tt.Why.var, tt.Why.var)
   ), false
+) { auto }
+
+// Why it ends: each round takes its variable apart, which one without `continue` does.
+fn x.round_part_is() -> x.round_for(
+  1, tt.Term.int(0), x.stop(tt.Term.var(2)), x.stop_is(tt.Why.var), false
+) { auto }
+fn bad_round_part() -> x.round_for(
+  1, tt.Term.int(0), x.next(tt.Term.var(2)), x.next_is(tt.Why.var), false
+) { auto }
+fn bad_round_part_none() -> x.round_for(
+  1, tt.Term.int(1), x.stop(tt.Term.var(2)), x.stop_is(tt.Why.var), false
+) { auto }
+fn bad_round_reason() -> x.round_for(
+  1, tt.Term.glob(0), x.stop(tt.Term.var(2)), x.stop_is(tt.Why.var), false
+) { auto }
+// The measure `x`. Here `continue` has to have the type `(y: i64) -> y < x -> proc(i64)`.
+fn x.by() -> tt.Term { tt.Term.lam(tt.Mark.many, tt.i64(), tt.Term.var(0)) }
+fn x.round_by(b: tt.Term, w: tt.Why) -> Bool {
+  let z = tt.Term.sort(0);
+  let y = tt.Term.var(0);
+  let x = tt.Term.var(1);
+  let e = tt.effect(tt.i64());
+  let ew = tt.Why.app(tt.Mark.many, tt.Term.own, z, tt.Why.glob, tt.Why.low(tt.Why.glob));
+  let less = tt.Why.app(
+    tt.Mark.many, tt.i64(), tt.bool(),
+    tt.Why.app(
+      tt.Mark.many, tt.i64(), tt.Term.pi(tt.Mark.many, tt.i64(), tt.bool()), tt.Why.glob, tt.Why.var
+    ), tt.Why.var
+  );
+  x.round_as(
+    1, x.by(),
+    tt.Term.pi(tt.Mark.many, tt.i64(), tt.Term.pi(tt.Mark.erased, tt.less(y, x), e)), z,
+    tt.Why.pi(z, z, tt.Why.glob, tt.Why.pi(z, z, tt.Why.eqn(z, tt.Why.glob, less, tt.Why.glob), ew)),
+    b, w, false
+  )
+}
+fn x.round_by_is() -> x.round_by(x.stop(tt.Term.var(2)), x.stop_is(tt.Why.var)) { auto }
+// One that does not say why the measure is less, one that says it with `refl`, and one that takes `continue` for one that asks for nothing.
+fn bad_round_by_silent() -> x.round_by(x.next(tt.Term.int(3)), x.next_is(tt.Why.int)) { auto }
+fn bad_round_by_refl() -> x.round_by(
+  tt.Term.app(x.next(tt.Term.var(2)), tt.Term.refl(tt.bool(), tt.truth(true))),
+  tt.Why.app(
+    tt.Mark.erased, tt.less(tt.Term.var(2), tt.Term.var(2)), tt.effect(tt.i64()),
+    tt.Why.app(
+      tt.Mark.many, tt.i64(),
+      tt.Term.pi(tt.Mark.erased, tt.less(tt.Term.var(0), tt.Term.var(3)), tt.effect(tt.i64())),
+      tt.Why.var, tt.Why.var
+    ), tt.Why.refl(tt.Term.sort(0), tt.Why.glob, tt.Why.glob)
+  )
+) { auto }
+fn bad_round_by_plain() -> x.round_for(
+  1, x.by(), x.next(tt.Term.int(3)), x.next_is(tt.Why.int), false
 ) { auto }
 
 // `proc q(n: i64) -> i64 { b }` after `p`, and what it says of its end. It has the number 32.
@@ -485,3 +546,93 @@ fn bad_ends_again() -> x.q(tt.Term.app(tt.Term.glob(32), tt.Term.int(1)), x.p_on
 fn bad_ends_falls() -> x.q(tt.Term.app(tt.Term.glob(32), tt.Term.int(1)), x.p_one_is(), 0, true) { auto }
 // Its body gives an `i64` that is there, and not one of another type.
 fn bad_gives_other() -> x.q(tt.Term.glob(2), tt.Why.give(tt.bool(), tt.Why.glob), -1, false) { auto }
+
+// `loop (x: i64 = n) -> i64 { break(x) }`, with `m` for why it ends, as the body of such a proc.
+fn x.q_round(m: tt.Term, ends: Bool) -> Bool {
+  let z = tt.Term.sort(0);
+  let i = tt.i64();
+  let e = tt.effect(i);
+  let a = x.proc_type();
+  let ew = tt.Why.app(tt.Mark.many, tt.Term.own, z, tt.Why.glob, tt.Why.low(tt.Why.glob));
+  let aw = tt.Why.pi(z, z, tt.Why.glob, ew);
+  let stop = tt.Term.pi(tt.Mark.owned, i, e);
+  x.q(
+    tt.Term.app(
+      tt.Term.round(
+        1, a, m,
+        tt.Term.lam(
+          tt.Mark.many, i,
+          tt.Term.lam(tt.Mark.many, a, tt.Term.lam(tt.Mark.many, stop, x.stop(tt.Term.var(2))))
+        )
+      ), tt.Term.var(0)
+    ),
+    tt.Why.app(
+      tt.Mark.many, i, e,
+      tt.Why.round(
+        z, i, aw,
+        tt.Why.lam(
+          z, tt.Term.pi(tt.Mark.many, a, tt.Term.pi(tt.Mark.many, stop, e)), tt.Why.glob,
+          tt.Why.lam(
+            z, tt.Term.pi(tt.Mark.many, stop, e), aw,
+            tt.Why.lam(
+              z, e, tt.Why.pi(tt.Term.own, z, tt.Why.low(tt.Why.glob), ew), x.stop_is(tt.Why.var)
+            )
+          )
+        )
+      ), tt.Why.var
+    ), -1, ends
+  )
+}
+fn x.q_round_is() -> x.q_round(tt.Term.own, false) { auto }
+fn x.q_round_ends_is() -> x.q_round(tt.Term.int(0), true) { auto }
+fn bad_ends_round() -> x.q_round(tt.Term.own, true) { auto }
+
+// `proc q(n: i64) -> i64 ends by n { b }` after `p`. `b` sees `n` and the proc itself, which asks for two proofs more.
+fn x.lasts(ty: tt.Term, tw: tt.Why, b: tt.Term, e: tt.Term, w: tt.Why) -> Bool {
+  let z = tt.Term.sort(0);
+  let n = tt.Term.var(0);
+  let itself = tt.itself_as(ty, 1, n);
+  let bool_ = tt.Term.pi(tt.Mark.many, tt.i64(), tt.bool());
+  let of = tt.Why.app(
+    tt.Mark.many, tt.i64(), tt.bool(),
+    tt.Why.app(tt.Mark.many, tt.i64(), bool_, tt.Why.glob, tt.Why.var), tt.Why.var
+  );
+  let of_0 = tt.Why.app(
+    tt.Mark.many, tt.i64(), tt.bool(),
+    tt.Why.app(tt.Mark.many, tt.i64(), bool_, tt.Why.glob, tt.Why.int), tt.Why.var
+  );
+  let is = fn(x: tt.Why) => tt.Why.eqn(z, tt.Why.glob, x, tt.Why.glob);
+  tt.stands(
+    x.procs(), tt.Def.lasts(ty, b, 1, n),
+    tt.Proof.proof(
+      z, tt.Why.pi(z, z, tt.Why.glob, tw),
+      tt.Why.lam(
+        z, tt.Term.pi(tt.Mark.many, itself, e), tt.Why.glob,
+        tt.Why.lam(
+          z, e,
+          tt.Why.pi(z, z, tt.Why.glob, tt.Why.pi(z, z, is(of), tt.Why.pi(z, z, is(of_0), tw))), w
+        )
+      )
+    )
+  )
+}
+fn x.lasts_proc(b: tt.Term, w: tt.Why) -> Bool {
+  x.lasts(
+    x.proc_type(),
+    tt.Why.app(
+      tt.Mark.many, tt.Term.own, tt.Term.sort(0), tt.Why.glob, tt.Why.low(tt.Why.glob)
+    ), b, tt.effect(tt.i64()), w
+  )
+}
+fn x.lasts_is() -> x.lasts_proc(tt.Term.var(1), x.gives_x()) { auto }
+fn bad_lasts_silent() -> x.lasts_proc(
+  tt.Term.app(tt.Term.var(0), tt.Term.int(1)), x.p_one_is()
+) { auto }
+fn bad_lasts_itself() -> x.lasts_proc(tt.Term.app(tt.Term.glob(32), tt.Term.int(1)), x.p_one_is()) {
+  auto
+}
+fn bad_lasts_calls() -> x.lasts_proc(x.p_one(), x.p_one_is()) { auto }
+// A `fn` is none.
+fn bad_lasts_value() -> x.lasts(
+  tt.Term.pi(tt.Mark.many, tt.i64(), tt.i64()), tt.Why.glob, tt.Term.var(1), tt.i64(), tt.Why.var
+) { auto }

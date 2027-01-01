@@ -1046,7 +1046,8 @@ fn tt.Tree.above(ref t: tt.Tree, k: i64, from: i64) -> Bool {
     eqn(a, x, y) => tt.Tree.above(a, k, from) && tt.Tree.above(x, k, from)
       && tt.Tree.above(y, k, from),
     refl(a, x) => tt.Tree.above(a, k, from) && tt.Tree.above(x, k, from),
-    round(z, a, x) => tt.Tree.above(a, k, from) && tt.Tree.above(x, k, from),
+    round(z, a, q, x) => tt.Tree.above(a, k, from) && tt.Tree.above(q, k, from)
+      && tt.Tree.above(x, k, from),
     elim(a, x, y, p, h, d) => tt.Tree.above(a, k, from) && tt.Tree.above(x, k, from)
       && tt.Tree.above(y, k, from) && tt.Tree.above(p, k, from) && tt.Tree.above(h, k, from)
       && tt.Tree.above(d, k, from),
@@ -1092,8 +1093,9 @@ fn tt.Tree.above_is(ref t: tt.Tree, k: i64, from: i64) -> Eq(
       ghost let _ = tt.Tree.above_is(x, k, from);
       auto
     },
-    round(z, a, x) => {
+    round(z, a, q, x) => {
       ghost let _ = tt.Tree.above_is(a, k, from);
+      ghost let _ = tt.Tree.above_is(q, k, from);
       ghost let _ = tt.Tree.above_is(x, k, from);
       auto
     },
