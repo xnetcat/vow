@@ -444,6 +444,20 @@ proc main() {
     );
 }
 
+/// An operator for numbers between floats: the message has the one that is for them, and for `f32` too.
+#[test]
+fn floats_have_operators_of_their_own() {
+    wrong(
+        "import \"std/f32.vow\";\n",
+        &[
+            ("fn f(a: f32) -> f32 { a + a }", "E2002", "the operators on `f32` end with a dot, such as `+.` and `<.`"),
+            ("fn f(a: f32) -> Bool { a < a }", "E2002", "the operators on `f32` end with a dot"),
+            ("fn f(a: f64) -> f64 { a + a }", "E2002", "the operators on `f64` end with a dot, such as `+.` and `<.`"),
+            ("fn f(a: f64) -> Bool { a < a }", "E2002", "the operators on `f64` end with a dot"),
+        ],
+    );
+}
+
 const MISUSED: &str = r#"import "std/option.vow";
 import "std/vec.vow";
 type Month = i64 where 1 <= self && self <= 12
