@@ -15,7 +15,7 @@ use vow_core::{Assumed, Decl, Diag, FnDecl, Mult, Name, NoFunction, Span};
 use vow_linear::codes::E_CAPTURED;
 
 use crate::check::{level, Checker, Ctx};
-use crate::globals::Kind;
+use crate::globals::{Globals, Kind};
 use crate::pretty::render;
 use crate::value::{vvar, Head, Stuck, StuckArm, Val, V};
 use crate::Env;
@@ -381,7 +381,7 @@ impl Checker<'_> {
                 };
                 let value = given.map(|(v, _)| show(v));
                 let why = given.and_then(|(v, _)| self.what_else(ctx, v, a.what));
-                let d = refused(name, self.ev.g.get(name).and_then(|g| g.decl.as_deref()), *a, value, span, why);
+                let d = refused(self.ev.g, name, self.ev.g.get(name).and_then(|g| g.decl.as_deref()), *a, value, span, why);
                 self.ownership(d);
             } else if itself.iter().chain(&inside).any(|n| !n.is_empty()) {
                 self.claims.push(Claim { of: Wants::Known(a.what), itself, inside, at: span });
@@ -398,9 +398,26 @@ impl Checker<'_> {
     }
 }
 
+/// Whether what `f` assumes of a type because of the place `at` is for something that is kept there, and not for what a call gives.
+fn is_kept(g: &Globals, f: &FnDecl, at: Span) -> bool {
+    let (mut f, mut at) = (f, at);
+    for _ in 0..64 {
+        // A call gives its own type on.
+        let Some((name, i)) = crate::kept::call_around(&f.body, at) else { return false };
+        let Some(next) = g.get(&name).and_then(|g| g.decl.as_deref()).and_then(|d| d.fns().find(|f| f.name == name)) else { return true };
+        match next.params.get(i) {
+            Some(p) if p.mult == Mult::Ghost => {}
+            _ => return true,
+        }
+        let Some(a) = next.assumes.iter().find(|a| a.param as usize == i) else { return false };
+        (f, at) = (next, a.at);
+    }
+    false
+}
+
 /// The type `value` is given at `span` for a parameter of `name` for which the body assumes `a`; or none is, and the function is a value.
 /// `why`: what to do, if `what_else` knows.
-fn refused(name: &str, decl: Option<&Decl>, a: Assumed, value: Option<String>, span: Span, why: Option<&str>) -> Diag {
+fn refused(g: &Globals, name: &str, decl: Option<&Decl>, a: Assumed, value: Option<String>, span: Span, why: Option<&str>) -> Diag {
     let f = decl.and_then(|d| d.fns().find(|f| *f.name == *name));
     let param = f.and_then(|f| f.params.get(a.param as usize)).map_or("_", |p| &p.name);
     let without = match a.what {
@@ -408,6 +425,8 @@ fn refused(name: &str, decl: Option<&Decl>, a: Assumed, value: Option<String>, s
         NoFunction::Inside => format!("where a `{param}` has no function in it"),
     };
     let here = if a.at.file == span.file { format!("the call at {}..{}", a.at.start, a.at.end) } else { format!("a call in `{name}`") };
+    // That is so of a call for what it gives, and of an argument for what is done with it.
+    let does = if f.is_some_and(|f| is_kept(g, f, a.at)) { "keep" } else { "give back" };
     let (msg, hint) = match &value {
         Some(_) => (
             format!("`{name}` is right only {without}, and this may be one"),
@@ -418,7 +437,7 @@ fn refused(name: &str, decl: Option<&Decl>, a: Assumed, value: Option<String>, s
     let d = Diag::new(E_CAPTURED, span, msg);
     let d = value.into_iter().fold(d, |d, v| d.note(format!("given: {param} = {v}")));
     let kept = if a.what == NoFunction::Itself { "what it owns or borrows" } else { "a function that borrows" };
-    d.note(format!("because: {here} may give back {kept}, as a `{param}`")).note(format!("hint: {hint}"))
+    d.note(format!("because: {here} may {does} {kept}, as a `{param}`")).note(format!("hint: {hint}"))
 }
 
 impl Env {
@@ -461,7 +480,15 @@ impl Env {
             let needs = if want.what == NoFunction::Itself { &c.itself } else { &c.inside };
             if let (None, Some(f)) = (needs, at.get(&**name).map(|i| &members[*i])) {
                 let a = Assumed { param, ..want };
-                diags.push(refused(name, Some(&Decl::Fn(f.clone())), a, Some("a type that may be a function".into()), c.at, None));
+                diags.push(refused(
+                    &self.globals,
+                    name,
+                    Some(&Decl::Fn(f.clone())),
+                    a,
+                    Some("a type that may be a function".into()),
+                    c.at,
+                    None,
+                ));
             }
         }
         match &self.ownership {

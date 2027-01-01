@@ -39,7 +39,7 @@ Also trusted:
 - What hands declarations to several threads and collects the verdicts: [below](#several-threads).
 - That the count of an `arc.Arc` ([Threads](THREADS.md#stdarcvow)) is the number of its handles: `crates/lower/src/rt/arc.rs`. With a count that is too low a value would be freed while others read it. The type system sees to it that
   each handle is given back once.
-- The argument on paper that no function which borrows outlives the call that it is given to, behind the type of a generic function or kept in a stored function or by a thread: [`internals/hidden.md`](internals/hidden.md). Both ownership checkers follow it, each with code of its own.
+- The argument on paper that no function which borrows outlives the call that it is given to, behind the type of a generic function or kept in a stored function or by a thread: [`internals/hidden.md`](internals/hidden.md). Both ownership checkers follow it, each with code of its own. They believe of three builtins that they keep no function that is given to them: `fun.call`, `fun.run` and `task.threads`. Of every other builtin and every `extern` they take for granted that it keeps what it gets.
   Of three builtins they believe that the result is an element as it was put in: `Array.get`, `vec.at` and `arc.at`.
 - What gives `vow` its own memory: `crates/cli/src/pool.rs`, and for large blocks the system.
 - The compiler after the checkers: lowering, optimiser and code generators. They are tested against an interpreter with random programs. Optimised code has no bounds

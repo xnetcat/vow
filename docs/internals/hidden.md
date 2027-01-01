@@ -157,38 +157,54 @@ proc keep(f: proc(n: i64) -> i64) -> fun.Proc(i64, i64) {
 `keep(proc(n: i64) => n + Str.len(s))` is wrong, and nothing in the type of `keep` says so. So a declaration has a second list,
 `FnDecl::limits`: which functions may not be given for its parameters. For `keep` that is one that borrows, for `f`.
 
-### Three things about a function
+### What counts about a function
 
-A function value *borrows* as above. Two more things count for a function that takes functions, each for one of its parameters:
+A function value *borrows* as above. Four more things count for a function that takes functions. The first three are each for one of its parameters:
 
 - It *keeps* what it is given there: it stores it, lets a thread have it, or gives it to another function that keeps it.
-- It *lends* there: it gives a function that borrows to the one that it is given, as `lent` does, or one that lends itself.
+- It *lends* there: it gives a function that borrows to the one that it is given, as `lent` does, or to that one a function that lends to it.
+- It *gives a keeper* there: it gives a function that keeps to the one that it is given, as `proc(body) => body(keep)` does.
+- It *brings together* what it is given at two places: `fn(f, k) => k(f)`. It may not get one that borrows or lends at the one and one that keeps or gives a keeper at the other.
 
 `fn lent(k: (f: (n: i64) -> i64) -> i64) -> i64 { let s = Str.from_i64(3); let r = k(fn(n) => Str.len(s) + n); Str.drop(s); r }`
 
-One that borrows or lends may not get to where one is kept, and one that keeps may not get to where something is lent. That is all that can go
-wrong, and we say that two such things *meet*. Parameters are counted over all arrows: of `(a: A) -> (b: B) -> C` `b` is the second. A function with three parameters that was given
-one has what is left. Those from number 64 on are not told apart.
+This is what can go wrong, and we say that two such things *meet*:
+
+| What is given | To what |
+|---|---|
+| a function that borrows | one that keeps what it gets there |
+| a function that keeps what it gets at `q` | one that lends there, in the place `q` |
+| a function that lends at `q` | one that gives a keeper there, in the place `q` |
+
+Parameters are counted over all arrows: of `(a: A) -> (b: B) -> C` `b` is the second. A function with three parameters that was given
+one has what is left. Those from number 64 on are not told apart. A place inside a place inside a place is not told apart either.
 
 ### The rules
 
-Both checkers walk through each body and know of each function in it a set of reasons for which it borrows, keeps or lends: in any case; if what is
+Both checkers walk through each body and know of each function in it a set of reasons for which it does one of these: in any case; if what is
 given for the parameter `p` of the declaration, or of a lambda around, does; and only if the type given for `T` is that of a function.
 
-1. **A parameter** borrows, keeps or lends if what is given for it does, as far as its type allows. One that takes no function keeps nothing. Behind a `T` there may be more parameters.
+1. **A parameter** does what is given for it, as far as its type allows. One that takes no function keeps nothing. Behind a `T` there may be more parameters.
 2. **Stored** is what is a field of a value, an argument of a builtin or an extern, a variable of a loop, or what is matched. A function there may
-   have none of the three. So one that is read from somewhere has none.
-3. **A lambda** borrows what it mentions. If in its body two things meet, of which one depends on its own parameter, then it keeps or lends there.
+   do none of these. So one that is read from somewhere does none.
+3. **A lambda** borrows what it mentions. If in its body two things meet, of which one depends on its own parameter, then it keeps, lends or gives a keeper there. If both do,
+   on two parameters, it brings these together.
 4. **A call of a function that is not known** (a parameter, a field, what another call gave): what it is given for a parameter may not meet what it does
-   there. It may not be given one that borrows or lends together with one that keeps, as it could give the one to the other.
-5. **A call of a declaration**: what its list says. An entry names a parameter, what may not be given for it (one that borrows, or that lends or keeps at a place), and can have a
-   condition: only if a type is that of a function, or only if what is given for another parameter keeps.
+   there. If it is given one that borrows or lends, and another one that keeps or gives a keeper, it could bring the two together. This is refused, but for two cases.
+   A parameter of the declaration itself: then the list says that what is given for it may not do so. And a lambda or a declaration of which the walk has seen that it does not.
+5. **A call of a declaration**: what its list says. An entry names a parameter, what may not be given for it, and can have a
+   condition: only if a type is that of a function, or only if what is given for another parameter does something, too.
 6. **A result** has what the function and all arguments of the call have, as far as its type allows, and at any place, for an argument can come back within another function.
    An entry for one parameter more than there are says what the result does on its own.
 7. **A thread** is given nothing that borrows, neither as what it calls nor as an argument.
 
+Whether something brings two together is looked up only where it is called or given to a declaration. It is not followed through results, data or the parameters of a lambda: there the answer is that it could.
+
 If two things meet in any case, this is an error (`E2521`). If it depends on parameters, it goes into the list, and if on a type alone, into what the declaration
-assumes of it. Of two conditions one is left out: then more is refused, not less. An entry with more than 64 conditions of one kind has none. For a group the kernel goes around until no list gets longer.
+assumes of it. Of three conditions one is left out: then more is refused, not less. An entry with 64 conditions of one kind or more has none. For a group the kernel goes around until no list gets longer.
+
+Each pair of reasons that is compared is a step, in both checkers, and there are at most as many as for everything else (`E2038`). The first one brings the reasons for a parameter of
+a lambda together before it compares, and compares nothing with what is refused already without a condition. The second one keeps sets of reasons, and compares each two sets once.
 
 The second checker takes the list for a claim. It finds what can meet with its own code, and each of these has to be in the list (`E4107`). It first takes the
 types of parameters as they are written. If the list falls short by these, it computes them and judges the body once more: `n: Number` with
@@ -206,7 +222,8 @@ Take the first step at which two things meet. It is in the body of a declaration
   storing it was an earlier step (2), what a call gave is made of what went into it (6), and the rest was written there.
 - So the walk saw that the two can meet, and for which parameters. If for none, the declaration was refused. If for a parameter of a declaration, the
   list says it, and whoever called it was asked (5). If for one of a lambda, the lambda has this property (3), and whoever called it was asked (4), or it was called by the one who
-  wrote it, which is the same. If for two different parameters of a lambda, whoever called it gave it one that borrows or lends together with one that keeps, which is refused (4).
+  wrote it, which is the same. If for two different parameters of a lambda, the lambda brings them together (3). Whoever called it gave it both, and this is refused (4), unless he saw
+  the lambda, which then says so, or it is a parameter of his declaration. Then his list says so, and whoever gave the lambda for it was asked (5).
 - Whoever called had then two things that meet already at the call, and the call was an earlier step. There is no such step.
 
 What has no body is a step that nobody walks through. Therefore builtins keep everything that could be a function. Only three do not, and each
@@ -230,10 +247,12 @@ The build still looks on its own ([`kept.rs`](../../crates/lower/src/kept.rs)). 
 - A type with more than 10,000 parts. The message says so.
 - A function in a data value, a loop or a vector that borrows, keeps or lends, also if nothing bad comes of it: `k(Hold.hold(f))` with a `k` that only calls it. These are not built
   (`E3003`).
-- A call of a parameter with one function that borrows and another one that keeps, if what is given for it does not bring them together: `h(keep, fn(n) => Str.len(s) + n)`
-  with a parameter `h`. Call them in two calls, or write `h` as a declaration.
-- A function that lends to one of two parameters of a function that keeps the other one: `fn(k) => k(fn(n) => Str.len(s) + n, g)`, given to what calls it with `fn(a, b) => { a(1); keep(b) }`.
-  The list says to whom something is lent, and not in which place. This and the one before are the two that could be built. They need a function that takes a function that takes functions.
+- A call of a parameter **of a lambda** with one function that borrows and another one that keeps, if what is given for it does not bring them together:
+  `outer(fn(h) => h(fn(n) => Str.len(s) + n, keep))`. The same for a function that was read from somewhere or that a call gave. Call them
+  apart, or offer both with a `service` and `provide`. A parameter of a declaration is accepted, as in `proc with_tx(f: .., body: proc(exec: .., later: ..) -> i64) -> i64 { body(f, keep) }`.
+- Such a `with_tx` as a value, `outer(with_tx)`: who gets it could give it any `body`.
+- What two conditions together would allow and one does not, for a function with three parameters that are functions.
+- Code that is never reached, such as a proc that nothing calls. The build leaves it out. Both checkers judge every declaration.
 
 ## How it was tried
 

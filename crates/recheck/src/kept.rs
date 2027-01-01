@@ -2,18 +2,19 @@
 //! does not show this, so a declaration says which functions it may not be given (`FnDecl::limits`). This is the judge of that list. It
 //! believes it only of declarations that were judged, or are being judged with this one.
 //!
-//! A function has up to three traits ([`Trait`]), each for a [`Reason`]: for sure, or if the function given for a parameter has one, and both
-//! maybe only if some type is that of a function. [`Judge`] walks through a body and writes down each *clash*: two reasons, and when both hold
-//! a function that borrows gets to where it is kept. At the end of a lambda the clashes with one of its own parameters become traits of the
-//! lambda. What is left at the end of the declaration has to be in its list.
+//! A function has traits ([`Trait`]), each for a [`Reason`]: for sure, or if the function given for a parameter has one, and both maybe only
+//! if some type is that of a function. [`Judge`] walks through a body and writes down each *clash*: two sets of reasons, and when one of
+//! each holds a function that borrows gets to where it is kept. What depends on the parameters of a lambda becomes traits of that at its
+//! end. Everything else has to be in the list of the declaration, and is looked up there where it is found.
 //!
 //! What is stored has no trait, which is asked there, so what is read from somewhere has none. What a call gives has those of all that took
-//! part in it, if its type is that of a function with such a trait.
+//! part in it, if its type is that of a function with such a trait. Whether a function brings together two that it is given is no trait and
+//! does not go along ([`Joins`]): it has to be expected of each one that is not looked into.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-use vow_core::{Diag, FnDecl, Limit, Mult, Name, NoFunction, Not, Nth, Run, Sort, Span, Term, TermRef, With};
+use vow_core::{Diag, Does, FnDecl, Limit, Mult, Name, NoFunction, Not, Nth, Run, Sort, Span, Term, TermRef, With};
 
 use crate::codes::{E_INTERNAL, E_OWN_FUNCTION};
 use crate::env::*;
@@ -73,25 +74,48 @@ fn within(part: Nth, whole: Nth) -> bool {
 enum Trait {
     /// It uses something owned or borrowed from around it.
     Borrows,
-    /// It gives a function that borrows, or one that lends or keeps, to a function that it is given for this parameter.
-    Lends(Nth),
     /// It keeps a function that it is given for this one, or gives it to one that could.
     Keeps(Nth),
+    /// It gives a function that borrows, or one that gives keepers, to a function that it is given for the first one, which gets it for the
+    /// second one.
+    Lends(Nth, Nth),
+    /// It gives a function that keeps, or one that lends, to the function for the first one, which gets it for the second one.
+    Gives(Nth, Nth),
+    /// It brings together what it is given for the two, and the second could keep the first. Only asked, never had.
+    Joins(Nth, Nth),
 }
 
-/// What is asked of a function.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Ask {
-    Borrows,
-    Lends(Nth),
-    Keeps(Nth),
+impl std::convert::From<Not> for Trait {
+    fn from(not: Not) -> Trait {
+        match not.does {
+            Does::Borrow => Trait::Borrows,
+            Does::Keep => Trait::Keeps(not.at),
+            Does::Lend => Trait::Lends(not.at, not.of),
+            Does::Give => Trait::Gives(not.at, not.of),
+            Does::Hand => Trait::Joins(not.at, not.of),
+        }
+    }
 }
 
 impl Trait {
-    fn is(self, ask: Ask) -> bool {
-        match (self, ask) {
-            (Trait::Borrows, Ask::Borrows) => true,
-            (Trait::Lends(p), Ask::Lends(q)) | (Trait::Keeps(p), Ask::Keeps(q)) => overlap(p, q),
+    /// Whether one that has this trait may have `asked`.
+    fn is(self, asked: Trait) -> bool {
+        match (self, asked) {
+            (Trait::Borrows, Trait::Borrows) => true,
+            (Trait::Keeps(p), Trait::Keeps(q)) => overlap(p, q),
+            (Trait::Lends(p, a), Trait::Lends(q, b)) | (Trait::Gives(p, a), Trait::Gives(q, b)) => overlap(p, q) && overlap(a, b),
+            _ => false,
+        }
+    }
+
+    /// Whether who forbids this one forbids `part`, too.
+    fn says(self, part: Trait) -> bool {
+        match (self, part) {
+            (Trait::Borrows, Trait::Borrows) => true,
+            (Trait::Keeps(p), Trait::Keeps(q)) => within(q, p),
+            (Trait::Lends(p, a), Trait::Lends(q, b))
+            | (Trait::Gives(p, a), Trait::Gives(q, b))
+            | (Trait::Joins(p, a), Trait::Joins(q, b)) => within(q, p) && within(b, a),
             _ => false,
         }
     }
@@ -100,18 +124,26 @@ impl Trait {
     fn moved(self, by: i64) -> Option<Trait> {
         Some(match self {
             Trait::Borrows => self,
-            Trait::Lends(p) => Trait::Lends(moved(p, by)?),
             Trait::Keeps(p) => Trait::Keeps(moved(p, by)?),
+            Trait::Lends(p, q) => Trait::Lends(moved(p, by)?, q),
+            Trait::Gives(p, q) => Trait::Gives(moved(p, by)?, q),
+            Trait::Joins(p, q) => Trait::Joins(moved(p, by)?, moved(q, by)?),
         })
     }
 
-    /// The same of any of its parameters.
-    fn anywhere(self) -> Trait {
+    /// The trait of a function that clashes with one that is given for its parameter `p` and has this one.
+    fn taken(self, p: Nth) -> Trait {
         match self {
-            Trait::Borrows => self,
-            Trait::Lends(_) => Trait::Lends(ALL),
-            Trait::Keeps(_) => Trait::Keeps(ALL),
+            Trait::Borrows => Trait::Keeps(p),
+            Trait::Keeps(q) | Trait::Gives(q, _) => Trait::Lends(p, q),
+            Trait::Lends(q, _) => Trait::Gives(p, q),
+            Trait::Joins(..) => Trait::Gives(p, ALL),
         }
+    }
+
+    /// Whether it brings what another one keeps, and not the other way round.
+    fn brings(self) -> bool {
+        matches!(self, Trait::Borrows | Trait::Lends(..))
     }
 
     /// The depth of the types of functions that can have it.
@@ -119,7 +151,8 @@ impl Trait {
         match self {
             Trait::Borrows => 1,
             Trait::Keeps(_) => 2,
-            Trait::Lends(_) => 3,
+            Trait::Lends(..) | Trait::Joins(..) => 3,
+            Trait::Gives(..) => 4,
         }
     }
 }
@@ -136,17 +169,98 @@ struct Reason {
 const ALWAYS: Reason = Reason { of: None, when: None };
 
 impl Reason {
-    /// A part of the reasons is enough to refuse.
+    /// This one, and only for the type of `other`. A part of the reasons is enough to refuse.
     fn only(self, other: Reason) -> Reason {
         Reason { of: self.of, when: self.when.or(other.when) }
     }
 }
 
-/// The traits of a function, each with its reasons.
-type Traits = BTreeSet<(Trait, Reason)>;
+type Reasons = BTreeSet<Reason>;
 
-/// If both hold, a function that borrows is kept. The second is why something keeps it.
-type Clash = (Reason, Reason, Span);
+fn always() -> Reasons {
+    BTreeSet::from([ALWAYS])
+}
+
+/// Whether a function brings together two that it is given.
+#[derive(Clone, Default, PartialEq)]
+enum Joins {
+    /// It could.
+    #[default]
+    Unseen,
+    /// It is the one given for the parameter at this level.
+    Given(u32),
+    /// It does so only with these of its first parameters, of which there are so many.
+    Only(u32, BTreeSet<(Nth, Nth, Reason)>),
+}
+
+/// The traits of a function, each with its reasons.
+#[derive(Clone, Default)]
+struct Traits {
+    all: BTreeSet<(Trait, Reason)>,
+    joins: Joins,
+}
+
+impl Traits {
+    fn is_empty(&self) -> bool {
+        self.all.is_empty()
+    }
+
+    /// Why it has a trait like `asked`.
+    fn why(&self, asked: Trait) -> Reasons {
+        let like = self.all.iter().filter(|(t, _)| t.is(asked));
+        like.map(|(_, r)| match (r.of, asked, &self.joins) {
+            // What was given is asked for no more than that.
+            (Some((l, Trait::Lends(p, ALL))), Trait::Lends(_, q), Joins::Given(me)) if l == *me => {
+                Reason { of: Some((l, Trait::Lends(p, q))), ..*r }
+            }
+            (Some((l, Trait::Gives(p, ALL))), Trait::Gives(_, q), Joins::Given(me)) if l == *me => {
+                Reason { of: Some((l, Trait::Gives(p, q))), ..*r }
+            }
+            _ => *r,
+        })
+        .collect()
+    }
+
+    /// Why it has one that brings, or one that keeps.
+    fn side(&self, brings: bool) -> Reasons {
+        self.all.iter().filter(|(t, _)| t.brings() == brings).map(|(_, r)| *r).collect()
+    }
+
+    /// The reasons for which it borrows, but for that it does in any case. Such a one is refused by own.rs where it could get to somewhere
+    /// else.
+    fn unsure(&self) -> Reasons {
+        self.all.iter().filter(|(t, r)| *t == Trait::Borrows && *r != ALWAYS).map(|(_, r)| *r).collect()
+    }
+
+    /// The traits that something can have in which this one is: itself, or one that gives it to others. Where its parameters are then, is not
+    /// known.
+    fn wrapped(&self) -> impl Iterator<Item = (Trait, Reason)> + '_ {
+        self.all.iter().filter(|a| **a != (Trait::Borrows, ALWAYS)).flat_map(|(t, r)| {
+            let (one, two) = match t {
+                Trait::Borrows => (Trait::Borrows, Trait::Lends(ALL, ALL)),
+                Trait::Lends(..) => (Trait::Lends(ALL, ALL), Trait::Lends(ALL, ALL)),
+                _ => (Trait::Keeps(ALL), Trait::Gives(ALL, ALL)),
+            };
+            [(one, *r), (two, *r)]
+        })
+    }
+
+    /// The traits of one that is this or `other`.
+    fn or(&mut self, other: &Traits) {
+        self.all.extend(&other.all);
+        self.joins = match (std::mem::take(&mut self.joins), &other.joins) {
+            (Joins::Only(n, mut a), Joins::Only(m, b)) if n == *m => {
+                a.extend(b);
+                Joins::Only(n, a)
+            }
+            (a, b) if a == *b => a,
+            _ => Joins::Unseen,
+        };
+    }
+}
+
+/// If one of the first and one of the second hold, a function that borrows is kept.
+type Clash = (Reasons, Reasons);
 
 /// Where a variable has its type from.
 enum From<'a> {
@@ -173,12 +287,15 @@ struct Judge<'g, 'a> {
     /// The types of the first of them, and what each stands for, as far as they were needed.
     ctx: Ctx,
     who: Vec<Who>,
-    clashes: Vec<Clash>,
+    /// Those in the lambda that is walked through, each once, with the first place.
+    clashes: BTreeMap<Clash, Span>,
+    /// The first that is not in the list.
+    wrong: Option<Diag>,
     /// The levels of the variables that were used, for the lambdas around.
     used: Vec<u32>,
     lambdas: usize,
     /// How the variables of each loop are passed, and the traits of what it gives.
-    loops: Vec<(Vec<Mult>, Traits)>,
+    loops: Vec<(Vec<Mult>, Option<Rc<Traits>>)>,
 }
 
 /// What is called, as far as it was judged.
@@ -243,16 +360,12 @@ fn result(ty: &TermRef, n: usize) -> &TermRef {
 
 /// Whether `said` forbids all that `need` does.
 pub(crate) fn says_as_much(said: &Limit, need: &Limit) -> bool {
-    let not = match (said.not, need.not) {
-        (Not::Lend(p), Not::Lend(q)) | (Not::Keep(p), Not::Keep(q)) => within(q, p),
-        (a, b) => a == b,
-    };
     let with = match (said.with, need.with) {
-        (Some(With::Keeps(k, p)), Some(With::Keeps(j, q))) => k == j && within(q, p),
+        (Some(With::Also(k, a)), Some(With::Also(j, b))) => k == j && Trait::from(a).says(b.into()),
         (None, _) => true,
         (a, b) => a == b,
     };
-    said.param == need.param && not && with
+    said.param == need.param && Trait::from(said.not).says(need.not.into()) && with
 }
 
 /// Checks that the list of `f`, whose body was accepted otherwise, says all that its body needs.
@@ -272,7 +385,8 @@ fn judge(globals: &Globals, f: &FnDecl, computes: bool) -> R<()> {
         vars: Vec::new(),
         ctx: Ctx::default(),
         who: Vec::new(),
-        clashes: Vec::new(),
+        clashes: BTreeMap::new(),
+        wrong: None,
         used: Vec::new(),
         lambdas: 0,
         loops: Vec::new(),
@@ -281,14 +395,15 @@ fn judge(globals: &Globals, f: &FnDecl, computes: bool) -> R<()> {
         j.parameter(&p.name, p.mult, &p.ty)?;
     }
     let gives = j.value(&f.body)?;
-    let clashes = std::mem::take(&mut j.clashes);
-    if let Some(c) = clashes.iter().find(|c| !j.is_said(c)) {
-        return Err(Diag::new(E_OWN_FUNCTION, c.2, j.complaint(c)));
+    if let Some(wrong) = j.wrong {
+        return Err(wrong);
     }
     // What the result does has to be said as of one more parameter. What was given to `f`, its caller knows.
-    for (t, r) in gives.iter().filter(|(t, r)| *t != Trait::Borrows && r.of.is_none()) {
-        if !j.says(lvl(f.params.len()), *t, &[r.when.map(With::Type)]) {
-            let does = if let Trait::Keeps(_) = t { "keeps" } else { "gives others to" };
+    let asked = |r: &Reason| matches!(r.of, Some((_, t)) if !matches!(t, Trait::Joins(..)));
+    for (t, r) in gives.all.iter().filter(|(t, r)| *t != Trait::Borrows && !asked(r)) {
+        j.m.tick(1)?;
+        if !j.says((lvl(f.params.len()), *t), [r.when, None]) {
+            let does = if !t.brings() { "keeps" } else { "gives others to" };
             let msg = format!("`{}` gives a function that {does} functions that it is given, and does not say so", f.name);
             return Err(Diag::new(E_OWN_FUNCTION, f.body.span(), msg));
         }
@@ -297,34 +412,61 @@ fn judge(globals: &Globals, f: &FnDecl, computes: bool) -> R<()> {
 }
 
 impl<'g, 'a> Judge<'g, 'a> {
-    /// Whether the list says that no function with the trait `which` may be given for `param`, in general or together with one of `with`.
-    fn says(&self, param: u32, which: Trait, with: &[Option<With>]) -> bool {
-        let has = |l: &Limit| match (l.not, which) {
-            (Not::Borrow, Trait::Borrows) => true,
-            (Not::Lend(p), Trait::Lends(q)) | (Not::Keep(p), Trait::Keeps(q)) => within(q, p),
-            _ => false,
-        };
-        let when = |l: &Limit| match l.with {
-            None => true,
-            Some(With::Type(t)) => with.contains(&Some(With::Type(t))),
-            Some(With::Keeps(k, p)) => with.iter().flatten().any(|w| matches!(w, With::Keeps(j, q) if *j == k && within(*q, p))),
-        };
-        // The list is in the order of the parameters. If it is not, something is not found, and the declaration is refused.
+    /// The entries of the list for the parameter `param`. The list is in the order of the parameters. If it is not, something is not found,
+    /// and the declaration is refused.
+    fn entries(&self, param: u32) -> impl Iterator<Item = &'a Limit> {
         let first = self.f.limits.partition_point(|l| l.param < param);
-        self.f.limits[first..].iter().take_while(|l| l.param == param).any(|l| has(l) && when(l))
+        self.f.limits[first..].iter().take_while(move |l| l.param == param)
     }
 
-    /// Whether the declaration says of its parameters that `c` is none. Of what it assumes of its types nothing is a reason.
-    fn is_said(&self, (brings, keeps, _): &Clash) -> bool {
-        let types = [brings.when.map(With::Type), keeps.when.map(With::Type)];
-        match (brings.of, keeps.of) {
-            (Some((p, t)), Some((k, Trait::Keeps(n)))) => self.says(p, t, &[Some(With::Keeps(k, n)), types[0], types[1]]),
-            (Some((p, t)), _) | (None, Some((p, t))) => self.says(p, t, &types),
-            (None, None) => false,
+    /// Whether the list says that nothing with this trait may be given for this parameter, in general or for one of these types.
+    fn says(&self, (param, t): (u32, Trait), types: [Option<u32>; 2]) -> bool {
+        self.entries(param).any(|l| {
+            let when = match l.with {
+                None => true,
+                Some(With::Type(w)) => types.contains(&Some(w)),
+                Some(With::Also(..)) => false,
+            };
+            when && Trait::from(l.not).says(t)
+        })
+    }
+
+    /// Whether the list says that `one` may not be given together with `other`.
+    fn says_both(&self, one: (u32, Trait), other: (u32, Trait)) -> bool {
+        let second = |l: &Limit| matches!(l.with, Some(With::Also(k, not)) if k == other.0 && Trait::from(not).says(other.1));
+        self.entries(one.0).any(|l| second(l) && Trait::from(l.not).says(one.1))
+    }
+
+    /// Looks for a clash of `brings` and `keeps` that the declaration does not say of its parameters. Of what it assumes of its types
+    /// nothing is a reason.
+    fn compare(&mut self, (brings, keeps): &Clash, at: Span) -> R<()> {
+        let entries = |r: &Reason| r.of.map_or(1, |o| 1 + self.entries(o.0).count() as u64);
+        let of_keeps: Vec<(u64, bool)> = keeps.iter().map(|k| (entries(k), k.of.is_some_and(|k| self.says(k, [None; 2])))).collect();
+        self.m.tick(of_keeps.iter().map(|k| k.0).sum())?;
+        for b in brings {
+            let n = entries(b);
+            self.m.tick(n)?;
+            if b.of.is_some_and(|b| self.says(b, [None; 2])) {
+                continue;
+            }
+            for (k, (more, _)) in keeps.iter().zip(&of_keeps).filter(|k| !k.1 .1) {
+                self.m.tick(n + more)?;
+                let types = [b.when, k.when];
+                let said = match (b.of, k.of) {
+                    (Some(b), Some(k)) => self.says(b, types) || self.says(k, types) || self.says_both(b, k) || self.says_both(k, b),
+                    (Some(one), None) | (None, Some(one)) => self.says(one, types),
+                    (None, None) => false,
+                };
+                if !said {
+                    self.wrong = Some(Diag::new(E_OWN_FUNCTION, at, self.complaint(b, k)));
+                    return Ok(());
+                }
+            }
         }
+        Ok(())
     }
 
-    fn complaint(&self, (brings, keeps, _): &Clash) -> String {
+    fn complaint(&self, brings: &Reason, keeps: &Reason) -> String {
         let name = |l: u32| self.f.params.get(l as usize).map_or("_", |p| &p.name);
         let first = match brings.of {
             None => "a function that borrows, or that gives one to what it is given,".to_string(),
@@ -332,6 +474,7 @@ impl<'g, 'a> Judge<'g, 'a> {
         };
         let second = match (keeps.of, keeps.when.or(brings.when)) {
             (None, None) => "is or could be kept here".to_string(),
+            (Some((l, Trait::Joins(..))), _) => format!("is kept here if `{}` gives it to another one", name(l)),
             (Some((l, _)), _) => format!("is kept here if `{}` keeps what it is given", name(l)),
             (None, Some(l)) => format!("is kept here if a `{}` is a function", name(l)),
         };
@@ -357,7 +500,7 @@ impl<'g, 'a> Judge<'g, 'a> {
 
     /// A parameter has each trait that its type leaves open.
     fn parameter(&mut self, name: &'a Name, mult: Mult, ty: &'a TermRef) -> R<()> {
-        let (own, mut traits) = (lvl(self.vars.len()), Traits::new());
+        let (own, mut traits) = (lvl(self.vars.len()), Traits::default());
         let mut seen = ty.clone();
         if self.computes && mult != Mult::Ghost && self.order(ty) > 0 {
             self.open()?;
@@ -371,14 +514,16 @@ impl<'g, 'a> Judge<'g, 'a> {
             while let Term::Pi { mult, dom, cod, .. } = &**rest {
                 let order = if *mult == Mult::Ghost { 0 } else { self.order(dom) };
                 all.extend([Trait::Keeps(only(i))].iter().filter(|_| order > 0));
-                all.extend([Trait::Lends(only(i))].iter().filter(|_| order > 1));
+                all.extend([Trait::Lends(only(i), ALL)].iter().filter(|_| order > 1));
+                all.extend([Trait::Gives(only(i), ALL)].iter().filter(|_| order > 2));
                 (rest, i) = (cod, i + 1);
             }
             // What it gives may be a function without its type showing it.
             if self.order(shown(rest).1) > 0 {
-                all.extend([Trait::Keeps(from(i)), Trait::Lends(from(i))]);
+                all.extend([Trait::Keeps(from(i)), Trait::Lends(from(i), ALL), Trait::Gives(from(i), ALL)]);
             }
-            traits.extend(all.iter().map(|t| (*t, Reason { of: Some((own, *t)), when: None })));
+            traits.all.extend(all.iter().map(|t| (*t, Reason { of: Some((own, *t)), when: None })));
+            traits.joins = Joins::Given(own);
         }
         self.bind(name, mult, From::Written(ty), None, Rc::new(traits));
         Ok(())
@@ -403,8 +548,8 @@ impl<'g, 'a> Judge<'g, 'a> {
         })
     }
 
-    /// 0 for a type that is seen to be none of a function, 1 for that of a function of values, 2 if it takes one of these, 3 for all others
-    /// and for what may become any type.
+    /// 0 for a type that is seen to be none of a function, 1 for that of a function of values, 2 if it takes one of these, 3 if it
+    /// takes one of those, and 4 for all others and for what may become any type.
     fn order(&self, ty: &TermRef) -> u8 {
         match &**ty {
             Term::Pi { .. } => {
@@ -417,9 +562,9 @@ impl<'g, 'a> Judge<'g, 'a> {
                 }
                 // It may have more parameters than it shows.
                 if self.order(shown(ty).1) > 0 {
-                    3
+                    4
                 } else {
-                    (most + 1).min(3)
+                    (most + 1).min(4)
                 }
             }
             Term::Eq { .. } | Term::Type { .. } | Term::Own { .. } => 0,
@@ -427,9 +572,9 @@ impl<'g, 'a> Judge<'g, 'a> {
                 Term::Global { name, .. } => match self.globals.get(name).map(|g| &g.kind) {
                     Some(Kind::Data { .. } | Kind::DataPending | Kind::BuiltinType) => 0,
                     Some(Kind::Opaque) if &**name == vow_core::builtins::I64 => 0,
-                    _ => 3,
+                    _ => 4,
                 },
-                _ => 3,
+                _ => 4,
             },
         }
     }
@@ -471,36 +616,60 @@ impl<'g, 'a> Judge<'g, 'a> {
     }
 
     /// The reasons for which a value of the type `ty` is a function.
-    fn function_if(&mut self, ty: &TermRef) -> R<Vec<Reason>> {
+    fn function_if(&mut self, ty: &TermRef) -> R<Reasons> {
         self.open()?;
         let open = lacking(&self.m, (&mut self.ctx, &mut self.who), &self.f.assumes, ty, NoFunction::Itself)?;
-        Ok(open.map_or(vec![ALWAYS], |of| of.into_iter().map(|p| Reason { of: None, when: Some(p) }).collect()))
+        Ok(open.map_or_else(always, |of| of.into_iter().map(|p| Reason { of: None, when: Some(p) }).collect()))
     }
 
     // ----- clashes ------------------------------------------------------------------
 
-    /// Each reason for what `ask` asks among `traits`.
-    fn with(traits: &Traits, ask: Ask) -> Vec<Reason> {
-        traits.iter().filter(|(of, _)| of.is(ask)).map(|(_, why)| *why).collect()
+    /// Writes down that what has one of the reasons `brings` meets what has one of `keeps`.
+    fn clash(&mut self, brings: Reasons, keeps: Reasons, at: Span) -> R<()> {
+        if brings.is_empty() || keeps.is_empty() || self.wrong.is_some() {
+            return Ok(());
+        }
+        self.m.tick((brings.len() + keeps.len()) as u64)?;
+        let clash = (brings, keeps);
+        if self.clashes.contains_key(&clash) {
+            return Ok(());
+        }
+        if self.lambdas == 0 {
+            self.compare(&clash, at)?;
+        }
+        self.clashes.insert(clash, at);
+        Ok(())
     }
 
-    /// Writes down that what has one of the reasons `brings` meets what has one of `keeps`.
-    fn clash(&mut self, brings: &[Reason], keeps: &[Reason], at: Span) {
-        for b in brings {
-            self.clashes.extend(keeps.iter().map(|k| (*b, *k, at)));
+    /// The same for two that are given to `f` for `i` and `j`, and meet only if that one brings them together.
+    fn clash_in(&mut self, f: &Traits, (i, brings): (Nth, Reasons), (j, keeps): (Nth, Reasons), at: Span) -> R<()> {
+        let joins = self.reasons(f, Not { does: Does::Hand, at: i, of: j })?;
+        if joins.contains(&ALWAYS) {
+            return self.clash(brings, keeps, at);
         }
+        if joins.is_empty() {
+            return Ok(());
+        }
+        // Three things have to come together, and two of them are written down.
+        let (b, b_sure): (Reasons, Reasons) = brings.into_iter().partition(|r| r.of.is_some());
+        let (k, k_sure): (Reasons, Reasons) = keeps.into_iter().partition(|r| r.of.is_some());
+        let for_types = |all: &Reasons, of: &Reasons| all.iter().flat_map(|r| of.iter().map(|o| r.only(*o))).collect::<Reasons>();
+        self.clash(for_types(&b, &k_sure), joins.clone(), at)?;
+        self.clash(for_types(&k, &b_sure), joins.clone(), at)?;
+        self.clash(for_types(&for_types(&joins, &b_sure), &k_sure), always(), at)?;
+        self.clash(b, k, at)
     }
 
     /// Why a function that the variable `l` is could have the trait `t`.
-    fn variable_could(&mut self, l: u32, t: Trait) -> R<Vec<Reason>> {
+    fn variable_could(&mut self, l: u32, t: Trait) -> R<Reasons> {
         self.open()?;
         let ty = self.m.shift(&self.ctx.e[l as usize].ty, lvl(self.ctx.len()) - l)?;
         self.could(&ty, t.depth())
     }
 
     /// Why what has the type `ty` is a function of this depth: 1 for any, as one that borrows, 2 for one that takes a function, as one that
-    /// keeps, and 3 for one that takes one of these, as one that lends.
-    fn could(&mut self, ty: &TermRef, depth: u8) -> R<Vec<Reason>> {
+    /// keeps, 3 for one that takes one of these, as one that lends, and 4 for one that takes one of those.
+    fn could(&mut self, ty: &TermRef, depth: u8) -> R<Reasons> {
         self.open()?;
         let before = self.ctx.len();
         let why = self.could_in_scope(ty, depth);
@@ -509,15 +678,15 @@ impl<'g, 'a> Judge<'g, 'a> {
         why
     }
 
-    fn could_in_scope(&mut self, ty: &TermRef, depth: u8) -> R<Vec<Reason>> {
+    fn could_in_scope(&mut self, ty: &TermRef, depth: u8) -> R<Reasons> {
         let mut ty = self.m.whnf(&self.ctx, ty)?;
         if !matches!(&*ty, Term::Pi { .. }) {
             return self.function_if(&ty);
         }
         if depth == 1 {
-            return Ok(vec![ALWAYS]);
+            return Ok(always());
         }
-        let (before, mut why) = (self.ctx.len(), Vec::new());
+        let (before, mut why) = (self.ctx.len(), Reasons::new());
         while let Term::Pi { mult, dom, cod, .. } = &*ty.clone() {
             if *mult != Mult::Ghost {
                 why.extend(self.could_in_scope(dom, depth - 1)?);
@@ -534,42 +703,53 @@ impl<'g, 'a> Judge<'g, 'a> {
     }
 
     /// A function with the traits `f` is stored, and who reads it knows nothing of it. One that borrows for sure is refused by own.rs.
-    fn stored(&mut self, f: &Traits, at: Span) {
-        self.clash(&unsure(f), &[ALWAYS], at);
-        self.clash(&Self::with(f, Ask::Lends(ALL)), &[ALWAYS], at);
-        self.clash(&[ALWAYS], &Self::with(f, Ask::Keeps(ALL)), at);
+    fn stored(&mut self, f: &Traits, at: Span) -> R<()> {
+        if f.is_empty() {
+            return Ok(());
+        }
+        self.clash(f.unsure(), always(), at)?;
+        self.clash(f.why(Trait::Lends(ALL, ALL)), always(), at)?;
+        self.clash(always(), f.side(false), at)
     }
 
-    /// The traits of a lambda whose parameters begin at the level `own` and which gives something with the traits `gives`, from what was found
-    /// in it since `clashes` and `used`.
-    fn traits_of(&mut self, own: u32, gives: &Traits, clashes: usize, used: usize) -> R<Traits> {
+    /// The traits of a lambda whose parameters begin at the level `own` and which gives something with the traits `gives`, from the clashes in
+    /// it and what it used since `used`. Those clashes that have nothing to do with its parameters are left.
+    fn traits_of(&mut self, own: u32, gives: &Traits, used: usize) -> R<Traits> {
         // What it gives waits for more, and so does this one. What was given to it is known to who calls it.
         let from_outside = |r: &Reason| r.of.is_none_or(|(l, _)| l < own);
-        let n = i64::from(lvl(self.vars.len()) - own);
-        let gives = gives.iter().filter(|(t, r)| *t != Trait::Borrows && from_outside(r));
-        let mut traits: Traits = gives.filter_map(|(t, r)| Some((t.moved(n)?, *r))).collect();
-        for (b, k, at) in self.clashes.split_off(clashes) {
-            let both = Reason::default().only(k).only(b);
-            // If the parameter is a function only for some types, it is so only for these.
-            let (keeps, rest, of) = match (from_outside(&b), from_outside(&k)) {
-                (true, true) => {
-                    self.clashes.push((b, k, at));
-                    continue;
+        let n = lvl(self.vars.len()) - own;
+        let later = gives.all.iter().filter(|(t, r)| *t != Trait::Borrows && from_outside(r));
+        let mut traits: BTreeSet<(Trait, Reason)> = later.filter_map(|(t, r)| Some((t.moved(n.into())?, *r))).collect();
+        let (mut joins, mut left) = (BTreeSet::new(), BTreeMap::new());
+        for ((brings, keeps), at) in std::mem::take(&mut self.clashes) {
+            self.m.tick((brings.len() + keeps.len()) as u64)?;
+            let (b_out, b_own): (Reasons, Reasons) = brings.into_iter().partition(from_outside);
+            let (k_out, k_own): (Reasons, Reasons) = keeps.into_iter().partition(from_outside);
+            let (b_own, k_own) = (self.by_parameter(own, &b_own)?, self.by_parameter(own, &k_own)?);
+            self.m.tick((b_own.len() * (k_out.len() + k_own.len()) + k_own.len() * b_out.len()) as u64)?;
+            // One of its own with one from around: it has a trait if that one is so.
+            for (mine, others) in [(&b_own, &k_out), (&k_own, &b_out)] {
+                for ((_, taken, _), when) in mine {
+                    traits.extend(others.iter().flat_map(|o| when.iter().map(|w| (*taken, o.only(*w)))));
                 }
-                // It keeps the one if it is given the other. Who calls it without knowing it never gives it both, except in one.
-                (false, false) if b.of.map(|o| o.0) != k.of.map(|o| o.0) => continue,
-                (false, false) => (true, ALWAYS, b.of),
-                (true, false) => (false, b, k.of),
-                (false, true) => (true, k, b.of),
-            };
-            let Some((l, t)) = of else { return self.confused() };
-            let trait_ = if keeps { Trait::Keeps(only(l - own)) } else { Trait::Lends(only(l - own)) };
-            let when = match () {
-                () if both.when.is_none() => self.variable_could(l, t)?,
-                _ => vec![both],
-            };
-            traits.extend(when.into_iter().map(|w| (trait_, Reason { of: rest.of, when: w.when })));
+            }
+            // Two of its own: whoever calls it must not give it both. That is written down for two parameters of which one brings and the
+            // other one keeps, and otherwise the first one alone is enough.
+            for ((p, taken, b_brings), when) in &b_own {
+                for ((q, _, k_brings), when_k) in &k_own {
+                    let types = when.iter().map(|w| w.only(when_k.first().copied().unwrap_or(ALWAYS)));
+                    match (b_brings, k_brings) {
+                        (true, false) if p != q => joins.extend(types.map(|w| (only(*p), only(*q), w))),
+                        (false, true) if p != q => joins.extend(types.map(|w| (only(*q), only(*p), w))),
+                        _ => traits.extend(types.map(|w| (*taken, w))),
+                    }
+                }
+            }
+            if !b_out.is_empty() && !k_out.is_empty() {
+                left.entry((b_out, k_out)).or_insert(at);
+            }
         }
+        self.clashes = left;
         let mut outside = self.used.split_off(used);
         outside.sort_unstable();
         outside.dedup();
@@ -578,12 +758,33 @@ impl<'g, 'a> Judge<'g, 'a> {
             if matches!(v.mult, Mult::Linear | Mult::Ref) {
                 traits.insert((Trait::Borrows, ALWAYS));
             }
-            traits.extend(v.traits.iter().filter(|(t, _)| *t == Trait::Borrows));
+            traits.extend(v.traits.all.iter().filter(|(t, _)| *t == Trait::Borrows));
             if self.lambdas > 1 {
                 self.used.push(l);
             }
         }
-        Ok(traits)
+        Ok(Traits { all: traits, joins: Joins::Only(n, joins) })
+    }
+
+    /// What the reasons `own`, all of parameters of the lambda that begins at the level `first`, come to: for which parameter, the trait of the
+    /// lambda that clashes with it, and whether it brings. With the types for which that parameter is a function of this kind.
+    #[allow(clippy::type_complexity)]
+    fn by_parameter(&mut self, first: u32, own: &Reasons) -> R<BTreeMap<(u32, Trait, bool), Reasons>> {
+        let mut all: BTreeMap<(u32, Trait, bool), Reasons> = BTreeMap::new();
+        for r in own {
+            let Some((l, t)) = r.of else { continue };
+            let p = l - first;
+            let key = (p, t.taken(only(p)), t.brings());
+            if let Some(w) = r.when {
+                all.entry(key).or_default().insert(Reason { of: None, when: Some(w) });
+            } else if !all.get(&key).is_some_and(|a| a.contains(&ALWAYS)) {
+                let when = self.variable_could(l, t)?;
+                if !when.is_empty() {
+                    all.entry(key).or_default().extend(when);
+                }
+            }
+        }
+        Ok(all)
     }
 
     // ----- terms --------------------------------------------------------------------
@@ -602,7 +803,8 @@ impl<'g, 'a> Judge<'g, 'a> {
     }
 
     fn lambda(&mut self, t: &'a TermRef) -> R<Traits> {
-        let (own, clashes, used) = (self.vars.len(), self.clashes.len(), self.used.len());
+        let (own, used) = (self.vars.len(), self.used.len());
+        let around = std::mem::take(&mut self.clashes);
         let loops = std::mem::take(&mut self.loops);
         self.lambdas += 1;
         let mut body = t;
@@ -611,8 +813,11 @@ impl<'g, 'a> Judge<'g, 'a> {
             body = inner;
         }
         let gives = self.value(body)?;
-        let traits = self.traits_of(lvl(own), &gives, clashes, used)?;
+        let traits = self.traits_of(lvl(own), &gives, used)?;
         self.lambdas -= 1;
+        for ((brings, keeps), at) in std::mem::replace(&mut self.clashes, around) {
+            self.clash(brings, keeps, at)?;
+        }
         self.loops = loops;
         self.leave(own);
         Ok(traits)
@@ -644,7 +849,7 @@ impl<'g, 'a> Judge<'g, 'a> {
             Term::EqElim { base, .. } => self.value(base)?,
             Term::Match { scrut, scrut_ty, eq_name, arms, .. } => {
                 self.store(scrut)?;
-                let (before, mut all) = (self.vars.len(), Rc::<Traits>::default());
+                let (before, mut all) = (self.vars.len(), None);
                 for a in arms {
                     for (i, (name, mult)) in a.binders.iter().zip(&a.mults).enumerate() {
                         self.read(name, *mult, From::Field { of: scrut_ty.as_ref(), ctor: &a.ctor, index: lvl(i) });
@@ -653,12 +858,10 @@ impl<'g, 'a> Judge<'g, 'a> {
                         self.read(h, Mult::Ghost, From::Equation);
                     }
                     let one = self.value(&a.body)?;
-                    if !one.is_empty() {
-                        Rc::make_mut(&mut all).extend(one.iter());
-                    }
+                    self.either(&mut all, one)?;
                     self.leave(before);
                 }
-                all
+                all.unwrap_or_default()
             }
             Term::Loop { vars, body, .. } => {
                 for v in vars.iter().filter(|v| v.mult != Mult::Ghost) {
@@ -667,9 +870,9 @@ impl<'g, 'a> Judge<'g, 'a> {
                 for v in vars {
                     self.read(&v.name, v.mult, From::Written(&v.ty));
                 }
-                self.loops.push((vars.iter().map(|v| v.mult).collect(), Traits::new()));
+                self.loops.push((vars.iter().map(|v| v.mult).collect(), None));
                 self.value(body)?;
-                Rc::new(self.loops.pop().map(|l| l.1).unwrap_or_default())
+                self.loops.pop().and_then(|l| l.1).unwrap_or_default()
             }
             Term::Continue { args, .. } => {
                 let Some(mults) = self.loops.last().map(|l| l.0.clone()) else { return self.confused() };
@@ -678,8 +881,9 @@ impl<'g, 'a> Judge<'g, 'a> {
             }
             Term::Break { value, .. } => {
                 let traits = self.value(value)?;
-                let Some(l) = self.loops.last_mut() else { return self.confused() };
-                l.1.extend(traits.iter());
+                let Some((mults, mut all)) = self.loops.pop() else { return self.confused() };
+                self.either(&mut all, traits)?;
+                self.loops.push((mults, all));
                 Rc::default()
             }
             _ => Rc::default(),
@@ -688,10 +892,19 @@ impl<'g, 'a> Judge<'g, 'a> {
         Ok(traits)
     }
 
+    /// Adds to `all` that it can be `one`, too.
+    fn either(&self, all: &mut Option<Rc<Traits>>, one: Rc<Traits>) -> R<()> {
+        self.m.tick(one.all.len() as u64)?;
+        match all {
+            Some(all) => Rc::make_mut(all).or(&one),
+            None => *all = Some(one),
+        }
+        Ok(())
+    }
+
     fn store(&mut self, t: &'a TermRef) -> R<()> {
         let traits = self.value(t)?;
-        self.stored(&traits, t.span());
-        Ok(())
+        self.stored(&traits, t.span())
     }
 
     /// Stores those of `args` that exist at run time. Of what is not in `mults` that is not known.
@@ -832,26 +1045,30 @@ impl<'g, 'a> Judge<'g, 'a> {
     fn carried(&mut self, all: &[Rc<Traits>], ty: Option<&TermRef>) -> R<Traits> {
         let mut why = BTreeSet::new();
         for (i, a) in all.iter().enumerate() {
-            // The first is the function that is called: it has less parameters now. What was given to it can come back within another
-            // function, and then it is not known where its parameters are.
+            self.m.tick(a.all.len() as u64)?;
+            // The first is the function that is called: it has less parameters now. What it borrows it may give to others, as what it was given.
             let by = 1 - i64::from(lvl(all.len()));
-            for (t, r) in a.iter().filter(|a| **a != (Trait::Borrows, ALWAYS)) {
-                why.extend(if i == 0 { t.moved(by) } else { Some(t.anywhere()) }.map(|t| (t, *r)));
-                // What was given to it, it may give to others.
-                why.extend([(Trait::Lends(ALL), *r)].iter().filter(|_| *t == Trait::Borrows));
+            let first = a.all.iter().filter(|(t, _)| i == 0 && *t != Trait::Borrows);
+            why.extend(first.filter_map(|(t, r)| Some((t.moved(by)?, *r))));
+            if i > 0 {
+                why.extend(a.wrapped());
+            } else {
+                let borrows = a.unsure().into_iter().map(|r| (Trait::Borrows, r)).collect();
+                why.extend(Traits { all: borrows, ..Traits::default() }.wrapped());
             }
         }
-        let mut traits = Traits::new();
-        for depth in 1..=3 {
+        let mut traits = Traits::default();
+        for depth in 1..=4 {
             let of_depth: Vec<_> = why.iter().filter(|(t, _)| t.depth() == depth).collect();
             if of_depth.is_empty() {
                 continue;
             }
             let when = match ty {
                 Some(ty) => self.could(ty, depth)?,
-                None => vec![ALWAYS],
+                None => always(),
             };
-            traits.extend(when.iter().flat_map(|w| of_depth.iter().map(move |(t, r)| (*t, r.only(*w)))));
+            self.m.tick((when.len() * of_depth.len()) as u64)?;
+            traits.all.extend(when.iter().flat_map(|w| of_depth.iter().map(move |(t, r)| (*t, r.only(*w)))));
         }
         Ok(traits)
     }
@@ -881,9 +1098,9 @@ impl<'g, 'a> Judge<'g, 'a> {
             self.limit(l, &given, &args)?;
         }
         if thread {
-            self.started(&given, &args);
+            self.started(&given, &args)?;
         }
-        let (ret, mut traits) = (result(&h.ty, n), Traits::new());
+        let (ret, mut traits) = (result(&h.ty, n), Traits::default());
         let ty = if self.order(ret) > 0 { Some(self.instance(&args[..n], ret)?) } else { None };
         if ty.is_some() && given.iter().any(|g| !g.is_empty()) {
             traits = self.carried(&[vec![Rc::default()], given].concat(), ty.as_ref())?;
@@ -900,14 +1117,9 @@ impl<'g, 'a> Judge<'g, 'a> {
         for l in limits.iter().filter(|l| l.param as usize == n) {
             let why = match l.with {
                 Some(With::Type(w)) if (w as usize) < args.len() => self.function_if(args[w as usize])?,
-                _ => vec![ALWAYS],
+                _ => always(),
             };
-            let t = match l.not {
-                Not::Keep(p) => Trait::Keeps(p),
-                Not::Lend(p) => Trait::Lends(p),
-                Not::Borrow => continue,
-            };
-            traits.extend(why.into_iter().map(|r| (t, r)));
+            traits.all.extend(why.into_iter().map(|r| (l.not.into(), r)));
         }
         Ok(())
     }
@@ -918,14 +1130,12 @@ impl<'g, 'a> Judge<'g, 'a> {
     }
 
     /// A thread has what it is given for as long as it runs.
-    fn started(&mut self, given: &[Rc<Traits>], args: &[&TermRef]) {
-        for (g, a) in given.iter().zip(args) {
-            self.clash(&unsure(g), &[ALWAYS], a.span());
-        }
+    fn started(&mut self, given: &[Rc<Traits>], args: &[&TermRef]) -> R<()> {
+        given.iter().zip(args).try_for_each(|(g, a)| self.clash(g.unsure(), always(), a.span()))
     }
 
     /// A call of something with the traits `f` and the type `ty`, of which nobody knows what it does: it may give each argument to each
-    /// other, and keep it.
+    /// other, if nothing says that it does not.
     fn unknown(&mut self, f: Rc<Traits>, ty: Option<TermRef>, args: &[&'a TermRef], thread: bool) -> R<Rc<Traits>> {
         let (mut ty, mut all) = (ty, vec![f]);
         // Mostly the type shows all parameters as it is written.
@@ -957,24 +1167,32 @@ impl<'g, 'a> Judge<'g, 'a> {
         if all.iter().all(|a| a.is_empty()) {
             return Ok(Rc::default());
         }
+        let keeping: Vec<Reasons> = all[1..].iter().map(|g| g.side(false)).collect();
         for (i, a) in args.iter().enumerate().filter(|(i, _)| !all[i + 1].is_empty()) {
-            let (own, given) = (only(lvl(i)), all[i + 1].clone());
-            self.clash(&Self::with(&all[0], Ask::Lends(own)), &Self::with(&given, Ask::Keeps(ALL)), a.span());
-            let brings: Vec<Reason> = given.iter().filter(|(t, _)| !t.is(Ask::Keeps(ALL))).map(|(_, r)| *r).collect();
-            if !brings.is_empty() {
-                let who: BTreeSet<Reason> = all
-                    .iter()
-                    .enumerate()
-                    .filter(|(j, _)| *j != i + 1)
-                    .flat_map(|(j, b)| Self::with(b, Ask::Keeps(if j == 0 { own } else { ALL })))
-                    .collect();
-                self.clash(&brings, &who.into_iter().collect::<Vec<_>>(), a.span());
+            let (own, f, given, at) = (only(lvl(i)), all[0].clone(), all[i + 1].clone(), a.span());
+            // What it does with this one.
+            let mut taken: BTreeMap<(bool, Trait), Reasons> = BTreeMap::new();
+            for (t, r) in &given.all {
+                taken.entry((t.brings(), t.taken(own))).or_default().insert(*r);
+            }
+            for ((brings, t), why) in taken {
+                self.m.tick((f.all.len() + why.len()) as u64)?;
+                let other = f.why(t);
+                if brings {
+                    self.clash(why, other, at)?;
+                } else {
+                    self.clash(other, why, at)?;
+                }
+            }
+            let brings = given.side(true);
+            for (j, keeps) in keeping.iter().enumerate().filter(|(j, k)| *j != i && !k.is_empty() && !brings.is_empty()) {
+                self.clash_in(&f, (own, brings.clone()), (only(lvl(j)), keeps.clone()), at)?;
             }
         }
         if thread {
             let at = args.first().map_or(self.f.span, |a| a.span());
-            self.clash(&unsure(&all[0].clone()), &[ALWAYS], at);
-            self.started(&all[1..], args);
+            self.clash(all[0].unsure(), always(), at)?;
+            self.started(&all[1..], args)?;
         }
         let ty = match &written {
             Some(t) => Some(self.instance(args, result(t, args.len()))?),
@@ -990,94 +1208,104 @@ impl<'g, 'a> Judge<'g, 'a> {
     /// function.
     fn limit(&mut self, l: &Limit, given: &[Rc<Traits>], args: &[&'a TermRef]) -> R<()> {
         let (Some(a), Some(at)) = (given.get(l.param as usize), args.get(l.param as usize)) else { return Ok(()) };
-        let is = Self::with(
-            a,
-            match l.not {
-                Not::Borrow => Ask::Borrows,
-                Not::Lend(p) => Ask::Lends(p),
-                Not::Keep(p) => Ask::Keeps(p),
-            },
-        );
+        let is = self.reasons(a, l.not)?;
         if is.is_empty() {
             return Ok(());
         }
         let other = match l.with {
             Some(With::Type(t)) if (t as usize) < args.len() => self.function_if(args[t as usize])?,
-            Some(With::Keeps(k, p)) => given.get(k as usize).map_or(vec![ALWAYS], |g| Self::with(g, Ask::Keeps(p))),
-            _ => vec![ALWAYS],
+            Some(With::Also(k, not)) => given.get(k as usize).map_or_else(|| Ok(always()), |g| self.reasons(g, not))?,
+            _ => always(),
         };
-        match l.not {
-            Not::Keep(_) => self.clash(&other, &is, at.span()),
-            _ => self.clash(&is, &other, at.span()),
-        }
-        Ok(())
+        self.clash(is, other, at.span())
+    }
+
+    /// Why `f` is what it may not be.
+    fn reasons(&self, f: &Traits, not: Not) -> R<Reasons> {
+        self.m.tick(f.all.len() as u64)?;
+        let Trait::Joins(i, j) = Trait::from(not) else { return Ok(f.why(not.into())) };
+        Ok(match &f.joins {
+            // Whoever gives the declaration something for this parameter can be asked. Nobody knows who calls a lambda.
+            Joins::Given(l) if (*l as usize) < self.f.params.len() => [Reason { of: Some((*l, Trait::Joins(i, j))), when: None }].into(),
+            Joins::Only(n, all) if [i, j].iter().all(|p| !p.on && p.n < *n) => {
+                all.iter().filter(|(a, b, _)| overlap(*a, i) && overlap(*b, j)).map(|(_, _, r)| *r).collect()
+            }
+            _ => always(),
+        })
     }
 
     /// The traits of the name `h` with the arguments `args`, which waits for more.
     fn waiting(&mut self, h: &Head<'g>, args: &[&'a TermRef]) -> R<Traits> {
         let n = args.len();
         let to_come = |i: usize| i >= n && h.params.get(i).is_some_and(|m| *m != Mult::Ghost);
-        // What it does with each parameter that is still to come, and the type that it depends on, if that is there.
-        let mut does: BTreeSet<(usize, bool, Option<usize>)> = BTreeSet::new();
+        // What may not be given for each parameter that is still to come, and the type that it depends on, if that is there.
+        let mut does: BTreeSet<(usize, Trait, Option<usize>)> = BTreeSet::new();
+        let seen = lvl(h.params.len() - n);
         let Some(limits) = h.limits else {
             self.store_all(args.iter().copied(), &h.params)?;
             for i in (n..h.params.len()).filter(|i| to_come(*i)) {
-                does.extend([(i, true, None), (i, false, None)]);
+                does.extend([Trait::Borrows, Trait::Keeps(ALL), Trait::Lends(ALL, ALL), Trait::Gives(ALL, ALL)].map(|t| (i, t, None)));
             }
-            return self.of_types(h, args, &does);
+            return Ok(Traits { joins: Joins::Only(seen, BTreeSet::new()), ..self.of_types(h, args, &does)? });
         };
         let given = self.arguments(h, args)?;
-        let mut traits = Traits::new();
+        let (mut traits, mut joins) = (Traits::default(), BTreeSet::new());
         let place = |i: usize| only(lvl(i - n));
         for l in limits.iter().filter(|l| (l.param as usize) < h.params.len()) {
-            let p = l.param as usize;
-            let function = if let Some(With::Keeps(k, q)) = l.with { Some((k as usize, q)) } else { None };
-            match function {
-                // It gives what it has to the one that is still to come.
-                Some((k, _)) if p < n && to_come(k) => {
-                    let gives = match l.not {
-                        Not::Borrow => unsure(&given[p]),
-                        Not::Lend(q) => Self::with(&given[p], Ask::Lends(q)),
-                        Not::Keep(_) => Vec::new(),
-                    };
-                    traits.extend(gives.into_iter().map(|r| (Trait::Lends(place(k)), r)));
+            let mut all = vec![(l.param as usize, l.not)];
+            if let Some(With::Also(k, not)) = l.with {
+                all.push((k as usize, not));
+            }
+            // Nobody asks a function that comes later whether it brings two together.
+            all.retain(|(p, not)| *p < n || not.does != Does::Hand);
+            let (here, later): (Vec<_>, Vec<_>) = all.into_iter().partition(|(p, _)| *p < n);
+            match (here.first(), later.first()) {
+                (None, None) => self.clash(always(), always(), self.f.span)?,
+                (Some((p, not)), None) => {
+                    let with = here.get(1).map(|(k, not)| With::Also(lvl(*k), *not));
+                    let with = with.or(l.with.filter(|w| matches!(w, With::Type(_))));
+                    self.limit(&Limit { param: lvl(*p), not: *not, with, at: l.at }, &given, args)?;
                 }
-                _ if p < n => self.limit(l, &given, args)?,
-                Some((k, q)) if k < n => {
-                    traits.extend(Self::with(&given[k], Ask::Keeps(q)).into_iter().map(|r| (Trait::Keeps(place(p)), r)))
+                // It does that with the one to come if the one that is here is so.
+                (Some((p, has)), Some((i, not))) => {
+                    let why = if *has == Not::BORROW { given[*p].unsure() } else { self.reasons(&given[*p], *has)? };
+                    traits.all.extend(why.into_iter().map(|r| (Trait::from(*not).taken(place(*i)), r)));
                 }
-                // The other argument is to come, too: who calls this sees to it.
-                Some((k, _)) if k != p => {}
-                _ => {
-                    let of_type = if let Some(With::Type(t)) = l.with { Some(t as usize).filter(|t| *t < n) } else { None };
-                    does.insert((p, !matches!(l.not, Not::Keep(_)), of_type));
-                }
+                (None, Some((i, not))) => match later.get(1) {
+                    Some((k, other)) if k != i && Trait::from(*not).brings() != Trait::from(*other).brings() => {
+                        let (b, k) = if Trait::from(*not).brings() { (*i, *k) } else { (*k, *i) };
+                        joins.insert((place(b), place(k), ALWAYS));
+                    }
+                    _ => {
+                        let of_type = if let Some(With::Type(t)) = l.with { Some(t as usize).filter(|t| *t < n) } else { None };
+                        does.insert((*i, (*not).into(), of_type));
+                    }
+                },
             }
         }
+        traits.joins = Joins::Only(seen, joins);
         let more = h.params.len() - n;
-        let mut later = Traits::new();
+        let mut later = Traits::default();
         self.of_result(limits, h.params.len(), args, &mut later)?;
         // It has what it was given, and what it gives may be that.
         if self.order(result(&h.ty, h.params.len())) > 0 {
-            for (t, r) in given.iter().flat_map(|g| g.iter()).filter(|g| **g != (Trait::Borrows, ALWAYS)) {
-                later.insert((if *t == Trait::Borrows { Trait::Lends(ALL) } else { *t }, *r));
-            }
+            later.all.extend(given.iter().flat_map(|g| g.wrapped()).filter(|(t, _)| *t != Trait::Borrows));
         }
-        traits.extend(given.iter().flat_map(|g| unsure(g)).map(|r| (Trait::Borrows, r)));
-        for (t, r) in later {
-            traits.extend(t.moved(i64::from(lvl(more))).map(|t| (t, r)));
+        traits.all.extend(given.iter().flat_map(|g| g.unsure()).map(|r| (Trait::Borrows, r)));
+        for (t, r) in later.all {
+            traits.all.extend(t.moved(i64::from(lvl(more))).map(|t| (t, r)));
         }
-        traits.extend(self.of_types(h, args, &does)?);
+        traits.all.extend(self.of_types(h, args, &does)?.all);
         Ok(traits)
     }
 
-    /// The traits of `h` for what it does with a parameter that is to come: it keeps what is given for it, or gives it what borrows. The type of that has to be one of a function that could be so.
-    fn of_types(&mut self, h: &Head, args: &[&TermRef], does: &BTreeSet<(usize, bool, Option<usize>)>) -> R<Traits> {
-        let mut traits = Traits::new();
-        for (i, keeps, of_type) in does {
+    /// The traits of `h` for what may not be given for its parameters that are to come. The type of each has to be one of a function that could
+    /// be so.
+    fn of_types(&mut self, h: &Head, args: &[&TermRef], does: &BTreeSet<(usize, Trait, Option<usize>)>) -> R<Traits> {
+        let mut traits = Traits::default();
+        for (i, not, of_type) in does {
             let Some(ty) = Self::type_of_parameter(h, *i) else { return self.confused() };
-            // It keeps any function, and lends to one that keeps.
-            let depth = if *keeps { 1 } else { 2 };
+            let depth = not.depth();
             if self.order(ty) < depth {
                 continue;
             }
@@ -1099,13 +1327,8 @@ impl<'g, 'a> Judge<'g, 'a> {
                 why = self.function_if(args[*w])?;
             }
             let place = only(lvl(i - args.len()));
-            traits.extend(why.into_iter().map(|r| (if *keeps { Trait::Keeps(place) } else { Trait::Lends(place) }, r)));
+            traits.all.extend(why.into_iter().map(|r| (not.taken(place), r)));
         }
         Ok(traits)
     }
-}
-
-/// The reasons for which `f` borrows, but for that it does in any case. Such a one is refused by own.rs where it could get to somewhere else.
-fn unsure(f: &Traits) -> Vec<Reason> {
-    f.iter().filter(|(t, r)| *t == Trait::Borrows && *r != ALWAYS).map(|(_, r)| *r).collect()
 }

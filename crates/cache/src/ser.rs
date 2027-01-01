@@ -21,8 +21,9 @@ use std::rc::Rc;
 
 use vow_core::foreign::Foreign;
 use vow_core::{
-    Arith, Arm, Assumed, AxiomDecl, Between, CtorDecl, DataDecl, Decl, Ends, ExternDecl, FnDecl, FnKind, Form, Lends, Limit, Link, LoopVar,
-    MemberOf, Motive, Mult, Name, NoFunction, Not, Nth, Param, RecDecl, Rounds, Run, Sort, Span, Term, TermRef, TypeConstDecl, With,
+    Arith, Arm, Assumed, AxiomDecl, Between, CtorDecl, DataDecl, Decl, Does, Ends, ExternDecl, FnDecl, FnKind, Form, Lends, Limit, Link,
+    LoopVar, MemberOf, Motive, Mult, Name, NoFunction, Not, Nth, Param, RecDecl, Rounds, Run, Sort, Span, Term, TermRef, TypeConstDecl,
+    With,
 };
 
 /// The deepest term nesting the reader accepts. Equal to the kernel's own limit, so
@@ -237,11 +238,12 @@ impl<'b> W<'b> {
         }
     }
 
-    /// The mark `tag`, and a parameter of a function.
-    fn nth(&mut self, tag: u8, n: Nth) {
-        self.u8(tag);
-        self.u8(u8::from(n.on));
-        self.u32(n.n);
+    fn not(&mut self, not: Not) {
+        self.u8(not.does as u8);
+        for n in [not.at, not.of] {
+            self.u8(u8::from(n.on));
+            self.u32(n.n);
+        }
     }
 
     fn function(&mut self, f: &FnDecl) {
@@ -265,20 +267,17 @@ impl<'b> W<'b> {
         self.len(f.limits.len());
         for l in &f.limits {
             self.u32(l.param);
-            match l.not {
-                Not::Borrow => self.u8(0),
-                Not::Lend(n) => self.nth(1, n),
-                Not::Keep(n) => self.nth(2, n),
-            }
+            self.not(l.not);
             match l.with {
                 None => self.u8(0),
                 Some(With::Type(t)) => {
                     self.u8(1);
                     self.u32(t);
                 }
-                Some(With::Keeps(k, n)) => {
-                    self.nth(2, n);
+                Some(With::Also(k, not)) => {
+                    self.u8(2);
                     self.u32(k);
+                    self.not(not);
                 }
             }
             self.span(l.at);
@@ -795,8 +794,17 @@ impl<'a> Reader<'a> {
         Ok(Some(of))
     }
 
-    fn nth(&mut self) -> R<Nth> {
-        Ok(Nth { on: self.flag()?, n: self.u32()? })
+    fn not(&mut self) -> R<Not> {
+        let does = match self.u8()? {
+            0 => Does::Borrow,
+            1 => Does::Keep,
+            2 => Does::Lend,
+            3 => Does::Give,
+            4 => Does::Hand,
+            _ => return Err(Bad::Malformed),
+        };
+        let mut nth = || Ok(Nth { on: self.flag()?, n: self.u32()? });
+        Ok(Not { does, at: nth()?, of: nth()? })
     }
 
     fn function(&mut self) -> R<FnDecl> {
@@ -824,12 +832,7 @@ impl<'a> Reader<'a> {
         let mut limits: Vec<Limit> = Vec::new();
         for _ in 0..self.count()? {
             let param = self.u32()?;
-            let not = match self.u8()? {
-                0 => Not::Borrow,
-                1 => Not::Lend(self.nth()?),
-                2 => Not::Keep(self.nth()?),
-                _ => return Err(Bad::Malformed),
-            };
+            let not = self.not()?;
             let (with, of) = match self.u8()? {
                 0 => (None, 0),
                 1 => {
@@ -837,8 +840,8 @@ impl<'a> Reader<'a> {
                     (Some(With::Type(t)), t)
                 }
                 2 => {
-                    let (n, k) = (self.nth()?, self.u32()?);
-                    (Some(With::Keeps(k, n)), k)
+                    let k = self.u32()?;
+                    (Some(With::Also(k, self.not()?)), k)
                 }
                 _ => return Err(Bad::Malformed),
             };

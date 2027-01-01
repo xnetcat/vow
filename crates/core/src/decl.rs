@@ -199,15 +199,35 @@ pub struct Limit {
     pub at: Span,
 }
 
-/// What a function may not be, or may do.
+/// What a function may not be, or may not do with a function that it is given for its parameter `at`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Not {
+pub struct Not {
+    pub does: Does,
+    pub at: Nth,
+    /// A parameter of the function at `at`, or the second parameter of [`Does::Hand`]. [`Nth::ANY`] where there is none.
+    pub of: Nth,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Does {
     /// It borrows something.
     Borrow,
-    /// It gives a function that borrows, or one that lends or keeps, to the function that it is given for this parameter.
-    Lend(Nth),
-    /// It keeps the function that it is given for this parameter.
-    Keep(Nth),
+    /// It keeps the function at `at`.
+    Keep,
+    /// It gives one that borrows to the function at `at`, for the parameter `of`. Or one that gives on what keeps.
+    Lend,
+    /// It gives one that keeps to the function at `at`, for the parameter `of`. Or one that lends.
+    Give,
+    /// It brings the functions at `at` and `of` together, so that the second one could keep what the first one borrows.
+    Hand,
+}
+
+impl Not {
+    pub const BORROW: Not = Not { does: Does::Borrow, at: Nth::ANY, of: Nth::ANY };
+
+    pub fn keep(at: Nth) -> Not {
+        Not { does: Does::Keep, at, of: Nth::ANY }
+    }
 }
 
 /// A parameter of a function that nobody knows more of: the one with the number `n`, and with `on` all behind it, too.
@@ -217,13 +237,17 @@ pub struct Nth {
     pub on: bool,
 }
 
+impl Nth {
+    pub const ANY: Nth = Nth { n: 0, on: true };
+}
+
 /// A condition of a [`Limit`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum With {
     /// The type given for this parameter of the declaration is that of a function.
     Type(u32),
-    /// The function given for this parameter of the declaration keeps what it is given for that one.
-    Keeps(u32, Nth),
+    /// The function given for this parameter of the declaration is or does this.
+    Also(u32, Not),
 }
 
 /// What a type given for the parameter `param` has not: the call at `at` in the body could keep something in it.

@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use vow_core::builtins::FORMS;
-use vow_core::{Arith, Decl, Ends, FnDecl, FnKind, Form, Lends, Link, Mult, Name, Not, Nth, Param, Rounds, Sort, Term, With};
+use vow_core::{Arith, Decl, Ends, FnDecl, FnKind, Form, Lends, Link, Mult, Name, Not, Param, Rounds, Sort, Term, With};
 
 use crate::term_util::{collect_globals, spine};
 
@@ -241,18 +241,27 @@ fn ser_fn(f: &FnDecl, b: &mut Out) {
     put_len(b, f.limits.len());
     for l in &f.limits {
         b.extend(&l.param.to_le_bytes());
-        let (not, n) = match l.not {
-            Not::Borrow => (0, Nth { n: 0, on: false }),
-            Not::Lend(n) => (1, n),
-            Not::Keep(n) => (2, n),
-        };
-        let (with, of, k) = match l.with {
-            None => (0, 0, Nth { n: 0, on: false }),
-            Some(With::Type(t)) => (1, t, Nth { n: 0, on: false }),
-            Some(With::Keeps(w, k)) => (2, w, k),
-        };
-        b.extend(&[not, u8::from(n.on), with, u8::from(k.on)]);
-        [n.n, of, k.n].iter().for_each(|n| b.extend(&n.to_le_bytes()));
+        put_not(b, l.not);
+        match l.with {
+            None => b.push(0),
+            Some(With::Type(t)) => {
+                b.push(1);
+                b.extend(&t.to_le_bytes());
+            }
+            Some(With::Also(w, not)) => {
+                b.push(2);
+                b.extend(&w.to_le_bytes());
+                put_not(b, not);
+            }
+        }
+    }
+}
+
+fn put_not(b: &mut Out, not: Not) {
+    b.push(not.does as u8);
+    for n in [not.at, not.of] {
+        b.push(u8::from(n.on));
+        b.extend(&n.n.to_le_bytes());
     }
 }
 

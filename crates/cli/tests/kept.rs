@@ -5,7 +5,7 @@
 mod common;
 use common::*;
 
-const TOOLS: &str = r#"import "std/chan.vow"; import "std/fun.vow"; import "std/shared.vow"; import "std/task.vow"; import "std/vec.vow"; import "lib.vow";
+const TOOLS: &str = r#"import "std/chan.vow"; import "std/fun.vow"; import "std/shared.vow"; import "std/task.vow"; import "std/vec.vow"; import "std/order.vow"; import "lib.vow";
 proc nothing(e: Unit) -> Unit { Unit.unit }
 proc stored(f: proc(n: i64) -> i64) -> fun.Proc(i64, i64) { fun.new(Unit, i64, i64, Unit.unit, proc(ref e: Unit, n: i64) => f(n), nothing) }
 proc keep(f: proc(n: i64) -> i64) -> i64 { let p = stored(f); let r = fun.call(i64, i64, p, 1); fun.drop(i64, i64, p); r }
@@ -54,6 +54,19 @@ const PROGRAMS: &[(bool, &str, &str)] = &[
     // An operation that keeps what it is given, and one that does not.
     (true, "service Reg { on(f: proc(n: i64) -> i64) -> i64 }\nproc use(ref s: Str) -> i64 needs Reg { Reg.on($L) }\n", "provide Reg { on(f) => keep(f) } { use(s) }"),
     (false, "service Reg { on(f: proc(n: i64) -> i64) -> i64 }\nproc use(ref s: Str) -> i64 needs Reg { Reg.on($L) }\n", "provide Reg { on(f) => calls(f) } { use(s) }"),
+    // The body of a transaction gets what borrows and what keeps. It may not give the one to the other.
+    (false, "proc with_tx(f: proc(n: i64) -> i64, body: proc(exec: proc(n: i64) -> i64, later: proc(f: proc(n: i64) -> i64) -> i64) -> i64) -> i64 { body(f, keep) }\n", "with_tx($L, proc(exec, later) => { let a = exec(1); let b = later(proc(n: i64) => n + 1); a + b })"),
+    (true, "proc with_tx(f: proc(n: i64) -> i64, body: proc(exec: proc(n: i64) -> i64, later: proc(f: proc(n: i64) -> i64) -> i64) -> i64) -> i64 { body(f, keep) }\n", "with_tx($L, proc(exec, later) => later(exec))"),
+    // One that only hands on what keeps.
+    (false, "proc setup(run: proc(body: proc(on: proc(f: proc(n: i64) -> i64) -> i64) -> i64) -> i64, ref s: Str) -> i64 { run(proc(on) => { let a = on(proc(n: i64) => n); a + Str.len(s) }) }\n", "setup(proc(body) => body(keep), s)"),
+    (true, "proc setup(run: proc(body: proc(on: proc(f: proc(n: i64) -> i64) -> i64) -> i64) -> i64, ref s: Str) -> i64 { run(proc(on) => on($L)) }\n", "setup(proc(body) => body(keep), s)"),
+    // Who has a lock waits for its function. A new thread is not waited for.
+    (false, "", "{ let l = order.new(i64, 1, 5); let r = order.run(0, proc(u, turn) => order.use(turn, l, 1, proc(x, by, turn) => order.Did.did(x + by + Str.len(s), 1, turn))); order.drop(l, proc(x) => Unit.unit); r }"),
+    (true, "", "{ let l = order.new(i64, 1, 5); let r = order.run(0, proc(u, turn) => order.use(turn, l, 1, proc(x, by, turn) => { let k = keep($L); order.Did.did(x + by, k, turn) })); order.drop(l, proc(x) => Unit.unit); r }"),
+    (false, "", r#"order.run(0, proc(u, turn) => { let opened(tx, r, turn) = order.open(order.channel(i64, value = 2, room = 1), turn, 1); let turn = order.stop(r, turn, proc(x) => Unit.unit); let turn = order.start(tx, turn, 0, proc(tx, a, turn) => { let n = Str.len("a"); order.close(tx, turn) }); order.Back.back(1, turn) })"#),
+    (true, "", "order.run(0, proc(u, turn) => { let opened(tx, r, turn) = order.open(order.channel(i64, value = 2, room = 1), turn, 1); let turn = order.stop(r, turn, proc(x) => Unit.unit); let turn = order.start(tx, turn, 0, proc(tx, a, turn) => { let n = Str.len(s); order.close(tx, turn) }); order.Back.back(1, turn) })"),
+    // A value with a function that `derive` frees.
+    (true, "type Reg : Own { reg(p: fun.Proc(i64, i64), n: i64) } derive (free)\nproc on(r: Reg, f: proc(n: i64) -> i64) -> Reg { let reg(p, n) = r; fun.drop(i64, i64, p); Reg.reg(stored(f), n) }\n", "{ let r = on(Reg.reg(stored(proc(n: i64) => n), 1), $L); Reg.free(r); 1 }"),
 ];
 
 #[test]

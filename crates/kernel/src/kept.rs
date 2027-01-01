@@ -2,26 +2,27 @@
 //! of. Who is called could put it into a `fun.Proc`, hand it to a thread or send it into a channel, and its type does not show that.
 //!
 //! So each declaration says which functions it may not be given (`FnDecl::limits`), and this finds the least list. It walks through an
-//! elaborated body and knows of each function in it three things: whether it *borrows*, whether it *lends*, which is to give a function
-//! that borrows to one that it is given, and whether it *keeps* what it is given. Of a parameter nobody knows that here. So what is known of
-//! a function is a set of reasons ([`Why`]). Wherever one that borrows or lends could meet one that keeps, the reasons say for which
-//! arguments that would be so, and these go into the list. What a call gives can be what was given to it, and has all that is known of that,
-//! as far as its type allows it. What is stored may have none of the three, so nothing that is read from somewhere has.
+//! elaborated body and knows of each function in it whether it *borrows*, whether it *keeps* what it is given, whether it *lends*, which is
+//! to give a function that borrows to one that it is given, and whether it *gives on* one that keeps ([`Does`]). Of a parameter nobody knows
+//! that here. So what is known of a function is a set of reasons ([`Why`]). Wherever one that borrows or lends could meet one that keeps or
+//! gives on, the reasons say for which arguments that would be so, and these go into the list. What a call gives can be what was given to it, and has all that is known of that,
+//! as far as its type allows it. What is stored may have none of these, so nothing that is read from somewhere has.
 //!
 //! docs/internals/hidden.md has the rules and why they are enough.
 
+use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
-use vow_core::{Decl, Diag, FnDecl, Limit, Mult, Name, NoFunction, Not, Nth, Param, Run, Span, Term, TermRef, With};
+use vow_core::{Decl, Diag, Does, FnDecl, Limit, Mult, Name, NoFunction, Not, Nth, Param, Run, Span, Term, TermRef, With};
 use vow_linear::codes::E_HOLDER_KEPT;
 
 use crate::check::{Checker, Ctx};
-use crate::globals::Kind;
+use crate::globals::{Globals, Kind};
 use crate::hidden::Claim;
 use crate::scope::{self, Ty};
-use crate::term_util::{has_loop, has_var, spine};
+use crate::term_util::{for_children, has_loop, has_var, spine};
 use crate::value::{vbad, vvar, Val, V};
 use crate::{gave_up, Env};
 
@@ -36,7 +37,7 @@ pub(crate) fn nth(n: usize, on: bool) -> Nth {
     }
 }
 
-const ANY: Nth = Nth { n: 0, on: true };
+const ANY: Nth = Nth::ANY;
 
 /// Whether one parameter can be meant by both.
 fn meets(a: Nth, b: Nth) -> bool {
@@ -50,17 +51,14 @@ pub(crate) fn covers(a: Nth, b: Nth) -> bool {
 
 /// Whether what may not be `a` may not be `b` either.
 pub(crate) fn forbids(a: Not, b: Not) -> bool {
-    match (a, b) {
-        (Not::Lend(a), Not::Lend(b)) | (Not::Keep(a), Not::Keep(b)) => covers(a, b),
-        _ => a == b,
-    }
+    a.does == b.does && covers(a.at, b.at) && covers(a.of, b.of)
 }
 
 /// Whether `a` is so wherever `b` is.
 pub(crate) fn follows(a: Option<With>, b: Option<With>) -> bool {
     match (a, b) {
         (None, _) => true,
-        (Some(With::Keeps(x, a)), Some(With::Keeps(y, b))) => x == y && covers(a, b),
+        (Some(With::Also(x, a)), Some(With::Also(y, b))) => x == y && forbids(a, b),
         _ => a == b,
     }
 }
@@ -78,11 +76,37 @@ fn ahead(a: Nth, k: usize) -> Nth {
     nth(a.n as usize + k, a.on)
 }
 
-/// How much a function has to take for what may be known of it: one that borrows is any, one that keeps takes a function, and one that lends
-/// takes one of these.
+/// How much a function has to take for what may be known of it: one that borrows is any, one that keeps takes a function, one that lends
+/// takes one of these, and one that gives on what keeps takes one of these.
 const BORROWS: usize = 0;
 const KEEPS: usize = 1;
 const LENDS: usize = 2;
+const GIVES: usize = 3;
+
+fn depth(does: Does) -> usize {
+    match does {
+        Does::Borrow => BORROWS,
+        Does::Keep => KEEPS,
+        Does::Lend | Does::Hand => LENDS,
+        Does::Give => GIVES,
+    }
+}
+
+/// Two meet if one of these brings something and the other one keeps it.
+fn brings(does: Does) -> bool {
+    matches!(does, Does::Borrow | Does::Lend)
+}
+
+/// What a function does with its parameter `at` if that may not be `not`.
+fn against(not: Not, at: Nth) -> Not {
+    match not.does {
+        Does::Borrow => Not::keep(at),
+        Does::Keep | Does::Give => Not { does: Does::Lend, at, of: not.at },
+        Does::Lend => Not { does: Does::Give, at, of: not.at },
+        // Only a declaration asks that of a parameter, and never of one that is still to come.
+        Does::Hand => Not { does: Does::Give, at, of: ANY },
+    }
+}
 
 /// Why something is known of a function.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -108,44 +132,93 @@ impl Why {
 
 type Reasons = BTreeSet<Why>;
 
-/// For each of its parameters, or for some together.
-type Places = BTreeSet<(Nth, Why)>;
+/// The least of all that are `does`.
+fn first_of(does: Does) -> (Not, Why) {
+    let least = Nth { n: 0, on: false };
+    (Not { does, at: least, of: least }, SURE)
+}
 
-/// What is said there of one that `p` can mean.
-fn of_place(all: &Places, p: Nth) -> Reasons {
-    all.iter().filter(|(q, _)| meets(*q, p)).map(|(_, w)| *w).collect()
+/// Which two of the first `n` parameters of a function it brings together: what the first one borrows could be kept by the second one.
+#[derive(Clone, Default)]
+struct Hands {
+    n: usize,
+    pairs: BTreeSet<(Nth, Nth, Why)>,
 }
 
 /// What is known of a function.
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Default)]
 struct Known {
-    borrows: Reasons,
-    /// It gives something that borrows, lends or keeps to what it is given for this parameter.
-    lends: Places,
-    /// It keeps what it is given for this one.
-    keeps: Places,
+    /// What it is and does, but for [`Does::Hand`].
+    all: BTreeSet<(Not, Why)>,
+    /// `None` if nobody knows. It is not in `all`, because it does not go along with what the function is given to or stored in.
+    hands: Option<Hands>,
+    /// It is what was given for the parameter at this level, and nothing else.
+    me: Option<usize>,
     /// A variable that it borrows, for messages.
     of: Option<Name>,
 }
 
 impl Known {
     fn nothing(&self) -> bool {
-        self.borrows.is_empty() && self.lends.is_empty() && self.keeps.is_empty()
+        self.all.is_empty()
     }
 
     fn add(&mut self, other: &Known) {
-        self.borrows.extend(&other.borrows);
-        self.lends.extend(&other.lends);
-        self.keeps.extend(&other.keeps);
+        self.all.extend(&other.all);
+        self.me = self.me.filter(|_| self.me == other.me);
+        match (&mut self.hands, &other.hands) {
+            (Some(a), Some(b)) if a.n == b.n => a.pairs.extend(&b.pairs),
+            (a, _) => *a = None,
+        }
         if self.of.is_none() {
             self.of.clone_from(&other.of);
         }
     }
 
+    fn all_that(&self, does: Does) -> impl Iterator<Item = &(Not, Why)> {
+        self.all.range(first_of(does)..).take_while(move |(n, _)| n.does == does)
+    }
+
+    /// Why it is or does `what`.
+    fn is(&self, what: Not) -> Reasons {
+        let all = self.all_that(what.does).filter(|(n, _)| meets(n.at, what.at) && meets(n.of, what.of));
+        all.map(|(_, w)| match w.given {
+            // Of this one nobody needs to know more than what is asked.
+            Some((l, n)) if self.me == Some(l) && n.of == ANY => Why { given: Some((l, Not { of: what.of, ..n })), ..*w },
+            _ => *w,
+        })
+        .collect()
+    }
+
+    /// Why it brings or keeps anything.
+    fn any(&self, bringing: bool) -> Reasons {
+        self.all.iter().filter(|(n, _)| brings(n.does) == bringing).map(|(_, w)| *w).collect()
+    }
+
+    /// Why it brings together what it is given for `i` and for `j`. `None`: it has to be expected. `params`: of the declaration.
+    fn together(&self, params: usize, i: Nth, j: Nth) -> Option<Reasons> {
+        if let Some(l) = self.me {
+            return (l < params).then(|| [Why::given(l, Not { does: Does::Hand, at: i, of: j })].into());
+        }
+        let hands = self.hands.as_ref().filter(|h| [i, j].iter().all(|p| !p.on && (p.n as usize) < h.n))?;
+        Some(hands.pairs.iter().filter(|(a, b, _)| meets(*a, i) && meets(*b, j)).map(|(_, _, w)| *w).collect())
+    }
+
     /// Without what is sure to borrow. That is refused by another rule where it could get to what it was not given to (`vow-linear`,
     /// returned.rs).
     fn unsure(&self) -> Reasons {
-        self.borrows.iter().filter(|b| **b != SURE).copied().collect()
+        self.all_that(Does::Borrow).map(|(_, b)| *b).filter(|b| *b != SURE).collect()
+    }
+
+    /// What something has that took part in this or got it: it can be this one, or one that gives this one to what it is given.
+    fn carried(&self) -> BTreeSet<(Not, Why)> {
+        let any = |does| Not { does, at: ANY, of: ANY };
+        let of = |(n, w): &(Not, Why)| match n.does {
+            Does::Borrow => [(Not::BORROW, *w), (any(Does::Lend), *w)],
+            Does::Lend => [(any(Does::Lend), *w); 2],
+            _ => [(any(Does::Keep), *w), (any(Does::Give), *w)],
+        };
+        self.all.iter().filter(|a| **a != (Not::BORROW, SURE)).flat_map(of).collect()
     }
 }
 
@@ -156,8 +229,8 @@ struct Bound<'a> {
     /// The value of a `let` that may be unfolded.
     val: Option<&'a TermRef>,
     known: Rc<Known>,
-    /// For which reasons it is a function, one that takes a function, and one that takes one of these.
-    is: [OnceCell<Reasons>; 3],
+    /// For which reasons it is a function of each depth, from [`BORROWS`] to [`GIVES`].
+    is: [OnceCell<Reasons>; 4],
 }
 
 /// A lambda that is walked through.
@@ -165,13 +238,15 @@ struct Around {
     /// The level of its first parameter.
     base: usize,
     known: Known,
+    /// Which two of its parameters it brings together.
+    pairs: BTreeSet<(Nth, Nth, Why)>,
 }
 
 /// What was found in one body.
 #[derive(Default)]
 struct Found {
     limits: BTreeMap<(u32, Not, Option<With>), Span>,
-    claims: Vec<Claim>,
+    claims: BTreeMap<u32, Claim>,
     diags: Vec<Diag>,
     /// The declarations that it calls, or gives to others.
     calls: BTreeSet<Name>,
@@ -194,7 +269,7 @@ struct Walk<'a, 'g> {
     ctx: Ctx,
     around: Vec<Around>,
     /// For each loop how its variables are passed, and what is known of its value.
-    loops: Vec<(Vec<Mult>, Known)>,
+    loops: Vec<(Vec<Mult>, Option<Rc<Known>>)>,
     found: Found,
 }
 
@@ -217,7 +292,7 @@ const UNKNOWN: usize = 1 << 24;
 
 /// Whether what has the type `ty` may be a function, as far as it is written out: one of this depth, so that with
 /// [`KEEPS`] it takes a function, or may have more parameters than it shows.
-fn may_be_function(g: &crate::globals::Globals, ty: &Term, deep: usize) -> bool {
+fn may_be_function(g: &Globals, ty: &Term, deep: usize) -> bool {
     match ty {
         Term::Pi { .. } if deep == 0 => true,
         Term::Pi { mult, dom, cod, .. } => {
@@ -249,18 +324,28 @@ fn arrows(mut ty: &Term) -> (Vec<(Mult, Option<&TermRef>)>, &Term) {
 }
 
 impl Found {
-    fn limit(&mut self, param: usize, not: Not, with: Option<With>, at: Span) {
-        let param = level(param);
-        if self.limits.contains_key(&(param, not, with)) || self.limits.contains_key(&(param, not, None)) {
+    /// Whether this may not be given in any case.
+    fn has(&self, (param, not): (usize, Not)) -> bool {
+        self.limits.contains_key(&(level(param), not, None))
+    }
+
+    fn limit(&mut self, (param, not): (usize, Not), with: Option<With>, at: Span) {
+        let key = (level(param), not, with);
+        if self.has((param, not)) || self.limits.contains_key(&key) {
             return;
         }
-        let conditions = self.limits.range((param, not, None)..).take_while(|(l, _)| (l.0, l.1) == (param, not)).count();
-        self.limits.insert((param, not, with.filter(|_| conditions < MOST as usize)), at);
+        let before: Vec<_> = self.limits.range((key.0, not, None)..).map(|l| *l.0).take_while(|l| (l.0, l.1) == (key.0, not)).collect();
+        if with.is_some() && before.len() < MOST as usize {
+            self.limits.insert(key, at);
+            return;
+        }
+        before.iter().for_each(|l| _ = self.limits.remove(l));
+        self.limits.insert((key.0, not, None), at);
     }
 
     /// The list, without what follows from the rest of it.
     fn list(&self) -> Vec<Limit> {
-        let of_one = |param: u32| self.limits.range((param, Not::Borrow, None)..).take_while(move |l| l.0 .0 == param);
+        let of_one = |param: u32| self.limits.range((param, first_of(Does::Borrow).0, None)..).take_while(move |l| l.0 .0 == param);
         let said = |l: &(u32, Not, Option<With>)| of_one(l.0).any(|(m, _)| m != l && forbids(m.1, l.1) && follows(m.2, l.2));
         self.limits
             .iter()
@@ -287,22 +372,22 @@ impl<'a, 'g> Walk<'a, 'g> {
         let (l, g) = (self.scope.len(), self.ck.ev.g);
         let mut known = Known::default();
         if mult != Mult::Ghost && may_be_function(g, ty, BORROWS) {
-            known.borrows.insert(Why::given(l, Not::Borrow));
+            let mut may = |not: Not| _ = known.all.insert((not, Why::given(l, not)));
+            let of = |does, at| Not { does, at, of: ANY };
+            may(Not::BORROW);
             let (params, ret) = arrows(ty);
             for (i, dom) in params.iter().enumerate().filter(|(_, p)| p.0 != Mult::Ghost).filter_map(|(i, p)| Some((nth(i, false), p.1?))) {
-                if may_be_function(g, dom, BORROWS) {
-                    known.keeps.insert((i, Why::given(l, Not::Keep(i))));
-                }
-                if may_be_function(g, dom, KEEPS) {
-                    known.lends.insert((i, Why::given(l, Not::Lend(i))));
+                for (does, deep) in [(Does::Keep, BORROWS), (Does::Lend, KEEPS), (Does::Give, LENDS)] {
+                    if may_be_function(g, dom, deep) {
+                        may(of(does, i));
+                    }
                 }
             }
             // It may have more that it does not show.
             if may_be_function(g, after(ret), BORROWS) {
-                let more = nth(params.len(), true);
-                known.keeps.insert((more, Why::given(l, Not::Keep(more))));
-                known.lends.insert((more, Why::given(l, Not::Lend(more))));
+                [Does::Keep, Does::Lend, Does::Give].iter().for_each(|does| may(of(*does, nth(params.len(), true))));
             }
+            known.me = Some(l);
         }
         self.bind(name, mult, Ty::Written(ty), None, Rc::new(known));
     }
@@ -327,7 +412,7 @@ impl<'a, 'g> Walk<'a, 'g> {
         }
     }
 
-    /// The reasons for which the variable `l` is a function of this depth: [`BORROWS`], [`KEEPS`] or [`LENDS`].
+    /// The reasons for which the variable `l` is a function of this depth.
     fn is(&mut self, l: usize, deep: usize) -> Reasons {
         if self.scope[l].is[deep].get().is_none() {
             self.context(l + 1);
@@ -397,7 +482,7 @@ impl<'a, 'g> Walk<'a, 'g> {
     where
         'g: 'a,
     {
-        let g: &'g crate::globals::Globals = self.ck.ev.g;
+        let g: &'g Globals = self.ck.ev.g;
         let Some(global) = g.get(name) else { return Callee::Other(Vec::new()) };
         let other = |ps: &'g [Param]| ps.iter().map(|p| (p.mult, Some(&p.ty))).collect::<Vec<_>>();
         match (&global.kind, global.decl.as_deref()) {
@@ -421,56 +506,114 @@ impl<'a, 'g> Walk<'a, 'g> {
 
     // ----- what meets what ------------------------------------------------------------------
 
-    /// What borrows or lends for the reasons `b` could be given to what keeps for the reasons `k`. `say` is for the message if that is so
-    /// whatever the parameters are.
-    fn meet(&mut self, b: &Reasons, k: &Reasons, at: Span, say: &dyn Fn() -> Diag) {
+    /// What brings something for the reasons `bs` could be given to what keeps it for the reasons `ks`. `say` is for the message if that is
+    /// so whatever the parameters are.
+    fn meet(&mut self, bs: &Reasons, ks: &Reasons, at: Span, say: &dyn Fn() -> Diag) {
+        let (mut bs, mut ks) = (Cow::Borrowed(bs), Cow::Borrowed(ks));
+        for i in (0..self.around.len()).rev() {
+            if bs.is_empty() || ks.is_empty() {
+                return;
+            }
+            // The innermost lambda of which something is a parameter. Those come last.
+            let own = Why::given(self.around[i].base, first_of(Does::Borrow).0);
+            let (own_b, own_k) = (bs.range(own..).next().is_some(), ks.range(own..).next().is_some());
+            if own_b || own_k {
+                let (mut b, mut k) = (bs.into_owned(), ks.into_owned());
+                let (b_, k_) = (b.split_off(&own), k.split_off(&own));
+                self.meet_inside(i, (&b_, &b), (&k_, &k));
+                (bs, ks) = (Cow::Owned(b), Cow::Owned(k));
+            }
+        }
         let mut wrong = false;
-        for (b, k) in b.iter().flat_map(|b| k.iter().map(move |k| (*b, *k))) {
-            wrong |= self.pair(b, k, at);
+        for b in bs.iter() {
+            for k in ks.iter() {
+                if !self.charge(1) {
+                    return;
+                }
+                let of_type = k.only.or(b.only);
+                match (b.given, k.given, of_type) {
+                    (None, None, None) => wrong = true,
+                    (None, None, Some(t)) => _ = self.found.claims.entry(t).or_insert_with(|| Claim::of_type(t, at)),
+                    (Some(b), Some((k, not)), _) => self.found.limit(b, Some(With::Also(level(k), not)), at),
+                    (Some(one), None, _) | (None, Some(one), _) => self.found.limit(one, of_type.map(With::Type), at),
+                }
+                // Then no other one says more.
+                if b.given.is_some_and(|b| self.found.has(b)) {
+                    break;
+                }
+            }
         }
         if wrong && self.found.diags.last().is_none_or(|d| d.span != at) {
             self.found.diags.push(say());
         }
     }
 
-    /// One of these pairs. True if it is so in any case.
-    fn pair(&mut self, b: Why, k: Why, at: Span) -> bool {
-        let (brings, keeps) = (b.given.map(|g| g.0), k.given.map(|g| g.0));
-        // Of two conditions one is enough.
-        let only = k.only.or(b.only);
-        let inner = brings.max(keeps).filter(|l| *l >= self.ck.params);
-        if let Some(i) = inner.and_then(|l| self.around.iter().rposition(|a| a.base <= l)) {
-            // The innermost lambda of which one of them is a parameter.
-            let base = self.around[i].base;
-            let own = |w: Why| w.given.filter(|g| g.0 >= base);
-            let deep = |not: Not| match not {
-                Not::Borrow => BORROWS,
-                Not::Keep(_) => KEEPS,
-                Not::Lend(_) => LENDS,
-            };
-            let (x, rest, is_kept) = match (own(b), own(k)) {
-                // Who calls it, and does not know what it is, sees to it that none of its arguments brings what another one keeps.
-                (Some(x), Some(y)) if x.0 != y.0 => return false,
-                (Some(x), own) => (x, k.given.filter(|_| own.is_none()), true),
-                (None, Some(y)) => (y, b.given, false),
-                (None, None) => return false,
-            };
-            // It matters only if what is given for the parameter is a function of this kind.
-            let when = if only.is_some() { [SURE.and(only)].into() } else { self.is(x.0, deep(x.1)) };
-            let known = &mut self.around[i].known;
-            let to = if is_kept { &mut known.keeps } else { &mut known.lends };
-            to.extend(when.into_iter().map(|w| (nth(x.0 - base, false), Why { given: rest, ..w })));
-            return false;
+    /// The same where some are so because of a parameter of the lambda `i` around: then the lambda does something with what it is given.
+    /// `own` and `rest`: the reasons that are of its parameters, and the others.
+    fn meet_inside(&mut self, i: usize, (own_b, rest_b): (&Reasons, &Reasons), (own_k, rest_k): (&Reasons, &Reasons)) {
+        let base = self.around[i].base;
+        // What counts is only what may not be given for which parameter, and if that is a function of this kind.
+        let short = |me: &mut Self, own: &Reasons| {
+            me.charge(own.len());
+            let all: BTreeSet<_> =
+                own.iter().filter_map(|w| w.given.map(|(l, not)| (l, against(not, nth(l - base, false)), not.does, w.only))).collect();
+            let with_types = all.into_iter().map(|(l, does, was, only)| {
+                let when = if only.is_some() { [SURE.and(only)].into() } else { me.is(l, depth(was)) };
+                (l, does, brings(was), when)
+            });
+            with_types.filter(|w| !w.3.is_empty()).collect::<Vec<_>>()
+        };
+        let (mut own_b, mut own_k) = (short(self, own_b), short(self, own_k));
+        // If the lambda does so to this parameter whatever else there is, no other reason says more.
+        let known = &self.around[i].known.all;
+        own_b.retain(|w| !known.contains(&(w.1, SURE)));
+        own_k.retain(|w| !known.contains(&(w.1, SURE)));
+        if !self.charge(own_b.len() * (rest_k.len() + own_k.len()) + own_k.len() * rest_b.len()) {
+            return;
         }
-        let of_type = only.map(With::Type);
-        match (b.given, k.given, only) {
-            (None, None, None) => return true,
-            (None, None, Some(t)) => self.found.claims.push(Claim::of_type(t, at)),
-            (None, Some((l, not)), _) => self.found.limit(l, not, of_type, at),
-            (Some((l, not)), Some((k, Not::Keep(p))), _) => self.found.limit(l, not, Some(With::Keeps(level(k), p)), at),
-            (Some((l, not)), _, _) => self.found.limit(l, not, of_type, at),
+        let Around { known, pairs, .. } = &mut self.around[i];
+        for (own, rest) in [(&own_b, rest_k), (&own_k, rest_b)] {
+            for (_, does, _, when) in own {
+                let why = rest.iter().flat_map(|r| when.iter().map(|w| Why { given: r.given, only: r.only.or(w.only) }));
+                known.all.extend(why.map(|w| (*does, w)));
+            }
         }
-        false
+        for (l, does, brings_b, when) in &own_b {
+            for (m, _, brings_k, when_k) in &own_k {
+                let only = |w: &Why| Why { given: None, only: w.only.or_else(|| when_k.first().and_then(|k| k.only)) };
+                let (x, y) = (nth(l - base, false), nth(m - base, false));
+                // Who calls it must not give it both. If one parameter is both, or both are of one kind, the first one is enough.
+                match (brings_b, brings_k) {
+                    (true, false) if l != m => pairs.extend(when.iter().map(|w| (x, y, only(w)))),
+                    (false, true) if l != m => pairs.extend(when.iter().map(|w| (y, x, only(w)))),
+                    _ => known.all.extend(when.iter().map(|w| (*does, only(w)))),
+                }
+            }
+        }
+    }
+
+    /// What `bs` and `ks` say could meet if what is called brings together what it is given, and `hands` is why it does.
+    fn meet_if(&mut self, bs: &Reasons, ks: &Reasons, hands: Option<Reasons>, at: Span, say: &dyn Fn() -> Diag) {
+        let Some(hands) = hands.filter(|h| !h.contains(&SURE)) else { return self.meet(bs, ks, at, say) };
+        if hands.is_empty() {
+            return;
+        }
+        // Two conditions are enough.
+        let given = |all: &Reasons| all.iter().filter(|w| w.given.is_some()).copied().collect::<Reasons>();
+        let types = |all: &Reasons| all.iter().filter(|w| w.given.is_none()).map(|w| w.only).collect::<BTreeSet<_>>();
+        let only =
+            |all: &Reasons, types: &BTreeSet<Option<u32>>| all.iter().flat_map(|w| types.iter().map(|t| w.and(*t))).collect::<Reasons>();
+        let (b, k, type_b, type_k) = (given(bs), given(ks), types(bs), types(ks));
+        self.meet(&b, &k, at, say);
+        self.meet(&only(&b, &type_k), &hands, at, say);
+        self.meet(&only(&k, &type_b), &hands, at, say);
+        self.meet(&only(&only(&hands, &type_b), &type_k), &sure(), at, say);
+    }
+
+    /// Takes steps for going through `n` reasons. False if there are none left.
+    fn charge(&self, n: usize) -> bool {
+        self.ck.ev.budget.charge(n as u64);
+        !self.ck.ev.budget.spent()
     }
 
     /// The variable `l` is used: a lambda around that is inside of its scope borrows what it does.
@@ -478,9 +621,9 @@ impl<'a, 'g> Walk<'a, 'g> {
         let b = &self.scope[l];
         let owned = matches!(b.mult, Mult::Linear | Mult::Ref);
         for a in self.around.iter_mut().rev().take_while(|a| l < a.base) {
-            a.known.borrows.extend(&b.known.borrows);
+            a.known.all.extend(b.known.all_that(Does::Borrow));
             if owned {
-                a.known.borrows.insert(SURE);
+                a.known.all.insert((Not::BORROW, SURE));
             }
             if a.known.of.is_none() {
                 a.known.of = if owned { Some(b.name.clone()) } else { b.known.of.clone() };
@@ -499,8 +642,9 @@ impl<'a, 'g> Walk<'a, 'g> {
                 .note("nobody who calls it later would know that")
                 .note("hint: pass it on as an argument, or call it here")
         };
-        self.meet(&of_place(&f.lends, ANY), &sure(), at, &|| wrong("gives a function that borrows a variable to what it is given"));
-        self.meet(&sure(), &of_place(&f.keeps, ANY), at, &|| wrong("keeps a function that it is given"));
+        let lends = f.all_that(Does::Lend).map(|a| a.1).collect();
+        self.meet(&lends, &sure(), at, &|| wrong("gives a function that borrows a variable to what it is given"));
+        self.meet(&sure(), &f.any(false), at, &|| wrong("keeps a function that it is given"));
     }
 
     // ----- terms ----------------------------------------------------------------------------
@@ -536,7 +680,7 @@ impl<'a, 'g> Walk<'a, 'g> {
             Term::EqElim { base, .. } => self.value(base),
             Term::Match { scrut, scrut_ty, eq_name, arms, .. } => {
                 self.store(scrut);
-                let (n, mut all) = (self.scope.len(), Rc::<Known>::default());
+                let (n, mut all) = (self.scope.len(), None);
                 for a in arms {
                     for (i, (x, m)) in a.binders.iter().zip(&a.mults).enumerate() {
                         self.read(x, *m, Ty::Field(scrut_ty.as_deref(), &a.ctor, i));
@@ -545,19 +689,17 @@ impl<'a, 'g> Walk<'a, 'g> {
                         self.read(h, Mult::Ghost, Ty::Nothing);
                     }
                     let one = self.value(&a.body);
-                    if !one.nothing() {
-                        Rc::make_mut(&mut all).add(&one);
-                    }
+                    self.either(&mut all, one);
                     self.back_to(n);
                 }
-                all
+                all.unwrap_or_default()
             }
             Term::Loop { vars, body, .. } => {
                 vars.iter().filter(|v| v.mult != Mult::Ghost).for_each(|v| self.store(&v.init));
                 vars.iter().for_each(|v| self.read(&v.name, v.mult, Ty::Written(&v.ty)));
-                self.loops.push((vars.iter().map(|v| v.mult).collect(), Known::default()));
+                self.loops.push((vars.iter().map(|v| v.mult).collect(), None));
                 self.value(body);
-                self.loops.pop().map(|l| Rc::new(l.1)).unwrap_or_default()
+                self.loops.pop().and_then(|l| l.1).unwrap_or_default()
             }
             Term::Continue { args, .. } => {
                 let mults = self.loops.last().map(|l| l.0.clone()).unwrap_or_default();
@@ -566,8 +708,9 @@ impl<'a, 'g> Walk<'a, 'g> {
             }
             Term::Break { value, .. } => {
                 let known = self.value(value);
-                if let Some(l) = self.loops.last_mut() {
-                    l.1.add(&known);
+                if let Some((mults, mut all)) = self.loops.pop() {
+                    self.either(&mut all, known);
+                    self.loops.push((mults, all));
                 }
                 Rc::default()
             }
@@ -575,6 +718,17 @@ impl<'a, 'g> Walk<'a, 'g> {
         };
         self.back_to(base);
         known
+    }
+
+    /// What is known of one that is `all` or `one`.
+    fn either(&self, all: &mut Option<Rc<Known>>, one: Rc<Known>) {
+        match all {
+            Some(all) => {
+                self.charge(one.all.len());
+                Rc::make_mut(all).add(&one);
+            }
+            None => *all = Some(one),
+        }
     }
 
     fn store(&mut self, t: &'a TermRef)
@@ -590,7 +744,7 @@ impl<'a, 'g> Walk<'a, 'g> {
         'g: 'a,
     {
         let base = self.scope.len();
-        self.around.push(Around { base, known: Known::default() });
+        self.around.push(Around { base, known: Known::default(), pairs: BTreeSet::new() });
         let loops = std::mem::take(&mut self.loops);
         let mut body = t;
         while let Term::Lam { mult, name, dom, body: inner, .. } = &**body {
@@ -601,11 +755,11 @@ impl<'a, 'g> Walk<'a, 'g> {
         let gives = self.value(body);
         self.loops = loops;
         self.back_to(base);
-        let mut known = self.around.pop().map(|a| a.known).unwrap_or_default();
+        let Some(Around { mut known, pairs, .. }) = self.around.pop() else { return Rc::default() };
+        known.hands = Some(Hands { n, pairs });
         // What it gives waits for more, and so does this one. If it was given to this one, who calls it knows that.
-        let from_outside = |w: &Why| w.given.is_none_or(|g| g.0 < base);
-        known.lends.extend(gives.lends.iter().filter(|l| from_outside(&l.1)).map(|(p, w)| (ahead(*p, n), *w)));
-        known.keeps.extend(gives.keeps.iter().filter(|k| from_outside(&k.1)).map(|(p, w)| (ahead(*p, n), *w)));
+        let later = gives.all.iter().filter(|(not, w)| *not != Not::BORROW && w.given.is_none_or(|g| g.0 < base));
+        known.all.extend(later.map(|(not, w)| (Not { at: ahead(not.at, n), ..*not }, *w)));
         Rc::new(known)
     }
 
@@ -618,28 +772,21 @@ impl<'a, 'g> Walk<'a, 'g> {
         let ty = ty(self);
         self.context(self.scope.len());
         let mut known = Known { of: f.of.clone().or_else(|| given.iter().find_map(|k| k.of.clone())), ..Known::default() };
-        let could = |deep: usize| ty.as_ref().map_or_else(sure, |ty| self.could_be(ty, deep));
-        let also = |w: Why, all: &Reasons| all.iter().map(|o| w.and(o.only)).collect::<Vec<_>>();
-        let n = given.len();
-        let borrows: Reasons = std::iter::once(f).chain(given.iter().map(|g| &**g)).flat_map(Known::unsure).collect();
-        if !borrows.is_empty() {
-            let when = could(BORROWS);
-            known.borrows = borrows.iter().flat_map(|w| also(*w, &when)).collect();
-            // It may give to others what it was given.
-            let when = could(LENDS);
-            known.lends = borrows.iter().flat_map(|w| also(*w, &when)).map(|w| (ANY, w)).collect();
-        }
         // `f` waits for what is behind the arguments. One of these can come back with other parameters before its own, or with less of them.
-        let all = |of: fn(&Known) -> &Places| {
-            let own = of(f).iter().filter_map(move |(p, w)| Some((behind(*p, n)?, *w)));
-            own.chain(given.iter().flat_map(move |g| of(g).iter().map(|(_, w)| (ANY, *w)))).collect::<Places>()
-        };
-        for (deep, places) in [(LENDS, all(|k| &k.lends)), (KEEPS, all(|k| &k.keeps))] {
-            if !places.is_empty() {
-                let when = could(deep);
-                let to = if deep == LENDS { &mut known.lends } else { &mut known.keeps };
-                to.extend(places.iter().flat_map(|(p, w)| also(*w, &when).into_iter().map(|w| (*p, w))));
-            }
+        let n = given.len();
+        let own = f.all.iter().filter(|(not, _)| *not != Not::BORROW);
+        let mut all: BTreeSet<_> = own.filter_map(|(not, w)| Some((Not { at: behind(not.at, n)?, ..*not }, *w))).collect();
+        let borrows = Known { all: f.all_that(Does::Borrow).copied().collect(), ..Known::default() };
+        for k in std::iter::once(&borrows).chain(given.iter().map(|g| &**g)) {
+            self.charge(k.all.len());
+            all.extend(k.carried());
+        }
+        let mut could: [Option<Reasons>; 4] = Default::default();
+        for (not, w) in all {
+            let deep = depth(not.does);
+            let when = could[deep].get_or_insert_with(|| ty.as_ref().map_or_else(sure, |ty| self.could_be(ty, deep)));
+            self.charge(when.len());
+            known.all.extend(when.iter().map(|o| (not, w.and(o.only))));
         }
         Rc::new(known)
     }
@@ -707,11 +854,7 @@ impl<'a, 'g> Walk<'a, 'g> {
                 Some(With::Type(w)) if (w as usize) < args.len() => self.given_type(args[w as usize].0),
                 _ => sure(),
             };
-            match l.not {
-                Not::Keep(p) => known.keeps.extend(why.iter().map(|w| (p, *w))),
-                Not::Lend(p) => known.lends.extend(why.iter().map(|w| (p, *w))),
-                Not::Borrow => {}
-            }
+            known.all.extend(why.iter().map(|w| (l.not, *w)));
         }
         known
     }
@@ -761,11 +904,30 @@ impl<'a, 'g> Walk<'a, 'g> {
         // Nobody knows what it does with its arguments. It may give each to each other one.
         for (i, k) in given.iter().enumerate().filter(|(_, k)| !k.nothing()) {
             let at = args[i].0.span();
-            let (i_, any) = (nth(i, false), of_place(&k.keeps, ANY));
-            self.kept(k, &of_place(&f.keeps, i_), at, name);
-            self.meet(&of_place(&f.lends, i_), &any, at, &|| lends_to(name, at));
-            for (_, other) in given.iter().enumerate().filter(|(j, _)| *j != i) {
-                self.kept(k, &of_place(&other.keeps, ANY), at, &format!("another argument of {name}"));
+            let mut met: BTreeMap<Not, Reasons> = BTreeMap::new();
+            for (not, w) in &k.all {
+                met.entry(against(*not, nth(i, false))).or_default().insert(*w);
+            }
+            for (does, why) in met {
+                self.charge(why.len() + f.all.len());
+                let other = f.is(does);
+                match does.does {
+                    Does::Keep => self.meet(&why, &other, at, &|| kept(k.of.as_deref(), at, name)),
+                    Does::Lend => self.meet(&other, &why, at, &|| lends_to(name, at)),
+                    _ => self.meet(&why, &other, at, &|| lends_to("this function", at)),
+                }
+            }
+        }
+        // It may give each to each other one, if nobody knows that it does not.
+        let keeping: Vec<Reasons> = given.iter().map(|k| k.any(false)).collect();
+        for (i, k) in given.iter().enumerate().filter(|(_, k)| !k.nothing()) {
+            let (bs, at) = (k.any(true), args[i].0.span());
+            for (j, ks) in keeping.iter().enumerate().filter(|(j, ks)| *j != i && !ks.is_empty() && !bs.is_empty()) {
+                let hands = f.together(self.ck.params, nth(i, false), nth(j, false));
+                self.meet_if(&bs, ks, hands, at, &|| match k.is(Not::BORROW).is_empty() {
+                    false => apart(k.of.as_deref(), at, name),
+                    true => lends_to("this function", at).note(PART_THEM),
+                });
             }
         }
         if spawned {
@@ -788,48 +950,49 @@ impl<'a, 'g> Walk<'a, 'g> {
         let run = |i: usize| params[i].0 != Mult::Ghost;
         let may = |i: usize, deep| run(i) && params[i].1.is_none_or(|ty| may_be_function(g, ty, deep));
         let mut known = Known::default();
-        // What it does with each parameter that is still to come: whether it keeps what is given for it, and whether it gives it what borrows.
-        let (mut keeping, mut lending) = (Vec::new(), Vec::new());
+        // What may not be given for a parameter that is still to come, with the type that it depends on.
+        let mut waits: BTreeSet<(usize, Not, Option<usize>)> = BTreeSet::new();
         if let (Some((ret, limits)), Term::Global { name, .. }) = (checked, head) {
             self.found.calls.insert(name.clone());
             let given: Vec<_> = args.iter().enumerate().map(|(i, (a, _))| if run(i) { self.value(a) } else { Rc::default() }).collect();
+            let mut hands = Hands { n: params.len() - n, ..Hands::default() };
             for l in limits.iter().filter(|l| (l.param as usize) < params.len()) {
-                let p = l.param as usize;
-                // Of a type that is still to come it has to be expected that it is that of a function.
-                let with = l.with.filter(|w| !matches!(w, With::Type(t) if *t as usize >= n));
-                let of_type = if let Some(With::Type(t)) = with { Some(t as usize) } else { None };
-                match with {
-                    // It gives what it has to one that is still to come.
-                    Some(With::Keeps(w, _)) if p < n && w as usize >= n => {
-                        let why = match l.not {
-                            Not::Borrow => given[p].unsure(),
-                            Not::Lend(q) => of_place(&given[p].lends, q),
-                            Not::Keep(_) => Reasons::new(),
-                        };
-                        known.lends.extend(why.iter().map(|y| (nth(w as usize - n, false), *y)));
+                let (mut all, mut of_type) = (vec![(l.param as usize, l.not)], None);
+                match l.with {
+                    Some(With::Also(w, not)) => all.push((w as usize, not)),
+                    // Of a type that is still to come it has to be expected that it is that of a function.
+                    Some(With::Type(t)) => of_type = Some(t as usize).filter(|t| *t < n),
+                    None => {}
+                }
+                // Who gives it later is not asked whether that brings two together, so it has to be expected.
+                all.retain(|(p, not)| *p < n || not.does != Does::Hand);
+                let (here, later): (Vec<_>, Vec<_>) = all.into_iter().partition(|(p, _)| *p < n);
+                match (&here[..], &later[..]) {
+                    ([], []) => self.meet(&sure(), &sure(), head.span(), &|| given_on(name, head.span())),
+                    ([(p, not), also @ ..], []) => {
+                        let with = also.first().map(|(w, not)| With::Also(level(*w), *not)).or(of_type.map(|t| With::Type(level(t))));
+                        self.limited(name, &Limit { param: level(*p), not: *not, with, at: l.at }, args, &given);
                     }
-                    _ if p < n => self.limited(name, &Limit { with, ..*l }, args, &given),
-                    _ if matches!(l.not, Not::Keep(_)) => lending.push((p, of_type)),
-                    Some(With::Keeps(w, q)) if (w as usize) < n => {
-                        let why = of_place(&given[w as usize].keeps, q);
-                        known.keeps.extend(why.iter().map(|y| (nth(p - n, false), *y)));
+                    ([(p, has), ..], [(i, not), ..]) => {
+                        let why = if *has == Not::BORROW { given[*p].unsure() } else { self.reasons(&given[*p], *has) };
+                        known.all.extend(why.iter().map(|w| (against(*not, nth(i - n, false)), *w)));
                     }
-                    // Who calls it sees to it that it gets no such two.
-                    Some(With::Keeps(w, _)) if w as usize != p => {}
-                    _ => keeping.push((p, of_type)),
+                    ([], [(i, a), (k, b)]) if i != k && brings(a.does) != brings(b.does) => {
+                        let (x, y) = if brings(a.does) { (i, k) } else { (k, i) };
+                        hands.pairs.insert((nth(x - n, false), nth(y - n, false), SURE));
+                    }
+                    ([], [(i, not), ..]) => _ = waits.insert((*i, *not, of_type)),
                 }
             }
+            known.hands = Some(hands);
             let of_result = self.of_result(limits, params.len(), args);
-            let more = params.len() - n;
-            known.lends.extend(of_result.lends.iter().map(|(p, w)| (ahead(*p, more), *w)));
-            known.keeps.extend(of_result.keeps.iter().map(|(p, w)| (ahead(*p, more), *w)));
+            let later = |(not, w): &(Not, Why)| (Not { at: ahead(not.at, params.len() - n), ..*not }, *w);
+            known.all.extend(of_result.all.iter().map(later));
             // It has what it was given, and what it gives may be that.
             for k in &given {
-                known.borrows.extend(k.unsure());
+                known.all.extend(k.unsure().into_iter().map(|w| (Not::BORROW, w)));
                 if may_be_function(g, after(ret), 0) {
-                    known.lends.extend(k.unsure().into_iter().map(|w| (ahead(ANY, more), w)));
-                    known.lends.extend(k.lends.iter().map(|(p, w)| (ahead(*p, more), *w)));
-                    known.keeps.extend(k.keeps.iter().map(|(p, w)| (ahead(*p, more), *w)));
+                    known.all.extend(k.carried().iter().filter(|(not, _)| *not != Not::BORROW).map(later));
                 }
                 if known.of.is_none() {
                     known.of.clone_from(&k.of);
@@ -837,22 +1000,26 @@ impl<'a, 'g> Walk<'a, 'g> {
             }
         } else {
             args.iter().enumerate().filter(|(i, _)| run(*i)).for_each(|(_, (a, _))| self.store(a));
-            keeping.extend((n..params.len()).filter(|i| may(*i, 0)).map(|i| (i, None)));
-            lending.extend((n..params.len()).filter(|i| may(*i, 1)).map(|i| (i, None)));
+            let any = |does| Not { does, at: ANY, of: ANY };
+            for (i, not) in (n..params.len()).flat_map(|i| [Not::BORROW, Not::keep(ANY), any(Does::Lend), any(Does::Give)].map(|d| (i, d)))
+            {
+                if may(i, depth(not.does)) {
+                    waits.insert((i, not, None));
+                }
+            }
+            known.hands = Some(Hands { n: params.len() - n, ..Hands::default() });
         }
-        if keeping.is_empty() && lending.is_empty() {
+        if waits.is_empty() {
             return Rc::new(known);
         }
-        let types = self.types(head, args, params.len(), &|i| keeping.iter().chain(&lending).any(|k| k.0 == i)).map(|t| t.1);
-        let all = keeping.iter().map(|k| (k, BORROWS)).chain(lending.iter().map(|l| (l, KEEPS)));
-        for (&(i, of_type), deep) in all {
+        let types = self.types(head, args, params.len(), &|i| waits.iter().any(|k| k.0 == i)).map(|t| t.1);
+        for (i, not, of_type) in waits {
             let ty = types.as_ref().and_then(|all| all.iter().find(|(k, _)| *k == i)).map(|t| &t.1);
-            let mut why = ty.map_or_else(sure, |ty| self.could_be(ty, deep));
+            let mut why = ty.map_or_else(sure, |ty| self.could_be(ty, depth(not.does)));
             if let (Some(t), true) = (of_type, why.contains(&SURE)) {
                 why = self.given_type(args[t].0);
             }
-            let to = if deep == KEEPS { &mut known.lends } else { &mut known.keeps };
-            to.extend(why.iter().map(|w| (nth(i - n, false), *w)));
+            known.all.extend(why.iter().map(|w| (against(not, nth(i - n, false)), *w)));
         }
         Rc::new(known)
     }
@@ -875,35 +1042,47 @@ impl<'a, 'g> Walk<'a, 'g> {
         self.if_function(&v)
     }
 
-    /// `f`, given for something that is called `keeper`, could be kept as `keeps` says.
-    fn kept(&mut self, f: &Known, keeps: &Reasons, at: Span, keeper: &str) {
-        self.meet(&f.borrows, keeps, at, &|| kept(f.of.as_deref(), at, keeper));
-        self.meet(&of_place(&f.lends, ANY), keeps, at, &|| lends_to("this function", at));
-    }
-
-    /// The same where that it is so for sure is refused by another rule.
+    /// The same as [`Walk::meet`] where that it is so for sure is refused by another rule.
     fn maybe(&mut self, b: &Reasons, k: &Reasons, at: Span) {
         self.meet(b, k, at, &|| Diag::new(crate::codes::E_INTERNAL, at, "a function that is sure to borrow"));
+    }
+
+    /// Why `f` is or does `not`.
+    fn reasons(&self, f: &Known, not: Not) -> Reasons {
+        self.charge(f.all.len());
+        if not.does == Does::Hand {
+            return f.together(self.ck.params, not.at, not.of).unwrap_or_else(sure);
+        }
+        f.is(not)
     }
 
     /// What `l` of the list of `name` says of its arguments.
     fn limited(&mut self, name: &Name, l: &Limit, args: Args<'_, 'a>, given: &[Rc<Known>]) {
         let Some(f) = given.get(l.param as usize).cloned() else { return };
         let at = args[l.param as usize].0.span();
-        let because = |d: Diag| if l.at.file == at.file { d.note(format!("because: what is at {}..{}", l.at.start, l.at.end)) } else { d };
-        if f.nothing() {
+        let (g, lists) = (self.ck.ev.g, self.lists);
+        let because = |d: Diag| match where_kept(g, lists, name, l, at.file) {
+            Some(note) => d.note(note),
+            None => d,
+        };
+        let is = self.reasons(&f, l.not);
+        if is.is_empty() {
             return;
         }
-        let keeps = match l.with {
+        let also = match l.with {
             None => sure(),
             Some(With::Type(t)) => self.given_type(args[t as usize].0),
-            Some(With::Keeps(w, p)) => given.get(w as usize).map(|g| of_place(&g.keeps, p)).unwrap_or_default(),
+            Some(With::Also(w, not)) => given.get(w as usize).map(|g| self.reasons(g, not)).unwrap_or_default(),
         };
-        match l.not {
-            Not::Borrow => self.meet(&f.borrows, &keeps, at, &|| because(kept(f.of.as_deref(), at, &format!("`{name}`")))),
-            Not::Lend(p) => self.meet(&of_place(&f.lends, p), &keeps, at, &|| because(lends_to("this function", at))),
-            Not::Keep(p) => self.meet(&keeps, &of_place(&f.keeps, p), at, &|| because(lends_to(&format!("`{name}`"), at))),
-        }
+        let say = || {
+            because(match l.not.does {
+                Does::Borrow => kept(f.of.as_deref(), at, &format!("`{name}`")),
+                Does::Lend => lends_to("this function", at),
+                Does::Keep | Does::Give => lends_to(&format!("`{name}`"), at),
+                Does::Hand => brought_together(name, at),
+            })
+        };
+        self.meet(&is, &also, at, &say);
     }
 
     /// What a thread is given is kept for as long as it runs. That one of them surely borrows is refused by `vow-linear`.
@@ -939,6 +1118,72 @@ fn kept(of: Option<&str>, at: Span, keeper: &str) -> Diag {
     Diag::new(E_HOLDER_KEPT, at, format!("this function borrows {what}, and {keeper} may keep it after the call"))
         .note("nothing says how long it needs what it borrows")
         .note("hint: a function that is kept takes what it needs along as its environment; for what others use too, give it a handle of its own, such as one of a `shared.Cell`")
+}
+
+/// What helps where two functions are given to a third one of which nobody knows what it does with them.
+const PART_THEM: &str = "hint: it could give the one to the other, and nobody asks a function that a lambda gets whether it does. Offer both with a `service` and `provide`, or call them apart. A declaration that is called with the function itself may do this with a parameter of its own";
+
+fn apart(of: Option<&str>, at: Span, name: &str) -> Diag {
+    let what = of.map_or("a variable".to_string(), |x| format!("`{}`", vow_core::shown::name(x)));
+    Diag::new(E_HOLDER_KEPT, at, format!("this function borrows {what}, and {name} gets it together with one that keeps what it is given"))
+        .note(PART_THEM)
+}
+
+fn brought_together(name: &str, at: Span) -> Diag {
+    Diag::new(
+        E_HOLDER_KEPT,
+        at,
+        format!("`{name}` gives this function one that borrows and one that keeps, and it could give the first to the second"),
+    )
+    .note("then what is borrowed would be kept after it is gone")
+    .note("hint: give it a function that is written here or has a name, in which the one that is kept does not use the one that borrows")
+}
+
+fn given_on(name: &str, at: Span) -> Diag {
+    Diag::new(
+        E_HOLDER_KEPT,
+        at,
+        format!("`{name}` gives its function one that borrows and one that keeps, and who gets `{name}` here could give it any function"),
+    )
+    .note("hint: call it here, or offer what it gives with a `service` and `provide`")
+}
+
+/// Where what `l` forbids to give to `name` is kept in the end, for a message in the file `here`.
+fn where_kept(g: &Globals, lists: &Lists, name: &Name, l: &Limit, here: u32) -> Option<String> {
+    let list = |name: &Name| {
+        let f = g.get(name)?.decl.as_deref()?.fns().find(|f| f.name == *name)?;
+        Some((f, lists.get(name).unwrap_or(&f.limits)))
+    };
+    let (mut name, mut at) = (name.clone(), l.at);
+    let mut to = None;
+    // Each gives it to the next one. A group can go around.
+    for _ in 0..MOST {
+        to = list(&name).and_then(|(f, _)| call_around(&f.body, at));
+        let Some((next, i)) = to.clone() else { break };
+        let Some(m) = list(&next).and_then(|(_, all)| all.iter().find(|m| m.param == level(i))) else { break };
+        (name, at) = (next, m.at);
+    }
+    let place = if at.file == here { format!(" at {}..{}", at.start, at.end) } else { String::new() };
+    match to {
+        Some((next, _)) => Some(format!("because: `{name}` gives it to `{next}`{place}")),
+        None if place.is_empty() => Some(format!("because: of what `{name}` does with it")),
+        None => Some(format!("because: of what `{name}` does{place}")),
+    }
+}
+
+/// The call in `body` of which an argument is at `at`: what is called, and the number of the argument.
+pub(crate) fn call_around(body: &TermRef, at: Span) -> Option<(Name, usize)> {
+    let mut left: Vec<&Term> = vec![body];
+    while let Some(t) = left.pop() {
+        if let Term::App { .. } = t {
+            let (head, args) = spine(t);
+            if let (Term::Global { name, .. }, Some(i)) = (head, args.iter().position(|a| a.0.span() == at)) {
+                return Some((name.clone(), i));
+            }
+        }
+        for_children(t, &mut |c| left.push(c));
+    }
+    None
 }
 
 fn lends_to(who: &str, at: Span) -> Diag {
@@ -977,7 +1222,7 @@ impl Env {
             let Some(found) = found else { continue };
             f.limits = lists.remove(&f.name).unwrap_or_default();
             diags.extend(found.diags);
-            self.claims.borrow_mut().entry(f.name.clone()).or_default().extend(found.claims);
+            self.claims.borrow_mut().entry(f.name.clone()).or_default().extend(found.claims.into_values());
         }
         match &self.ownership {
             _ if diags.is_empty() => Ok(()),
@@ -999,11 +1244,9 @@ impl Env {
         }
         // What it gives waits for more. It is as if that was given to this declaration. If it was given to it, who calls it knows that.
         let gives = w.value(&f.body);
-        for (p, why) in gives.keeps.iter().filter(|k| k.1.given.is_none()) {
-            w.found.limit(f.params.len(), Not::Keep(*p), why.only.map(With::Type), f.body.span());
-        }
-        for (p, why) in gives.lends.iter().filter(|l| l.1.given.is_none()) {
-            w.found.limit(f.params.len(), Not::Lend(*p), why.only.map(With::Type), f.body.span());
+        let asked = |why: &Why| why.given.is_some_and(|g| g.1.does != Does::Hand);
+        for (not, why) in gives.all.iter().filter(|(not, why)| *not != Not::BORROW && !asked(why)) {
+            w.found.limit((f.params.len(), *not), why.only.map(With::Type), f.body.span());
         }
         w.found
     }

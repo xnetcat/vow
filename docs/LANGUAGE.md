@@ -2176,10 +2176,13 @@ positions are ignored. Evaluation order is left to right.
 
    The function that is called may not keep the one it is given either, in a `fun.Proc`, for a thread that it starts, in a channel or a
    vector (`E2521`). Its type does not show this, and nothing has to be written for it: the checker finds for each declaration which of its parameters it keeps, also where it
-   only hands them on, and every call of it is checked against that. The message says where the function is kept. What only calls its function takes every lambda: `vec.fold`, `http.serve`, `task.start`.
+   only hands them on, and every call of it is checked against that. The message says where the function is kept, or, if that is in another file, by which declaration. What only calls its function takes every lambda: `vec.fold`, `http.serve`, `task.start`.
    - A function that is given to others keeps what it is given there: with `proc hand(f: F, k: proc(f: F) -> i64) -> i64 { k(f) }` the call `hand(lambda, keep)` is refused and `hand(lambda, calls)` is not.
    - What stands in a data value, in a vector or in the variable of a loop may not be a function that borrows or that keeps its arguments, for who reads it does not see which it is.
-   - A parameter that is a function may not be called with one that borrows and with one that keeps, in the same call: it could give the one to the other.
+   - A parameter that is a function can be called with one that borrows and one that keeps in the same call: with `proc with_tx(f: F, body: proc(exec: F, later: proc(f: F) -> i64) -> i64) -> i64 { body(f, keep) }`
+     a `body` that calls `later(exec)` is refused, and one that calls `exec` and gives something else to `later` is not. Only for a parameter of a lambda, and for a function
+     that was read or that a call gave, such a call is always refused: nobody can be asked what it does with the two.
+   - A declaration that nothing calls is checked, too.
    - A `compile fn g = f` is refused if `g` keeps a function that `f` only calls (`E2720`).
 
    A call whose result is a function takes no linear or borrowed argument either: the result might

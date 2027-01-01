@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use common::{read, repo, with_functions};
-use vow_core::{Assumed, Decl, Limit, Mult, Name, NoFunction, Not, Nth, Term, TermRef, With};
+use vow_core::{Assumed, Decl, Does, Limit, Mult, Name, NoFunction, Not, Nth, Term, TermRef, With};
 use vow_kernel::Env;
 use vow_recheck::Rechecker;
 use vow_syntax::{parse_file, Globals, ParseOptions};
@@ -318,6 +318,9 @@ struct Maker {
     parts: i32,
     /// Whether there are things that keep a function, functions of the program's own, and loops.
     keeps: bool,
+    /// How much deeper the types of the functions are than those of two arrows. Then there are choices between functions, too, and types that are
+    /// computed.
+    deeper: usize,
     /// Whether all functions are procs; only these have loops.
     procs: bool,
 }
@@ -410,6 +413,10 @@ impl Maker {
         if !ready.is_empty() && !self.one_in(3) {
             let back = self.below(ready.len()).min(self.below(ready.len()));
             return Some(ready[ready.len() - 1 - back].clone());
+        }
+        if self.deeper > 0 && depth > 0 && self.one_in(12) {
+            let (a, b) = (self.term(s, goal, depth - 1, false)?, self.term(s, goal, depth - 1, false)?);
+            return Some(format!("(if 1 <= {} {{ {a} }} else {{ {b} }})", self.below(3)));
         }
         if self.procs && depth > 0 && goal.small() && self.one_in(6) {
             if let Some(t) = self.rounds(s, goal, depth) {
@@ -510,7 +517,8 @@ impl Maker {
 
     /// A function of the program, which can use those before it.
     fn helper(&mut self, s: &Scope) -> Option<(String, Ty, String)> {
-        let ty = self.service(2, &[]);
+        let deep = 2 + self.below(1 + self.deeper);
+        let ty = self.service(deep, &[]);
         if !matches!(ty, Ty::Fun(..) | Ty::All(..)) {
             return None;
         }
@@ -635,7 +643,7 @@ impl Maker {
                     common.vars.push((x.into(), ty));
                 }
             }
-            for _ in 0..self.below(4) {
+            for _ in 0..self.below(4 + 2 * self.deeper) {
                 if let Some((x, ty, src)) = self.helper(&common) {
                     common.vars.push((x, ty));
                     own.push(src);
@@ -660,7 +668,21 @@ impl Maker {
             format!("fn g(ghost T: Type, {more}use: §(a0: T) -> i64, k: {}) -> i64 {{ {body} }}", k.show()),
             format!("fn run() -> i64 {{ g({}, {proof}{after}, {value}) }}", given.show()),
         ]);
-        Some(written(&own.join("\n"), self.procs))
+        let text = own.join("\n");
+        Some(written(&if self.deeper > 0 && self.one_in(3) { self.disguised(&text) } else { text }, self.procs))
+    }
+
+    /// `text` with some types of parameters computed.
+    fn disguised(&mut self, text: &str) -> String {
+        let (f, mut out, mut rest) = (f().show(), String::new(), text);
+        while let Some(i) = rest.find(&format!(": {f}")) {
+            let (before, after) = (&rest[..i + 2], &rest[i + 2 + f.len()..]);
+            out.push_str(before);
+            let typed = after.starts_with([')', ',']) && self.one_in(2);
+            out.push_str(if typed { ["FF(true)", "Id(§(n: i64) -> i64)"][self.below(2)] } else { &f });
+            rest = after;
+        }
+        out + rest
     }
 }
 
@@ -675,7 +697,9 @@ fn written(src: &str, procs: bool) -> String {
     src.replace('λ', "fn")
 }
 
-const HEAD: &str = "type Hold { hold(f: §(n: i64) -> i64) }
+const HEAD: &str = "λ FF(b: Bool) -> Type { if b { §(n: i64) -> i64 } else { i64 } }
+λ Id(X: Type) -> Type { X }
+type Hold { hold(f: §(n: i64) -> i64) }
 type Two(A: Type, B: Type) { two(a: A, b: B) }
 fn same(ghost A: Type, a: A) -> A { a }
 fn ap(ghost A: Type, ghost B: Type, f: §(a: A) -> B, a: A) -> B { f(a) }
@@ -709,6 +733,8 @@ struct Counts {
     caught: usize,
     /// One refuses and the other does not.
     apart: usize,
+    /// Of those that do harm with other lists, which the second checker has to refuse.
+    damaged: usize,
 }
 
 /// With `VOW_WHY=1` what else was wrong with a program.
@@ -785,6 +811,33 @@ fn number(name: &str, or: u64) -> u64 {
 }
 
 /// `want` random programs, each run and given to both checkers.
+const DAMAGE: u32 = 7;
+
+/// Says less in `all` than what is so, in one of some ways.
+fn damage(all: &mut Vec<Limit>, way: u32, below: &mut dyn FnMut(usize) -> usize) {
+    const DOES: [Does; 5] = [Does::Borrow, Does::Keep, Does::Lend, Does::Give, Does::Hand];
+    match way {
+        0 => return all.clear(),
+        1 => return all.retain(|_| below(2) == 0),
+        2 if !all.is_empty() => {
+            all.remove(below(all.len()));
+            return;
+        }
+        _ => {}
+    }
+    for l in all {
+        if below(2) == 0 {
+            continue;
+        }
+        match way {
+            3 => l.with = Some(With::Type(below(3) as u32)),
+            4 => l.with = Some(With::Also(below(3) as u32, Not { does: DOES[below(5)], at: Nth::ANY, of: Nth::ANY })),
+            5 => (l.not.at.on, l.not.of.on) = (below(2) == 0, false),
+            _ => l.not.does = DOES[below(5)],
+        }
+    }
+}
+
 fn try_programs(want: usize, seed: u64, keeps: bool) -> Counts {
     let (counts, wrong) = vow_kernel::with_big_stack(move || {
         let bases = [false, true].map(|procs| {
@@ -794,10 +847,11 @@ fn try_programs(want: usize, seed: u64, keeps: bool) -> Counts {
             let all = base.decls();
             (base, all)
         });
-        let mut maker = Maker { seed: seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1, names: 0, parts: 0, keeps, procs: false };
+        let mut maker = Maker { seed: seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1, names: 0, parts: 0, keeps, deeper: 0, procs: false };
         let (mut counts, mut wrong) = (Counts::default(), Vec::new());
         while counts.made < want && wrong.len() < 5 {
             maker.procs = keeps && counts.made % 2 == 1;
+            maker.deeper = number("VOW_DEEPER", counts.made as u64 / 2 % 3) as usize;
             let Some(src) = maker.program() else { continue };
             let (base, all) = &bases[usize::from(maker.procs)];
             counts.made += 1;
@@ -812,6 +866,25 @@ fn try_programs(want: usize, seed: u64, keeps: bool) -> Counts {
             let mut decls = all.clone();
             decls.extend(b.added.iter().map(|d| (d.name().clone(), d.clone())));
             let freed = Run { decls: &decls, texts: Vec::new(), kept: Vec::new(), steps: 0 }.frees_too_early();
+            // What is wrong stays so for the second checker, whatever the lists say.
+            for way in 0..if freed { DAMAGE } else { 0 } {
+                let mut second = base.second.clone();
+                let refuses = b.added.iter().any(|d| {
+                    let mut d = d.clone();
+                    match &mut d {
+                        Decl::Fn(f) => damage(&mut f.limits, way, &mut |n| maker.below(n)),
+                        Decl::Rec(r) => std::iter::once(&mut r.first)
+                            .chain(&mut r.rest)
+                            .for_each(|f| damage(&mut f.limits, way, &mut |n| maker.below(n))),
+                        _ => {}
+                    }
+                    second.add(&d).is_err()
+                });
+                counts.damaged += 1;
+                if !refuses {
+                    wrong.push(format!("the second checker takes it with lists damaged in the way {way}\n{src}"));
+                }
+            }
             match (&first, &second) {
                 (None, None) => counts.accepted += 1,
                 (Some(_), Some(_)) if freed => counts.caught += 1,
@@ -958,11 +1031,8 @@ fn what_a_body_keeps_cannot_be_left_out() {
                     };
                     // Left out, of another parameter, of less parameters of what is given, and only under a condition.
                     let mut said = vec![with(&|l| _ = l.remove(j)), with(&|l| l[j].param += 1)];
-                    if let Not::Keep(Nth { n, on: true }) | Not::Lend(Nth { n, on: true }) = lists[i][j].not {
-                        said.push(with(&|l| {
-                            let less = Nth { n: n + 1, on: true };
-                            l[j].not = if let Not::Keep(_) = l[j].not { Not::Keep(less) } else { Not::Lend(less) };
-                        }));
+                    if let (Nth { n, on: true }, true) = (lists[i][j].not.at, lists[i][j].not != Not::BORROW) {
+                        said.push(with(&|l| l[j].not.at.n = n + 1));
                     }
                     if lists[i][j].with.is_none() {
                         said.push(with(&|l| l[j].with = Some(With::Type(99))));
@@ -1112,7 +1182,7 @@ fn what_is_known_of_each_builtin() {
             let Decl::Fn(mut f) = d else { unreachable!() };
             // Each parameter that could be a function may not be one that borrows, if the builtin keeps it.
             let could = |p: &vow_core::Param| p.mult != Mult::Ghost && matches!(&*head(&p.ty), Term::Var { .. } | Term::Pi { .. });
-            let kept = |i: usize| f.limits.iter().any(|l| l.param as usize == i && l.not == Not::Borrow && l.with.is_none());
+            let kept = |i: usize| f.limits.iter().any(|l| l.param as usize == i && l.not == Not::BORROW && l.with.is_none());
             let could: Vec<usize> = e.params.iter().enumerate().filter(|(_, p)| could(p)).map(|(i, _)| i).collect();
             if !could.iter().all(|i| kept(*i)) {
                 assert!(!could.iter().any(|i| kept(*i)), "{name}: some of them");
@@ -1227,4 +1297,47 @@ fn a_list_grows_no_faster_than_its_declaration() {
         })
     });
     assert!(lengths[3] <= 320 * 4 * 65 && lengths[3] < lengths[2] * 3, "{lengths:?}");
+}
+
+/// Programs of a few KB in which much could meet: many functions that take many functions are all given to one, and what comes out is given
+/// on, many times. Each pair counts, in both checkers, and none is looked at again and again.
+#[test]
+fn what_could_meet_is_not_gone_through_in_pairs() {
+    let (p, calls) = (20, 200);
+    let list = |one: &dyn Fn(usize) -> String| (0..p).map(one).collect::<Vec<_>>().join(", ");
+    let sum = |one: &dyn Fn(usize) -> String| (0..calls).map(one).collect::<Vec<_>>().join(" + ");
+    let ty = format!("({}) -> i64", list(&|j| format!("a{j}: (f: $F) -> i64")));
+    let t = "(k: (f: $F) -> i64, g: $F) -> i64";
+    let given = list(&|i| format!("b{i}: {ty}"));
+    let own = list(&|i| format!("p{i}: {ty}"));
+    let names = list(&|i| format!("p{i}"));
+    let head = format!("h: ({given}) -> {t}, u: (x: {t}, y: {t}) -> i64");
+    let programs = [
+        // The same two, again and again.
+        format!("fn a({head}, {own}) -> i64 {{ let q = h({names}); {} }}", sum(&|_| "u(q, q)".into())),
+        // In a lambda, where all are parameters of that, and in one where they are from around it.
+        format!(
+            "fn a(go: (f: ({head}, {own}) -> i64) -> i64) -> i64 {{ go(fn({head}, {own}) => {{ let q = h({names}); {} }}) }}",
+            sum(&|_| "u(q, q)".into())
+        ),
+        format!(
+            "fn a({head}, go: (f: (n: i64) -> i64) -> i64, {own}) -> i64 {{ go(fn(n: i64) => {{ let q = h({names}); {} }}) }}",
+            sum(&|_| "u(q, q)".into())
+        ),
+        // Each time others.
+        format!(
+            "fn a(h: (b: {ty}, n: i64) -> {t}, u: (x: {t}, y: {t}) -> i64, {own}) -> i64 {{ {} }}",
+            sum(&|i| format!("u(h(p{}, {i}), h(p{}, {i}))", i % p, i / p % p))
+        ),
+    ];
+    let steps = vow_kernel::with_big_stack(move || {
+        let base = base();
+        programs.map(|src| {
+            let mut b = base.clone();
+            assert_eq!(b.add(9, &with_functions(&src), false), Some([None, None]), "{}", &src[..200]);
+            b.steps
+        })
+    });
+    println!("{steps:?}");
+    assert!(steps.iter().flatten().all(|s| *s < 3_000_000), "{steps:?}");
 }

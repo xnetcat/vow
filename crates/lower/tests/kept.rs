@@ -19,6 +19,9 @@ proc stow(f: proc(a: i64) -> i64) -> i64 {
 proc once(f: proc(a: i64) -> i64) -> i64 { let p = fun.once(Unit, i64, i64, Unit.unit, proc(e: Unit, n: i64) => f(n), nothing); fun.run(i64, i64, p, 1) }
 proc quiet(f: proc(a: i64) -> i64) -> Unit { f(1); Unit.unit }
 proc go(f: proc(a: i64) -> i64) -> i64 { spawn quiet(f); 1 }
+fn nat(b: Bool) -> Type { if b { proc(a: i64) -> i64 } else { i64 } }
+proc pairs(f: proc(a: i64) -> i64, g: proc(a: i64) -> i64, k: proc(a: proc(a: i64) -> i64, b: proc(a: i64) -> i64) -> i64) -> i64 { let a = k(f, g); a + k(g, f) }
+proc eqd(ghost T: Type, x: T, k: proc(a: T) -> i64) -> i64 { let p = fun.new(T, T, i64, x, proc(ref e: T, n: T) => 1, proc(e: T) => { let z = k(e); Unit.unit }); fun.drop(T, i64, p); 1 }
 proc both(ghost T: Type, x: T, f: proc(a: T) -> i64, g: proc(a: T) -> i64) -> i64 { let a = f(x); a + g(x) }
 ";
 
@@ -165,7 +168,11 @@ impl Maker {
                         self.value(&s, &Ty::Proc(vec![ty.clone()]), 1),
                         self.value(&s, &Ty::Proc(vec![ty.clone()]), 1),
                     );
-                    format!("let {r}0 = {c}; let {r} = both({}, {x}, {a}, {b});", ty.show())
+                    if self.below(4) == 0 {
+                        format!("let {r}0 = {c}; let {r} = eqd({}, {x}, {a});", ty.show())
+                    } else {
+                        format!("let {r}0 = {c}; let {r} = both({}, {x}, {a}, {b});", ty.show())
+                    }
                 }
                 _ => format!("let {r} = {c};"),
             });
@@ -179,6 +186,7 @@ impl Maker {
         (self.names, self.parts) = (0, 6);
         let simple = Ty::Proc(vec![Ty::Number]);
         self.procs = ["stow", "once", "go"].iter().map(|n| ((*n).into(), Ty::Proc(vec![simple.clone()]))).collect();
+        self.procs.push(("pairs".into(), Ty::Proc(vec![simple.clone(), simple.clone(), Ty::Proc(vec![simple.clone(), simple.clone()])])));
         let mut all = Vec::new();
         for _ in 0..1 + self.below(4) {
             let (x, n) = (self.fresh("h"), 1 + self.below(3));
@@ -207,7 +215,7 @@ impl Maker {
             .procs
             .clone()
             .iter()
-            .skip(3)
+            .skip(4)
             .map(|f| {
                 format!(
                     "let a{0} = {1}; let b{0} = a{0};",
@@ -234,7 +242,7 @@ fn the_checker_and_lowering_agree() {
         let mut maker = Maker { seed: seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1, names: 0, parts: 0, procs: Vec::new(), deep: 1 };
         let (mut right, mut kept, mut careful, mut other, mut wrong) = (0, 0, 0, std::collections::BTreeMap::new(), Vec::new());
         for i in 0..want {
-            maker.deep = 1 + usize::from(i % 2 == 0);
+            maker.deep = 1 + i as usize % 3;
             let src = maker.program();
             let (mut globals, mut env) = (globals.clone(), env.clone());
             let decls = parse_file(&mut globals, 9, &src, &ParseOptions { allow_builtin: false, visible: None })
@@ -249,7 +257,12 @@ fn the_checker_and_lowering_agree() {
                 (None, None) => right += 1,
                 (Some("E2521"), Some("E2521")) => kept += 1,
                 // Of a function that takes functions which take functions the lists do not say everything (docs/internals/hidden.md). Of others they do.
-                (Some("E2521"), None) if maker.deep > 1 => careful += 1,
+                (Some("E2521"), None) if maker.deep > 1 => {
+                    careful += 1;
+                    if src.len() < number("VOW_WHY", 0) as usize {
+                        println!("{}\n{src}\n", said[0].message);
+                    }
+                }
                 (_, Some(c)) if c != "E2521" => *other.entry(c).or_insert(0) += 1,
                 _ => wrong.push(format!("the checker says {:?}, lowering {:?}\n{src}", said.first(), built.map(|d| d[0].message.clone()))),
             }

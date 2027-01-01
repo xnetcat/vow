@@ -1,9 +1,12 @@
 ### What has to be changed in a program from 0.4
 
 - `vow check` refuses a call that gives a function which borrows to a declaration that keeps it (`E2521`): in a `fun.Proc` or `fun.Once`, for a thread, in a channel, behind a lock, or through others that do. Before, only
-  `vow build` and `vow run` did, so nothing that could be built has to change, but for two forms that no program of ours has:
-  `h(keep, fn(n) => n + Str.len(s))` with a parameter `h` that gets both a function that keeps and one that borrows, and a function that lends to one parameter of a function that keeps another one. Write `h` as a
-  declaration, or call the two apart.
+  `vow build` and `vow run` did. Three things that could be built are refused now. No program of ours has one:
+  - Inside a lambda, a call of a parameter of that lambda with both a function that borrows and one that keeps: `fn(h) => h(fn(n) => n + Str.len(s), keep)`. Call the two apart, or offer both with a `service` and `provide`.
+    A parameter of a declaration can be called so, but then the declaration can't be given on as a value.
+  - A declaration that is wrong in this way and that nothing calls. `vow build` left it out.
+  - Some functions with three parameters that are functions, of which one is given to another only together with the third.
+
   In all other cases give what is kept its own copy, or let it take what it needs as its environment (`docs/LANGUAGE.md` 5.7).
 - A function in a data value, a vector or the variable of a loop may not be one that borrows or keeps, also where the program puts it there by way of another function. Such programs could not be built either (`E3003`).
 - `compile fn g = f` is `E2720` if `g` keeps a function that `f` only calls.

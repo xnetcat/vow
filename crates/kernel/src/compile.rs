@@ -7,7 +7,7 @@
 
 use std::rc::Rc;
 
-use vow_core::{Assumed, Decl, Diag, FnDecl, FnKind, Limit, Name, NoFunction, Not, Term, TermRef};
+use vow_core::{Assumed, Decl, Diag, Does, FnDecl, FnKind, Limit, Name, NoFunction, Term, TermRef};
 
 use crate::codes::E_COMPILE;
 use crate::kept::{follows, forbids};
@@ -71,9 +71,10 @@ impl Env {
         // And only for what `from` may not be given.
         let said = |w: &Limit| a.limits.iter().any(|h| h.param == w.param && forbids(h.not, w.not) && follows(h.with, w.with));
         if let Some(w) = b.limits.iter().find(|w| !said(w)) {
-            let message = match (b.params.get(w.param as usize).map(|p| &p.name), w.not) {
+            let message = match (b.params.get(w.param as usize).map(|p| &p.name), w.not.does) {
                 (None, _) => format!("`{to}` gives a function that keeps what it is given"),
-                (Some(p), Not::Keep(_)) => format!("`{to}` gives `{p}` a function that borrows"),
+                (Some(p), Does::Keep | Does::Give) => format!("`{to}` gives `{p}` a function that borrows"),
+                (Some(p), Does::Hand) => format!("`{to}` gives `{p}` one function that borrows and one that keeps"),
                 (Some(p), _) => format!("`{to}` may keep the function given for `{p}`"),
             };
             return refuse(

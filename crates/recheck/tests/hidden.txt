@@ -1390,6 +1390,18 @@ interface Put(T: Type) { fn put(x: T, f: $F) -> i64; }
 instance Put(i64) { fn put(x, f) { let v = vec.push(vec.new($F), f); let n = vec.len(v); vec.drop(v); n } }
 proc all(ghost T: Type, x: T, f: $F) -> i64 where T: Put { Put.put(x, f) }
 proc run() -> i64 { let s = Str.from_i64(1); let r = all(1, $L); Str.drop(s); r }
+//// refused by the operation of an instance that asks for another one
+interface Put(T: Type) { fn put(x: T, f: $F) -> i64; }
+type Pair(T: Type) { pair(a: T, b: T) }
+instance Put(i64) { fn put(x, f) { let v = vec.push(vec.new($F), f); let n = vec.len(v); vec.drop(v); n } }
+instance Put(Pair(T: Type)) where T: Put { fn put(x, f) { match x { pair(a, b) => Put.put(a, f) + 1 } } }
+proc run() -> i64 { let s = Str.from_i64(1); let r = Put.put(Pair.pair(1, 2), $L); Str.drop(s); r }
+//// ok by one that asks for one that only calls
+interface Put(T: Type) { fn put(x: T, f: $F) -> i64; }
+type Pair(T: Type) { pair(a: T, b: T) }
+instance Put(i64) { fn put(x, f) { f(x) } }
+instance Put(Pair(T: Type)) where T: Put { fn put(x, f) { match x { pair(a, b) => Put.put(a, f) + 1 } } }
+proc run() -> i64 { let s = Str.from_i64(1); let r = Put.put(Pair.pair(1, 2), $L); Str.drop(s); r }
 //// refused more than can be told apart
 proc many(f0: $F, f1: $F, f2: $F, f3: $F, f4: $F, f5: $F, f6: $F, f7: $F, f8: $F, f9: $F, f10: $F, f11: $F, f12: $F, f13: $F, f14: $F, f15: $F, f16: $F, f17: $F, f18: $F, f19: $F, f20: $F, f21: $F, f22: $F, f23: $F, f24: $F, f25: $F, f26: $F, f27: $F, f28: $F, f29: $F, f30: $F, f31: $F, f32: $F, f33: $F, f34: $F, f35: $F, f36: $F, f37: $F, f38: $F, f39: $F, f40: $F, f41: $F, f42: $F, f43: $F, f44: $F, f45: $F, f46: $F, f47: $F, f48: $F, f49: $F, f50: $F, f51: $F, f52: $F, f53: $F, f54: $F, f55: $F, f56: $F, f57: $F, f58: $F, f59: $F, f60: $F, f61: $F, f62: $F, f63: $F, f64: $F, f65: $F, f66: $F, f67: $F, f68: $F, f69: $F) -> i64 { keep(f69) }
 proc go(k: proc(f0: $F, f1: $F, f2: $F, f3: $F, f4: $F, f5: $F, f6: $F, f7: $F, f8: $F, f9: $F, f10: $F, f11: $F, f12: $F, f13: $F, f14: $F, f15: $F, f16: $F, f17: $F, f18: $F, f19: $F, f20: $F, f21: $F, f22: $F, f23: $F, f24: $F, f25: $F, f26: $F, f27: $F, f28: $F, f29: $F, f30: $F, f31: $F, f32: $F, f33: $F, f34: $F, f35: $F, f36: $F, f37: $F, f38: $F, f39: $F, f40: $F, f41: $F, f42: $F, f43: $F, f44: $F, f45: $F, f46: $F, f47: $F, f48: $F, f49: $F, f50: $F, f51: $F, f52: $F, f53: $F, f54: $F, f55: $F, f56: $F, f57: $F, f58: $F, f59: $F, f60: $F, f61: $F, f62: $F, f63: $F, f64: $F, f65: $F, f66: $F, f67: $F, f68: $F, f69: $F) -> i64, f: $F) -> i64 { k(fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, fn(n: i64) => n, f) }
@@ -1524,6 +1536,102 @@ proc run() -> i64 { let s = Str.from_i64(1); let r = m0(20, $L); Str.drop(s); r 
 type Hold { hold(f: $F) }
 fn g(k: (h: Hold) -> i64) -> i64 { let c = fn(f: $F) => k(Hold.hold(f)); $<c($L); i64; r>$ }
 fn run() -> i64 { g(fn(h: Hold) => match h { hold(f) => f(1) }) }
+//// ok a keeper that is given on, to one that gives it nothing of ours
+proc setup(run: proc(body: proc(on: $K) -> i64) -> i64, ref s: Str) -> i64 { run(proc(on: $K) => { let a = on(fn(n: i64) => n); a + Str.len(s) }) }
+proc runner(body: proc(on: $K) -> i64) -> i64 { body(keep) }
+proc run() -> i64 { let s = Str.from_i64(1); let r = setup(runner, s); Str.drop(s); r }
+//// refused a keeper that is given on, to one that gives it what borrows
+proc setup(run: proc(body: proc(on: $K) -> i64) -> i64, f: $F) -> i64 { run(proc(on: $K) => on(f)) }
+proc runner(body: proc(on: $K) -> i64) -> i64 { body(keep) }
+proc run() -> i64 { let s = Str.from_i64(1); let r = setup(runner, $L); Str.drop(s); r }
+//// ok a keeper in one place and one that only calls in the other
+proc pair(k: proc(a: $F, b: $F) -> i64, f: $F, g: $F) -> i64 { k(f, g) }
+proc run() -> i64 { let s = Str.from_i64(1); let r = pair(proc(a: $F, b: $F) => { let x = a(1); x + keep(b) }, $L, fn(n: i64) => n); Str.drop(s); r }
+//// ok lent for the one place, kept for the other
+proc pair(k: proc(k: proc(a: $F, b: $F) -> i64) -> i64, h: proc(a: $F, b: $F) -> i64) -> i64 { k(h) }
+proc run() -> i64 { let s = Str.from_i64(1); let r = pair(proc(k: proc(a: $F, b: $F) -> i64) => k($L, fn(n: i64) => n), proc(a: $F, b: $F) => { let x = a(1); x + keep(b) }); Str.drop(s); r }
+//// refused lent for the place where it is kept
+proc pair(k: proc(k: proc(a: $F, b: $F) -> i64) -> i64, h: proc(a: $F, b: $F) -> i64) -> i64 { k(h) }
+proc run() -> i64 { let s = Str.from_i64(1); let r = pair(proc(k: proc(a: $F, b: $F) -> i64) => k(fn(n: i64) => n, $L), proc(a: $F, b: $F) => { let x = a(1); x + keep(b) }); Str.drop(s); r }
+
+#### A function that gets one that borrows and one that keeps
+type N { z, s(n: N) }
+type Two(A: Type, B: Type) { two(a: A, b: B) }
+proc nothing(u: Unit) -> Unit { Unit.unit }
+proc keep(f: $F) -> i64 {
+  let p = fun.new(Unit, i64, i64, Unit.unit, proc(ref e: Unit, n: i64) => f(n), nothing); let r = fun.call(i64, i64, p, 1); fun.drop(i64, i64, p); r }
+proc calls(f: $F) -> i64 { f(1) + f(2) }
+proc quiet(f: $F) -> Unit { f(1); Unit.unit }
+proc hand(f: $F, k: proc(f: $F) -> i64) -> i64 { k(f) }
+proc second(f: $F, g: $F) -> i64 { let a = keep(f); a + g(1) }
+proc with_tx(f: $F, body: proc(exec: $F, later: $K) -> i64) -> i64 { body(f, keep) }
+//// ok and does not bring them together
+proc run() -> i64 { let s = Str.from_i64(1); let r = with_tx($L, proc(exec: $F, later: $K) => { let a = exec(1); a + later(fn(n: i64) => n + 1) }); Str.drop(s); r }
+//// refused and brings them together
+proc run() -> i64 { let s = Str.from_i64(1); let r = with_tx($L, proc(exec: $F, later: $K) => later(exec)); Str.drop(s); r }
+//// refused and brings them together in a lambda
+proc run() -> i64 { let s = Str.from_i64(1); let r = with_tx($L, proc(exec: $F, later: $K) => later(fn(n: i64) => exec(n) + 1)); Str.drop(s); r }
+//// refused and brings them together under a name
+proc run() -> i64 { let s = Str.from_i64(1); let r = with_tx($L, proc(exec: $F, later: $K) => { let g = exec; let h = later; h(g) }); Str.drop(s); r }
+//// refused and has a name
+proc join(exec: $F, later: $K) -> i64 { later(exec) }
+proc run() -> i64 { let s = Str.from_i64(1); let r = with_tx($L, join); Str.drop(s); r }
+//// ok and has a name
+proc apart(exec: $F, later: $K) -> i64 { let a = exec(1); a + later(fn(n: i64) => n) }
+proc run() -> i64 { let s = Str.from_i64(1); let r = with_tx($L, apart); Str.drop(s); r }
+//// refused and has got an argument before
+proc join(n: i64, exec: $F, later: $K) -> i64 { later(exec) + n }
+proc run() -> i64 { let s = Str.from_i64(1); let r = with_tx($L, proc(exec: $F, later: $K) => join(1, exec, later)); Str.drop(s); r }
+//// ok and comes through another declaration
+proc outer(f: $F, body: proc(exec: $F, later: $K) -> i64) -> i64 { with_tx(f, body) }
+proc run() -> i64 { let s = Str.from_i64(1); let r = outer($L, proc(exec: $F, later: $K) => exec(1) + later(fn(n: i64) => n)); Str.drop(s); r }
+//// refused and comes through another declaration
+proc outer(f: $F, body: proc(exec: $F, later: $K) -> i64) -> i64 { with_tx(f, body) }
+proc run() -> i64 { let s = Str.from_i64(1); let r = outer($L, proc(exec: $F, later: $K) => later(exec)); Str.drop(s); r }
+//// refused and is wrapped by another declaration
+proc outer(f: $F, body: proc(exec: $F, later: $K) -> i64) -> i64 { with_tx(f, proc(exec: $F, later: $K) => body(exec, later)) }
+proc run() -> i64 { let s = Str.from_i64(1); let r = outer($L, proc(exec: $F, later: $K) => later(exec)); Str.drop(s); r }
+//// refused and is chosen
+proc run() -> i64 { let s = Str.from_i64(1); let g: proc(exec: $F, later: $K) -> i64 = if 1 <= 2 { proc(exec: $F, later: $K) => exec(1) } else { proc(exec: $F, later: $K) => later(exec) }; let r = with_tx($L, g); Str.drop(s); r }
+//// ok and is chosen
+proc run() -> i64 { let s = Str.from_i64(1); let g: proc(exec: $F, later: $K) -> i64 = if 1 <= 2 { proc(exec: $F, later: $K) => exec(1) } else { proc(exec: $F, later: $K) => later(fn(n: i64) => n) }; let r = with_tx($L, g); Str.drop(s); r }
+//// refused and is what a call gives
+proc twist(body: proc(later: $K, exec: $F) -> i64) -> proc(exec: $F, later: $K) -> i64 { proc(exec: $F, later: $K) => body(later, exec) }
+proc run() -> i64 { let s = Str.from_i64(1); let r = with_tx($L, twist(proc(later: $K, exec: $F) => later(exec))); Str.drop(s); r }
+//// refused and is given by a lambda
+proc run() -> i64 { let s = Str.from_i64(1); let g: proc(n: i64) -> proc(exec: $F, later: $K) -> i64 = proc(n: i64) => proc(exec: $F, later: $K) => later(exec); let h = g(1); let r = with_tx($L, h); Str.drop(s); r }
+//// refused and takes one after the other
+proc later_on(f: $F, body: proc(exec: $F) -> proc(later: $K) -> i64) -> i64 { body(f)(keep) }
+proc run() -> i64 { let s = Str.from_i64(1); let r = later_on($L, proc(exec: $F) => proc(later: $K) => later(exec)); Str.drop(s); r }
+//// refused and was stored
+type Body { body(b: proc(exec: $F, later: $K) -> i64) }
+proc run() -> i64 { let s = Str.from_i64(1); let r = match Body.body(proc(exec: $F, later: $K) => later(exec)) { body(b) => with_tx($L, b) }; Str.drop(s); r }
+//// refused and gives one to another one
+proc run() -> i64 { let s = Str.from_i64(1); let r = with_tx($L, proc(exec: $F, later: $K) => hand(exec, later)); Str.drop(s); r }
+//// refused and calls one itself
+proc three(f: $F, body: proc(a: $F, k: $K, g: proc(a: $F, k: $K) -> i64) -> i64) -> i64 { body(f, keep, proc(a: $F, k: $K) => k(a)) }
+proc run() -> i64 { let s = Str.from_i64(1); let r = three($L, proc(a: $F, k: $K, g: proc(a: $F, k: $K) -> i64) => g(a, k)); Str.drop(s); r }
+//// refused and the one that gives it both is given on
+proc twice(t: proc(f: $F, body: proc(exec: $F, later: $K) -> i64) -> i64, f: $F) -> i64 { t(f, proc(exec: $F, later: $K) => later(exec)) }
+proc run() -> i64 { let s = Str.from_i64(1); let r = twice(with_tx, $L); Str.drop(s); r }
+//// refused in a group
+rec {
+  proc even(n: i64, f: $F, body: proc(exec: $F, later: $K) -> i64) -> i64 { if n <= 0 { with_tx(f, body) } else { odd(n - 1, f, body) } }
+  proc odd(n: i64, f: $F, body: proc(exec: $F, later: $K) -> i64) -> i64 { even(n - 1, f, body) }
+}
+proc run() -> i64 { let s = Str.from_i64(1); let r = odd(3, $L, proc(exec: $F, later: $K) => later(exec)); Str.drop(s); r }
+//// ok in a group
+rec {
+  proc even(n: i64, f: $F, body: proc(exec: $F, later: $K) -> i64) -> i64 { if n <= 0 { with_tx(f, body) } else { odd(n - 1, f, body) } }
+  proc odd(n: i64, f: $F, body: proc(exec: $F, later: $K) -> i64) -> i64 { even(n - 1, f, body) }
+}
+proc run() -> i64 { let s = Str.from_i64(1); let r = odd(3, $L, proc(exec: $F, later: $K) => exec(1)); Str.drop(s); r }
+//// ok only if the other one keeps
+proc pair(f: $F, k: $K, body: proc(exec: $F, later: $K) -> i64) -> i64 { body(f, k) }
+proc run() -> i64 { let s = Str.from_i64(1); let r = pair($L, calls, proc(exec: $F, later: $K) => later(exec)); Str.drop(s); r }
+//// refused also for a type that is given
+proc pair(ghost A: Type, ghost B: Type, a: A, b: B, body: proc(a: A, b: B) -> i64) -> i64 { body(a, b) }
+proc run() -> i64 { let s = Str.from_i64(1); let r = pair($F, $K, $L, keep, proc(a: $F, b: $K) => b(a)); Str.drop(s); r }
 
 #### More arguments than the type of a function shows
 fn same(ghost T: Type, x: T) -> T { x }
@@ -1561,8 +1669,8 @@ fn g(s: Str) -> i64 { let k = same((s: Str) -> i64); k(eat, s) }
 type Pair(A: Type, B: Type) { pair(a: A, b: B) }
 fn g(p: Pair((s: Str) -> i64, i64), s: Str) -> i64 { match p { pair(f, n) => same((s: Str) -> i64, f, s) + n } }
 //// refused one that borrows
-fn g(k: (ghost R: Type, a: R) -> R) -> i64 $<k((f: $F) -> $F, fn(f: $F) => f, $L); $F; r(1)>$
+fn g(k: (ghost R: Type, a: R) -> R) -> i64 $<k((f: $F) -> $F, proc(f: $F) => f, $L); $F; r(1)>$
 //// ok one that borrows and is called
-fn g(k: (ghost R: Type, a: R) -> R) -> i64 $<k((f: $F) -> i64, fn(f: $F) => f(1), $L); i64; r>$
+fn g(k: (ghost R: Type, a: R) -> R) -> i64 $<k((f: $F) -> i64, proc(f: $F) => f(1), $L); i64; r>$
 //// ok a function in a loop
 proc g(k: proc(ghost R: Type, a: R) -> R) -> i64 { loop (i: i64 = 0, h: (ghost R: Type, a: R) -> R = same) -> i64 { if i < 2 { continue(h((n: i64) -> i64, fn(n) => n + 1, i), h) } else { break(i) } } }
