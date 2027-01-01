@@ -1992,12 +1992,12 @@ fn tt.calling_as(
     a, auto
   )
 }
-fn tt.many_as(ghost u: tt.Use, ghost u2: tt.Use, ghost a: Eq(tt.Use, u, u2)) -> Eq(
-  tt.Use, tt.many_times(u), tt.many_times(u2)
-) {
+fn tt.rounds_as(
+  ghost u: tt.Use, ghost u2: tt.Use, ghost a: Eq(tt.Use, u, u2), ghost lent: Bool
+) -> Eq(tt.Use, tt.rounds_use(lent, u), tt.rounds_use(lent, u2)) {
   Eq.elim(
     tt.Use, u, u2,
-    fn(z: tt.Use, ghost _: Eq(tt.Use, u, z)) => Eq(tt.Use, tt.many_times(u), tt.many_times(z)), a,
+    fn(z: tt.Use, ghost _: Eq(tt.Use, u, z)) => Eq(tt.Use, tt.rounds_use(lent, u), tt.rounds_use(lent, z)), a,
     auto
   )
 }
@@ -2013,7 +2013,7 @@ fn tt.Env.use(
     },
     round(n, _, b) => match tt.Env.use(
       e, g, b, tt.At.turn(n, tt.At.flags(at)), tt.Tree.done, s, is
-    ) { is(u, ok) => tt.Usely.is(tt.many_times(u), tt.many_as(ok)) },
+    ) { is(u, ok) => tt.Usely.is(tt.rounds_use(lent, u), tt.rounds_as(ok, lent)) },
     lam(_, a, b) => match tt.Near.param(g, tt.At.role(at), a, s, is) {
       is(i, ok) => match tt.Env.use(
         e, i, b, tt.At.body(at), tt.Tree.done,
@@ -2844,6 +2844,15 @@ fn tt.both_first(
     fn(z: tt.Sure, ghost _: Eq(tt.Sure, u, z)) => Eq(tt.Sure, tt.both(k, u), tt.both(k, z)), a, auto
   )
 }
+fn tt.rounds_owned(
+  ghost u: tt.Sure, ghost u2: tt.Sure, ghost a: Eq(tt.Sure, u, u2), ghost lent: Bool
+) -> Eq(tt.Sure, tt.rounds_own(lent, u), tt.rounds_own(lent, u2)) {
+  Eq.elim(
+    tt.Sure, u, u2,
+    fn(z: tt.Sure, ghost _: Eq(tt.Sure, u, z)) =>
+      Eq(tt.Sure, tt.rounds_own(lent, u), tt.rounds_own(lent, z)), a, auto
+  )
+}
 fn tt.Env.elim_well(
   ref e: tt.Env, ref g: tt.Near, ref a: tt.Tree, ref x: tt.Tree, ref y: tt.Tree, ref p: tt.Tree,
   ghost s: tt.Around, ghost is: Eq(tt.Around, tt.around(g), s)
@@ -3081,8 +3090,8 @@ fn tt.Env.owns(
       e, g, b, tt.At.params(n +% 2, false), false, tt.Tree.done, s, is
     ) {
       is(v, g, ok, is) => tt.Weighed.is(
-        tt.both(tt.if_seen(!lent), tt.both(tt.sure(tt.At.is_call(at)), v)), g,
-        tt.both_first(tt.both_first(ok, tt.sure(tt.At.is_call(at))), tt.if_seen(!lent)), is
+        tt.rounds_own(lent, tt.both(tt.sure(tt.At.is_call(at)), v)), g,
+        tt.rounds_owned(tt.both_first(ok, tt.sure(tt.At.is_call(at))), lent), is
       ),
     },
     _ => tt.Weighed.is(tt.sure(!lent), g, auto, is),

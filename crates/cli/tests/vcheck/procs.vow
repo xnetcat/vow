@@ -1,0 +1,129 @@
+// Procs and loops, all inside of what apps/vcheck judges, for crates/cli/tests/vcheck.rs.
+
+type Row { end, more(n: i64, rest: Row) }
+type Pair : Own { pair(a: Str, n: i64, b: Str) }
+type Low { low(n: i64, ghost h: 0 <= n) }
+
+// Statements in order, values that a proc gives, and an end that is proved.
+proc say(n: i64) -> i64 ends { n }
+proc show(n: i64) ends {
+  let _ = say(n);
+
+}
+proc three(a: i64, b: Bool, c: i64) -> i64 {
+  let x = say(a);
+  let y = say(x +% c);
+  if b { say(y) } else { x }
+}
+proc sum(r: Row) -> i64 ends {
+  match r {
+    end => 0,
+    more(n, rest) => {
+      let k = sum(rest);
+      k +% n
+    },
+  }
+}
+
+// Owned and lent.
+proc eat(s: Str) -> i64 {
+  let n = Str.len(s);
+  Str.drop(s);
+  n
+}
+proc see(ref s: Str) -> i64 { Str.len(s) }
+proc make(n: i64) -> Str { Str.from_i64(n) }
+proc open(p: Pair) -> i64 {
+  let pair(a, n, b) = p;
+  let k = eat(a);
+  let l = eat(b);
+  k +% n +% l
+}
+proc both(ref a: Str, b: Str) -> i64 {
+  let n = see(a);
+  let k = eat(b);
+  n +% k
+}
+
+// Facts from a test and from a condition, and a value with a fact in it.
+proc low(n: i64, ghost h: 0 <= n) -> i64 { n }
+proc tested(n: i64, k: i64) -> i64 {
+  if 0 <= n with h { low(n, h) } else { low(7, refl(Bool, true)) }
+}
+proc made(n: i64) -> Low {
+  if 0 <= n with h { Low.low(n, h) } else { Low.low(0, refl(Bool, true)) }
+}
+proc taken(v: Low) -> i64 { match v { low(n, h) => low(n, h) } }
+
+// A proc as an argument.
+proc twice(f: proc(n: i64) -> i64, k: i64) -> i64 {
+  let a = f(k);
+  f(a)
+}
+proc given(ref s: Str, n: i64) -> i64 { twice(proc(k) => three(k, n == k, Str.len(s)), n) }
+
+// Loops: one variable, several, owned ones, one that is lent, one with a condition, one without a variable, and one in another.
+proc turns(n: i64) -> i64 {
+  loop (i: i64 = 0) -> i64 { if i == n { break(i) } else { continue(i +% 1) } }
+}
+proc adds(n: i64, b: Bool) -> i64 {
+  loop (i: i64 = 0, s: i64 = 1, c: Bool = b) -> i64 {
+    if i == n {
+      break(s)
+    } else {
+      if c { continue(i +% 1, s +% i, false) } else { continue(i +% 2, s, c) }
+    }
+  }
+}
+proc grows(n: i64, a: Str) -> Str {
+  loop (i: i64 = 0, s: Str = a) -> Str {
+    if i == n { break(s) } else { continue(i +% 1, Str.push(s, 48)) }
+  }
+}
+proc swaps(n: i64, a: Str, b: Str) -> i64 {
+  loop (i: i64 = 0, s: Str = a, t: Str = b) -> i64 {
+    if i == n {
+      let k = eat(s);
+      let l = eat(t);
+      break(k +% l)
+    } else {
+      continue(i +% 1, t, s)
+    }
+  }
+}
+proc looks(n: i64, ref a: Str) -> i64 {
+  loop (i: i64 = 0, ref r: Str = a) -> i64 {
+    let k = see(r);
+    if i == n { break(k) } else { continue(i +% k, r) }
+  }
+}
+proc fresh(n: i64, ref a: Str) -> i64 {
+  loop (i: i64 = 0) -> i64 {
+    let s = make(i);
+    let k = both(a, s);
+    if i == n { break(k) } else { continue(i +% 1) }
+  }
+}
+proc keeps(n: i64, ghost a: 0 <= n) -> i64 {
+  loop (i: i64 = n, ghost h: 0 <= i = a) -> i64 {
+    let k = say(i);
+    if 0 <= k with e {
+      continue(k, e)
+    } else {
+      let m = low(i, h);
+      break(m)
+    }
+  }
+}
+proc ever(n: i64) -> i64 {
+  loop () -> i64 {
+    let k = say(n);
+    if k == n { break(k) } else { continue() }
+  }
+}
+proc nested(n: i64) -> i64 {
+  loop (i: i64 = 0) -> i64 {
+    let k = loop (j: i64 = i) -> i64 { if j == n { break(i) } else { continue(j +% 1) } };
+    if k == n { break(k) } else { continue(i +% 1) }
+  }
+}

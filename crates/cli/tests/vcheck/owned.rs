@@ -8,13 +8,13 @@ use vow_syntax::{parse_file, Globals, ParseOptions};
 
 /// A part of the library, and the kernel after it, where a broken rule of ownership stops nothing.
 #[derive(Clone)]
-struct Base {
-    globals: Globals,
-    env: Env,
-    decls: Vec<Decl>,
+pub(super) struct Base {
+    pub(super) globals: Globals,
+    pub(super) env: Env,
+    pub(super) decls: Vec<Decl>,
 }
 
-fn base(parts: &[&str]) -> Base {
+pub(super) fn base(parts: &[&str]) -> Base {
     let mut b = Base { globals: Globals::with_builtins(), env: Env::new().with_ownership_aside(), decls: Vec::new() };
     for (i, name) in ["builtins", "std"].iter().chain(parts).enumerate() {
         let text = real::read(&repo(&format!("std/{name}.vow")));
@@ -35,7 +35,7 @@ fn after(b: &Base, text: &str) -> Option<Vec<Decl>> {
 }
 
 /// `decls` with `tag` before each of their names, so that many programs fit into one file.
-fn tagged(decls: &[Decl], tag: &str) -> Vec<Decl> {
+pub(super) fn tagged(decls: &[Decl], tag: &str) -> Vec<Decl> {
     let new = |n: &str| -> vow_core::Name { format!("{tag}{n}").into() };
     let mine: HashSet<_> = decls.iter().flat_map(decl_group).map(|(n, _)| n).collect();
     let one = |d: &Decl| {

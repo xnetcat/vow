@@ -1090,16 +1090,42 @@ fn tt.makes(ty: tt.Term, w: tt.Why, dty: tt.Term, of: i64, n: i64, i: i64) -> Bo
 type tt.Proof { proof(s: tt.Term, p: tt.Why, q: tt.Why) }
 type tt.Proofs { none, more(p: tt.Proof, rest: tt.Proofs) }
 
+// Whether `proc(a)` stands in `t` only as what a function gives. `out`: `t` itself does. So no type is another name for `proc(a)`, and nothing that
+// is passed or has a name is a statement, which would run each time that it is used.
+fn tt.in_place(t: tt.Term, out: Bool) -> Bool {
+  match t {
+    glob(n) => n != 30,
+    app(f, x) => match f {
+      glob(n) => (n != 30 || out) && tt.in_place(x, false),
+      _ => tt.in_place(f, false) && tt.in_place(x, false),
+    },
+    pi(_, a, b) => tt.in_place(a, false) && tt.in_place(b, true),
+    lam(_, a, b) => tt.in_place(a, false) && tt.in_place(b, false),
+    def(_, a, v, b) => tt.in_place(a, false) && tt.in_place(v, false) && tt.in_place(b, false),
+    eqn(a, x, y) => tt.in_place(a, false) && tt.in_place(x, false) && tt.in_place(y, false),
+    refl(a, x) => tt.in_place(a, false) && tt.in_place(x, false),
+    elim(a, x, y, p, h, d) => tt.in_place(a, false) && tt.in_place(x, false)
+      && tt.in_place(y, false) && tt.in_place(p, false) && tt.in_place(h, false)
+      && tt.in_place(d, false),
+    round(_, a, b) => tt.in_place(a, false) && tt.in_place(b, false),
+    case(_, _, s, a, p, arms) => tt.in_place(s, false) && tt.in_place(a, false)
+      && tt.in_place(p, false) && tt.in_place(arms, false),
+    arm(_, _, b, rest) => tt.in_place(b, false) && tt.in_place(rest, false),
+    _ => true,
+  }
+}
+fn tt.neat(t: tt.Term, out: Bool) -> Bool { tt.fine(t, 0) && tt.in_place(t, out) }
+
 // Whether the declaration `d` is right after those in `l`.
 fn tt.stands(l: tt.Defs, d: tt.Def, w: tt.Proof) -> Bool {
   match w {
     proof(s, p, q) => match d {
       missing => true,
-      given(ty, _) => tt.is_sort(s) && tt.fine(ty, 0)
+      given(ty, _) => tt.is_sort(s) && tt.neat(ty, true)
         && tt.holds(l, p, true, tt.Scope.empty, tt.Claim.has(ty, s)),
       prim(op, ty) => false,
       // The function itself is in scope of its body, and does not unfold there.
-      fun(ty, b, n, on) => tt.is_sort(s) && tt.fine(ty, 0) && tt.fine(tt.closed(ty, b, n), 0)
+      fun(ty, b, n, on) => tt.is_sort(s) && tt.neat(ty, true) && tt.neat(tt.closed(ty, b, n), false)
         && tt.holds(l, p, true, tt.Scope.empty, tt.Claim.has(ty, s)) && n <= tt.pis(ty)
         && tt.holds(
           tt.Defs.more(tt.Def.given(ty, tt.Body.some(n)), l), q, false, tt.Scope.empty,
@@ -1109,8 +1135,8 @@ fn tt.stands(l: tt.Defs, d: tt.Def, w: tt.Proof) -> Bool {
           tt.Defs.more(tt.Def.given(ty, tt.Body.some(n)), l), tt.closed(ty, b, n), ty, n, n
         ) == tt.Sure.yes && tt.ends(b, tt.size(l), n, on),
       // The calls in it are those that fall. That the measure is a number is part of `tt.itself_as` being a type.
-      falls(ty, b, n, m) => tt.is_sort(s) && tt.fine(ty, 0)
-        && tt.fine(tt.closed(ty, tt.Term.lam(tt.Mark.many, tt.itself_as(ty, n, m), b), n), 0)
+      falls(ty, b, n, m) => tt.is_sort(s) && tt.neat(ty, true)
+        && tt.neat(tt.closed(ty, tt.Term.lam(tt.Mark.many, tt.itself_as(ty, n, m), b), n), false)
         && tt.holds(l, p, true, tt.Scope.empty, tt.Claim.has(ty, s)) && 0 <= n && n <= tt.pis(ty)
         && tt.holds(
           l, q, false, tt.Scope.empty,
@@ -1123,7 +1149,8 @@ fn tt.stands(l: tt.Defs, d: tt.Def, w: tt.Proof) -> Bool {
           l, tt.closed(ty, tt.Term.lam(tt.Mark.many, tt.itself_as(ty, n, m), b), n), ty, n, n + 1
         ) == tt.Sure.yes,
       // A `proc` may call itself, and need not end if it does not say so (5.12).
-      acts(ty, b, n, on, ends) => tt.is_sort(s) && tt.fine(ty, 0) && tt.fine(tt.closed(ty, b, n), 0)
+      acts(ty, b, n, on, ends) => tt.is_sort(s) && tt.neat(ty, true)
+        && tt.neat(tt.closed(ty, b, n), false)
         && tt.holds(l, p, true, tt.Scope.empty, tt.Claim.has(ty, s)) && 0 <= n && n <= tt.pis(ty)
         && tt.is_effect(tt.after(ty, n))
         && tt.holds(
@@ -1136,14 +1163,14 @@ fn tt.stands(l: tt.Defs, d: tt.Def, w: tt.Proof) -> Bool {
         && (!ends || tt.all_end(l, b, tt.size(l)) && tt.ends(b, tt.size(l), n, on)),
       // It is a type because the function stands: `tt.caller` has the type of the variable whose place it takes.
       unfold(ty, of) => match tt.find(l, of) {
-        falls(fty, b, n, m) => tt.fine(ty, 0) && tt.Term.eq(ty, tt.unfolded(fty, b, n, m, of)),
+        falls(fty, b, n, m) => tt.neat(ty, true) && tt.Term.eq(ty, tt.unfolded(fty, b, n, m, of)),
         _ => false,
       },
-      data(ty, n, m) => tt.is_sort(s) && tt.fine(ty, 0)
+      data(ty, n, m) => tt.is_sort(s) && tt.neat(ty, true)
         && tt.holds(l, p, true, tt.Scope.empty, tt.Claim.has(ty, s)) && n == tt.pis(ty)
         && tt.is_sort(tt.after(ty, n)) && tt.none_lent(ty) && 0 <= m && m < tt.most(),
       ctor(ty, of, n, m) => match tt.find(l, of) {
-        data(dty, k, all) => tt.is_sort(s) && tt.fine(ty, 0)
+        data(dty, k, all) => tt.is_sort(s) && tt.neat(ty, true)
           && tt.holds(l, p, true, tt.Scope.empty, tt.Claim.has(ty, s)) && n == k
           && m == tt.pis(ty) - n && of < tt.size(l) && tt.size(l) <= of + all
           && tt.makes(ty, p, dty, of, n, 0),

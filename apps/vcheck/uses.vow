@@ -882,6 +882,9 @@ fn tt.many_times(u: tt.Use) -> tt.Use {
     _ => u,
   }
 }
+// The same of a loop that stands where a view is asked for. These rules do not say what its `break` lends.
+fn tt.rounds_use(lent: Bool, u: tt.Use) -> tt.Use { if lent { tt.Use.open } else { tt.many_times(u) } }
+fn tt.rounds_own(lent: Bool, v: tt.Sure) -> tt.Sure { if lent { tt.Sure.unknown } else { v } }
 
 // What `t` does with the variable. `ty`: of arms, the type of what is matched.
 fn tt.use(l: tt.Defs, g: tt.Around, t: tt.Term, at: tt.At, ty: tt.Term) -> tt.Use {
@@ -891,7 +894,9 @@ fn tt.use(l: tt.Defs, g: tt.Around, t: tt.Term, at: tt.At, ty: tt.Term) -> tt.Us
       at,
       tt.use(l, tt.Around.more(tt.At.role(at), tt.of_param(a), g), b, tt.At.body(at), tt.Term.done)
     ),
-    round(n, _, b) => tt.many_times(tt.use(l, g, b, tt.At.turn(n, tt.At.flags(at)), tt.Term.done)),
+    round(n, _, b) => tt.rounds_use(
+      tt.At.is_lent(at), tt.use(l, g, b, tt.At.turn(n, tt.At.flags(at)), tt.Term.done)
+    ),
     // The arguments run from left to right, and then the call.
     app(f, x) => {
       let to = tt.place_of(l, g, f, x, tt.At.is_lent(at));
@@ -1248,8 +1253,8 @@ fn tt.owns(l: tt.Defs, g: tt.Around, t: tt.Term, at: tt.At, look: Bool, ty: tt.T
       )
     },
     // A loop has all its arguments, and its variables are like the parameters of a function. These rules say nothing of one that gives a view.
-    round(n, _, b) => tt.both(
-      tt.if_seen(!tt.At.is_lent(at)),
+    round(n, _, b) => tt.rounds_own(
+      tt.At.is_lent(at),
       tt.both(
         tt.sure(tt.At.is_call(at)),
         tt.owns(l, g, b, tt.At.params(n +% 2, false), false, tt.Term.done)

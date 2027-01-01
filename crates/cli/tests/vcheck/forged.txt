@@ -5,7 +5,7 @@ import "rules.vow";
 
 // Written out, so that `auto` computes with it.
 fn x.first() -> tt.Defs {
-  tt.Defs.more(tt.first(29), tt.Defs.more(tt.first(28), tt.Defs.more(tt.first(27), tt.Defs.more(tt.first(26),
+  tt.Defs.more(tt.first(30), tt.Defs.more(tt.first(29), tt.Defs.more(tt.first(28), tt.Defs.more(tt.first(27), tt.Defs.more(tt.first(26),
     tt.Defs.more(tt.first(25), tt.Defs.more(tt.first(24), tt.Defs.more(tt.first(23),
     tt.Defs.more(tt.first(22), tt.Defs.more(tt.first(21), tt.Defs.more(tt.first(20),
     tt.Defs.more(tt.first(19), tt.Defs.more(tt.first(18), tt.Defs.more(tt.first(17),
@@ -14,7 +14,7 @@ fn x.first() -> tt.Defs {
     tt.Defs.more(tt.first(10), tt.Defs.more(tt.first(9), tt.Defs.more(tt.first(8), tt.Defs.more(tt.first(7),
     tt.Defs.more(tt.first(6), tt.Defs.more(tt.first(5), tt.Defs.more(tt.first(4), tt.Defs.more(tt.first(3),
     tt.Defs.more(tt.first(2), tt.Defs.more(tt.first(1), tt.Defs.more(tt.first(0),
-    tt.Defs.none))))))))))))))))))))))))))))))
+    tt.Defs.none)))))))))))))))))))))))))))))))
 }
 fn x.arms(v: tt.Term) -> tt.Term { tt.Term.arm(2, 0, v, tt.Term.arm(3, 0, v, tt.Term.done)) }
 fn x.case(h: Bool, a: tt.Term) -> tt.Term {
@@ -137,10 +137,10 @@ fn bad_proofs() -> tt.equal(
 // arrow, so `F` must not be there.
 fn x.d() -> tt.Def { tt.Def.data(tt.Term.sort(0), 0, 2) }
 fn x.f() -> tt.Def {
-  tt.Def.fun(tt.Term.sort(0), tt.Term.pi(tt.Mark.many, tt.Term.glob(30), tt.bool()), 0, -1)
+  tt.Def.fun(tt.Term.sort(0), tt.Term.pi(tt.Mark.many, tt.Term.glob(31), tt.bool()), 0, -1)
 }
 fn x.mk(field: i64) -> tt.Def {
-  tt.Def.ctor(tt.Term.pi(tt.Mark.many, tt.Term.glob(field), tt.Term.glob(30)), 30, 0, 1)
+  tt.Def.ctor(tt.Term.pi(tt.Mark.many, tt.Term.glob(field), tt.Term.glob(31)), 31, 0, 1)
 }
 fn x.from() -> tt.Why {
   tt.Why.pi(tt.Term.sort(0), tt.Term.sort(0), tt.Why.glob, tt.Why.glob)
@@ -239,7 +239,7 @@ fn bad_exact_early() -> tt.steps(
 
 // ----- Recursion on a measure -----
 
-// `f : Bool` with the measure 0, by the derivation of its body and by that of the measure. Its number is 30.
+// `f : Bool` with the measure 0, by the derivation of its body and by that of the measure. Its number is 31.
 fn x.compared(m: tt.Why) -> tt.Why {
   let i = tt.i64();
   let f = tt.Why.app(tt.Mark.many, i, tt.Term.pi(tt.Mark.many, i, tt.bool()), tt.Why.glob, m);
@@ -255,27 +255,27 @@ fn x.falls(b: tt.Term, m: tt.Term, w: tt.Why) -> Bool {
 }
 fn x.falls_is() -> x.falls(tt.Term.glob(2), tt.Term.int(0), tt.Why.int) { auto }
 // It is not in scope of its own body: that has a variable for it.
-fn bad_falls_itself() -> x.falls(tt.Term.glob(30), tt.Term.int(0), tt.Why.int) { auto }
+fn bad_falls_itself() -> x.falls(tt.Term.glob(31), tt.Term.int(0), tt.Why.int) { auto }
 fn bad_falls_no_number() -> x.falls(tt.Term.glob(2), tt.Term.glob(2), tt.Why.glob) { auto }
 // `f == b` for the body `b` of `f`, which is `true`, and for nothing else.
 fn x.unfold(d: tt.Def, b: tt.Term, of: i64) -> Bool {
   tt.stands(
-    tt.Defs.more(d, x.first()), tt.Def.unfold(tt.Term.eqn(tt.bool(), tt.Term.glob(30), b), of),
+    tt.Defs.more(d, x.first()), tt.Def.unfold(tt.Term.eqn(tt.bool(), tt.Term.glob(31), b), of),
     tt.Proof.proof(tt.Term.sort(0), tt.Why.glob, tt.Why.glob)
   )
 }
 fn x.one() -> tt.Def { tt.Def.falls(tt.bool(), tt.Term.glob(2), 0, tt.Term.int(0)) }
-fn x.unfold_is() -> x.unfold(x.one(), tt.Term.glob(2), 30) { auto }
-fn bad_unfold() -> x.unfold(x.one(), tt.Term.glob(3), 30) { auto }
-fn bad_unfold_believed() -> x.unfold(tt.Def.given(tt.bool(), tt.Body.none), tt.Term.glob(2), 30) { auto }
-fn bad_unfold_nothing() -> x.unfold(x.one(), tt.Term.glob(2), 31) { auto }
+fn x.unfold_is() -> x.unfold(x.one(), tt.Term.glob(2), 31) { auto }
+fn bad_unfold() -> x.unfold(x.one(), tt.Term.glob(3), 31) { auto }
+fn bad_unfold_believed() -> x.unfold(tt.Def.given(tt.bool(), tt.Body.none), tt.Term.glob(2), 31) { auto }
+fn bad_unfold_nothing() -> x.unfold(x.one(), tt.Term.glob(2), 32) { auto }
 
 // ----- Ownership -----
 
 // `H : Own`, and `g : (ref x: H) -> Bool`.
 fn x.owner() -> tt.Defs {
   tt.Defs.more(
-    tt.Def.given(tt.Term.pi(tt.Mark.lent, tt.Term.glob(30), tt.bool()), tt.Body.none),
+    tt.Def.given(tt.Term.pi(tt.Mark.lent, tt.Term.glob(31), tt.bool()), tt.Body.none),
     tt.Defs.more(tt.Def.given(tt.Term.own, tt.Body.type_), x.first())
   )
 }
@@ -289,26 +289,26 @@ fn x.takes(
   )
 }
 fn x.moves(k: tt.Mark, b: tt.Term, q: tt.Why) -> Bool {
-  x.takes(k, tt.Term.own, tt.Term.glob(30), tt.Term.own, tt.Term.glob(30), tt.Why.glob, b, q)
+  x.takes(k, tt.Term.own, tt.Term.glob(31), tt.Term.own, tt.Term.glob(31), tt.Why.glob, b, q)
 }
 fn x.asks(k: tt.Mark, b: tt.Term, q: tt.Why) -> Bool {
-  x.takes(k, tt.Term.own, tt.Term.glob(30), tt.Term.sort(0), tt.bool(), tt.Why.glob, b, q)
+  x.takes(k, tt.Term.own, tt.Term.glob(31), tt.Term.sort(0), tt.bool(), tt.Why.glob, b, q)
 }
 fn x.moves_is() -> x.moves(tt.Mark.owned, tt.Term.var(0), tt.Why.var) { auto }
 fn x.asks_is() -> x.asks(
-  tt.Mark.lent, tt.Term.app(tt.Term.glob(31), tt.Term.var(0)),
-  tt.Why.app(tt.Mark.lent, tt.Term.glob(30), tt.bool(), tt.Why.glob, tt.Why.var)
+  tt.Mark.lent, tt.Term.app(tt.Term.glob(32), tt.Term.var(0)),
+  tt.Why.app(tt.Mark.lent, tt.Term.glob(31), tt.bool(), tt.Why.glob, tt.Why.var)
 ) { auto }
 // Lost, lent and lost, lent and returned, moved and returned, with the mark of a value that is copied, and `ref` where nothing is owned.
 fn bad_owner_lost() -> x.asks(tt.Mark.owned, tt.Term.glob(2), tt.Why.glob) { auto }
 fn bad_owner_lent() -> x.asks(
-  tt.Mark.owned, tt.Term.app(tt.Term.glob(31), tt.Term.var(0)),
-  tt.Why.app(tt.Mark.lent, tt.Term.glob(30), tt.bool(), tt.Why.glob, tt.Why.var)
+  tt.Mark.owned, tt.Term.app(tt.Term.glob(32), tt.Term.var(0)),
+  tt.Why.app(tt.Mark.lent, tt.Term.glob(31), tt.bool(), tt.Why.glob, tt.Why.var)
 ) { auto }
 fn bad_owner_returns() -> x.moves(tt.Mark.lent, tt.Term.var(0), tt.Why.var) { auto }
 fn bad_owner_twice() -> x.moves(
-  tt.Mark.owned, tt.Term.def(tt.Mark.owned, tt.Term.glob(30), tt.Term.var(0), tt.Term.var(1)),
-  tt.Why.def(tt.Term.own, tt.Term.glob(30), tt.Why.glob, tt.Why.var, tt.Why.var)
+  tt.Mark.owned, tt.Term.def(tt.Mark.owned, tt.Term.glob(31), tt.Term.var(0), tt.Term.var(1)),
+  tt.Why.def(tt.Term.own, tt.Term.glob(31), tt.Why.glob, tt.Why.var, tt.Why.var)
 ) { auto }
 fn bad_owner_copies() -> x.moves(tt.Mark.many, tt.Term.var(0), tt.Why.var) { auto }
 fn bad_owner_of_bool() -> x.takes(
@@ -317,13 +317,13 @@ fn bad_owner_of_bool() -> x.takes(
 ) { auto }
 // `fn f(ref x: H) -> (y: Bool) -> Bool { fn(y) => g(x) }`: nobody knows how long the result needs `x`.
 fn bad_owner_hidden() -> x.takes(
-  tt.Mark.lent, tt.Term.own, tt.Term.glob(30), tt.Term.sort(0),
+  tt.Mark.lent, tt.Term.own, tt.Term.glob(31), tt.Term.sort(0),
   tt.Term.pi(tt.Mark.many, tt.bool(), tt.bool()),
   tt.Why.pi(tt.Term.sort(0), tt.Term.sort(0), tt.Why.glob, tt.Why.glob),
-  tt.Term.lam(tt.Mark.many, tt.bool(), tt.Term.app(tt.Term.glob(31), tt.Term.var(1))),
+  tt.Term.lam(tt.Mark.many, tt.bool(), tt.Term.app(tt.Term.glob(32), tt.Term.var(1))),
   tt.Why.lam(
     tt.Term.sort(0), tt.bool(), tt.Why.glob,
-    tt.Why.app(tt.Mark.lent, tt.Term.glob(30), tt.bool(), tt.Why.glob, tt.Why.var)
+    tt.Why.app(tt.Mark.lent, tt.Term.glob(31), tt.bool(), tt.Why.glob, tt.Why.var)
   )
 ) { auto }
 // `g` as a function that consumes, in what runs. In a proof nobody owns anything, so there it is one.
@@ -331,12 +331,157 @@ fn x.as_owner(proof: Bool) -> Bool {
   tt.holds(
     x.owner(),
     tt.Why.marks(
-      tt.Term.pi(tt.Mark.lent, tt.Term.glob(30), tt.bool()), tt.Term.sort(0), tt.Why.glob,
+      tt.Term.pi(tt.Mark.lent, tt.Term.glob(31), tt.bool()), tt.Term.sort(0), tt.Why.glob,
       tt.Why.pi(tt.Term.own, tt.Term.sort(0), tt.Why.glob, tt.Why.glob)
     ),
     proof, tt.Scope.empty,
-    tt.Claim.has(tt.Term.glob(31), tt.Term.pi(tt.Mark.owned, tt.Term.glob(30), tt.bool()))
+    tt.Claim.has(tt.Term.glob(32), tt.Term.pi(tt.Mark.owned, tt.Term.glob(31), tt.bool()))
   )
 }
 fn x.as_owner_is() -> x.as_owner(true) { auto }
 fn bad_mark() -> x.as_owner(false) { auto }
+
+// ----- Procs and loops -----
+
+// `p : (i64) -> proc(i64)`, number 31, a `proc` that says nothing of its end.
+fn x.proc_type() -> tt.Term { tt.Term.pi(tt.Mark.many, tt.i64(), tt.effect(tt.i64())) }
+fn x.procs() -> tt.Defs { tt.Defs.more(tt.Def.given(x.proc_type(), tt.Body.acts(1, false)), x.first()) }
+fn x.name(proof: Bool) -> Bool {
+  tt.holds(x.procs(), tt.Why.glob, proof, tt.Scope.empty, tt.Claim.has(tt.Term.glob(31), x.proc_type()))
+}
+fn x.name_is() -> x.name(false) { auto }
+fn bad_proc_in_proof() -> x.name(true) { auto }
+// `p(1)`, and `let x = p(1); b`, of which `w` says that it gives `c`.
+fn x.p_one() -> tt.Term { tt.Term.app(tt.Term.glob(31), tt.Term.int(1)) }
+fn x.p_one_is() -> tt.Why {
+  tt.Why.app(tt.Mark.many, tt.i64(), tt.effect(tt.i64()), tt.Why.glob, tt.Why.int)
+}
+fn x.after(proof: Bool, k: tt.Mark, b: tt.Term, c: tt.Term, w: tt.Why, a: tt.Term) -> Bool {
+  tt.holds(
+    x.procs(), tt.Why.then(tt.Term.sort(0), c, tt.Why.glob, x.p_one_is(), w), proof, tt.Scope.empty,
+    tt.Claim.has(tt.Term.def(k, tt.i64(), x.p_one(), b), a)
+  )
+}
+fn x.gives_x() -> tt.Why { tt.Why.give(tt.i64(), tt.Why.var) }
+fn x.after_is() -> x.after(
+  false, tt.Mark.many, tt.Term.var(0), tt.i64(), x.gives_x(), tt.effect(tt.i64())
+) { auto }
+fn bad_statement_in_proof() -> x.after(
+  true, tt.Mark.many, tt.Term.var(0), tt.i64(), x.gives_x(), tt.effect(tt.i64())
+) { auto }
+fn bad_statement_for_proof() -> x.after(
+  false, tt.Mark.erased, tt.Term.int(1), tt.i64(), tt.Why.give(tt.i64(), tt.Why.int), tt.effect(tt.i64())
+) { auto }
+// The value that it gives is no `i64` but for what comes behind it, and a statement is no value.
+fn bad_statement_as_value() -> x.after(
+  false, tt.Mark.many, tt.Term.var(0), tt.i64(), x.gives_x(), tt.i64()
+) { auto }
+// `x == x` is known of the `x` that a proc gave, and `p(1) == p(1)` or `x == 1` is not.
+fn x.same(t: tt.Term) -> tt.Term { tt.Term.eqn(tt.i64(), t, t) }
+fn bad_statement_is_equal() -> tt.holds(
+  x.procs(), tt.Why.refl(tt.Term.sort(0), tt.Why.glob, x.p_one_is()), true, tt.Scope.empty,
+  tt.Claim.has(tt.Term.refl(tt.i64(), x.p_one()), x.same(x.p_one()))
+) { auto }
+// Of `let x = 1; refl(i64, x)` the type names `x`, which is 1. Of `let x = p(1); ..` no type can name it.
+fn bad_statement_is_named() -> x.after(
+  false, tt.Mark.many, tt.Term.refl(tt.i64(), tt.Term.var(0)), x.same(tt.Term.var(0)),
+  tt.Why.give(x.same(tt.Term.var(0)), tt.Why.refl(tt.Term.sort(0), tt.Why.glob, tt.Why.var)),
+  tt.effect(x.same(x.p_one()))
+) { auto }
+
+// `proc(a)` is nothing but what a function gives.
+fn x.place_is() -> tt.in_place(x.proc_type(), true) { auto }
+fn bad_place_alias() -> tt.in_place(tt.effect(tt.i64()), false) { auto }
+fn bad_place_parameter() -> tt.in_place(
+  tt.Term.pi(tt.Mark.many, tt.effect(tt.i64()), tt.i64()), true
+) { auto }
+fn bad_place_argument() -> tt.in_place(
+  tt.Term.pi(tt.Mark.many, tt.i64(), tt.Term.app(tt.Term.var(0), tt.effect(tt.i64()))), true
+) { auto }
+fn bad_place_name() -> tt.in_place(tt.Term.pi(tt.Mark.many, tt.i64(), tt.Term.glob(30)), true) { auto }
+// `fn f() -> Type { proc(i64) }`, and the same with `i64`.
+fn x.alias(b: tt.Term, w: tt.Why) -> Bool {
+  tt.stands(
+    x.first(), tt.Def.fun(tt.Term.sort(0), b, 0, -1),
+    tt.Proof.proof(tt.Term.sort(1), tt.Why.sort, w)
+  )
+}
+fn x.alias_is() -> x.alias(tt.i64(), tt.Why.glob) { auto }
+fn bad_alias() -> x.alias(
+  tt.effect(tt.i64()),
+  tt.Why.app(tt.Mark.many, tt.Term.own, tt.Term.sort(0), tt.Why.glob, tt.Why.low(tt.Why.glob))
+) { auto }
+
+// `loop (x: i64) -> i64 { b }` with `n` for the number of its variables; `b` sees `continue`, `break` and `x`.
+fn x.round(n: i64, b: tt.Term, w: tt.Why, proof: Bool) -> Bool {
+  let z = tt.Term.sort(0);
+  let i = tt.i64();
+  let e = tt.effect(i);
+  let a = x.proc_type();
+  let ew = tt.Why.app(tt.Mark.many, tt.Term.own, z, tt.Why.glob, tt.Why.low(tt.Why.glob));
+  let aw = tt.Why.pi(z, z, tt.Why.glob, ew);
+  let stop = tt.Term.pi(tt.Mark.owned, i, e);
+  tt.holds(
+    x.first(),
+    tt.Why.round(
+      z, i, aw,
+      tt.Why.lam(
+        z, tt.Term.pi(tt.Mark.many, stop, a), aw,
+        tt.Why.lam(
+          z, a, tt.Why.pi(tt.Term.own, z, tt.Why.low(tt.Why.glob), ew),
+          tt.Why.lam(z, e, tt.Why.glob, w)
+        )
+      )
+    ),
+    proof, tt.Scope.empty,
+    tt.Claim.has(
+      tt.Term.round(
+        n, a,
+        tt.Term.lam(
+          tt.Mark.many, a, tt.Term.lam(tt.Mark.many, stop, tt.Term.lam(tt.Mark.many, i, b))
+        )
+      ), a
+    )
+  )
+}
+fn x.stop(x: tt.Term) -> tt.Term { tt.Term.app(tt.Term.var(1), x) }
+fn x.stop_is(w: tt.Why) -> tt.Why {
+  tt.Why.app(tt.Mark.owned, tt.i64(), tt.effect(tt.i64()), tt.Why.var, w)
+}
+fn x.next(x: tt.Term) -> tt.Term { tt.Term.app(tt.Term.var(2), x) }
+fn x.next_is(w: tt.Why) -> tt.Why {
+  tt.Why.app(tt.Mark.many, tt.i64(), tt.effect(tt.i64()), tt.Why.var, w)
+}
+fn x.round_is() -> x.round(1, x.stop(tt.Term.var(0)), x.stop_is(tt.Why.var), false) { auto }
+fn x.round_next_is() -> x.round(1, x.next(tt.Term.int(3)), x.next_is(tt.Why.int), false) { auto }
+fn bad_round_in_proof() -> x.round(1, x.stop(tt.Term.var(0)), x.stop_is(tt.Why.var), true) { auto }
+fn bad_round_count() -> x.round(2, x.stop(tt.Term.var(0)), x.stop_is(tt.Why.var), false) { auto }
+fn bad_round_none() -> x.round(0, x.stop(tt.Term.var(0)), x.stop_is(tt.Why.var), false) { auto }
+// A round that ends with neither, one that goes on with a truth value, and one that does something after `continue`.
+fn bad_round_ends() -> x.round(1, tt.Term.var(0), tt.Why.give(tt.i64(), tt.Why.var), false) { auto }
+fn bad_round_other() -> x.round(1, x.next(tt.Term.glob(2)), x.next_is(tt.Why.glob), false) { auto }
+fn bad_round_goes_on() -> x.round(
+  1, tt.Term.def(tt.Mark.many, tt.i64(), x.next(tt.Term.int(3)), tt.Term.app(tt.Term.var(2), tt.Term.var(0))),
+  tt.Why.then(
+    tt.Term.sort(0), tt.i64(), tt.Why.glob, x.next_is(tt.Why.int),
+    tt.Why.app(tt.Mark.owned, tt.i64(), tt.effect(tt.i64()), tt.Why.var, tt.Why.var)
+  ), false
+) { auto }
+
+// `proc q(n: i64) -> i64 { b }` after `p`, and what it says of its end. It has the number 32.
+fn x.q(b: tt.Term, w: tt.Why, on: i64, ends: Bool) -> Bool {
+  let z = tt.Term.sort(0);
+  let e = tt.Why.app(tt.Mark.many, tt.Term.own, z, tt.Why.glob, tt.Why.low(tt.Why.glob));
+  tt.stands(
+    x.procs(), tt.Def.acts(x.proc_type(), b, 1, on, ends),
+    tt.Proof.proof(z, tt.Why.pi(z, z, tt.Why.glob, e), tt.Why.lam(z, tt.effect(tt.i64()), tt.Why.glob, w))
+  )
+}
+fn x.q_is() -> x.q(x.p_one(), x.p_one_is(), -1, false) { auto }
+fn x.q_ends_is() -> x.q(tt.Term.var(0), x.gives_x(), -1, true) { auto }
+fn x.q_again_is() -> x.q(tt.Term.app(tt.Term.glob(32), tt.Term.int(1)), x.p_one_is(), -1, false) { auto }
+fn bad_ends_calls() -> x.q(x.p_one(), x.p_one_is(), -1, true) { auto }
+fn bad_ends_again() -> x.q(tt.Term.app(tt.Term.glob(32), tt.Term.int(1)), x.p_one_is(), -1, true) { auto }
+fn bad_ends_falls() -> x.q(tt.Term.app(tt.Term.glob(32), tt.Term.int(1)), x.p_one_is(), 0, true) { auto }
+// Its body gives an `i64` that is there, and not one of another type.
+fn bad_gives_other() -> x.q(tt.Term.glob(2), tt.Why.give(tt.bool(), tt.Why.glob), -1, false) { auto }

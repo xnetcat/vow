@@ -19,6 +19,10 @@ fn tt.No.is_claim(why: tt.No) -> Bool {
     _ => false,
   }
 }
+// Why `tt.Tree.neat` is false for `t`.
+fn tt.Tree.untidy(ref t: tt.Tree) -> tt.No {
+  if tt.Tree.fine(t, 0) { tt.No.wrong } else { tt.No.tired }
+}
 // `what` is one that the reader left. A `continue` or `break` that no loop took is in none.
 fn tt.No.unknown(what: i64) -> tt.No {
   if what == 17 || what == 18 { tt.No.wrong } else { tt.No.alien(what) }

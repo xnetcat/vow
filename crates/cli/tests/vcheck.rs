@@ -8,6 +8,8 @@ mod common;
 mod disguise;
 #[path = "vcheck/owned.rs"]
 mod owned;
+#[path = "vcheck/procs.rs"]
+mod procs;
 #[path = "../../recheck/tests/common/mod.rs"]
 mod real;
 
@@ -218,9 +220,10 @@ fn one_program(p: &real::Program, n: usize, seed: u64) -> Compared {
 }
 
 /// Programs without imports whose proofs are mostly inside the fragment.
-const PROGRAMS: [&str; 5] = [
+const PROGRAMS: [&str; 6] = [
     "crates/cli/tests/vcheck/core.vow",
     "crates/cli/tests/vcheck/owned.vow",
+    "crates/cli/tests/vcheck/procs.vow",
     "examples/nat.vow",
     "examples/light.vow",
     "examples/generic.vow",
@@ -675,6 +678,39 @@ fn forged_derivations_fail() {
     assert_eq!(gone, ["bad_mark"]);
 }
 
+/// The conditions of the rules about procs and loops, each left out alone, and the derivations that are right without it.
+#[test]
+fn each_condition_on_a_statement_is_needed() {
+    let text = include_str!("vcheck/forged.txt");
+    let rules = std::fs::read_to_string(repo("apps/vcheck/rules.vow")).expect("rules");
+    let bad: BTreeSet<String> = text.lines().filter_map(|l| Some(format!("bad{}", l.strip_prefix("fn bad")?.split('(').next()?))).collect();
+    let cases: [(&str, &str, &[&str]); 7] = [
+        ("|| !proof && tt.Def.is_proc(", "|| tt.Def.is_proc(", &["bad_proc_in_proof"]),
+        ("!proof && !(k == tt.Mark.erased) && tt.is_sort(s)", "!proof && tt.is_sort(s)", &["bad_statement_for_proof"]),
+        ("tt.fine(t, 0) && tt.in_place(t, out) }", "tt.fine(t, 0) }", &["bad_alias"]),
+        ("round(n, b, c) => !proof && ", "round(n, b, c) => ", &["bad_round_in_proof"]),
+        (" && tt.turns(c, n)", "", &["bad_round_ends", "bad_round_goes_on"]),
+        ("tt.all_end(l, b, tt.size(l)) && ", "", &["bad_ends_calls"]),
+        (
+            "tt.all_end(l, b, tt.size(l)) && tt.ends(b, tt.size(l), n, on)",
+            "tt.all_end(l, b, tt.size(l))",
+            &["bad_ends_again", "bad_ends_falls"],
+        ),
+    ];
+    let jobs = std::sync::Mutex::new(cases.iter());
+    std::thread::scope(|scope| {
+        for _ in 0..3 {
+            scope.spawn(|| loop {
+                let Some((condition, without, right)) = jobs.lock().expect("jobs").next() else { return };
+                assert_eq!(rules.matches(condition).count(), 1, "{condition}");
+                let weak = refused_with(text, &rules.replace(condition, without));
+                let gone: Vec<&str> = bad.difference(&weak).map(String::as_str).collect();
+                assert_eq!(gone, *right, "{condition}");
+            });
+        }
+    });
+}
+
 /// Nothing that runs needs these files, so nothing else checks them: laws.vow says among others that `true` and `false` are not equal by the rules,
 /// and once.vow that an owned variable is consumed once on each path.
 #[test]
@@ -684,7 +720,7 @@ fn laws_stand() {
             "laws",
             &["each_stands", "only_constructors", "one_conv", "apart", "true_is_not_false", "shift_twice", "open_shift", "shift_inside"][..],
         ),
-        ("once", &["use_fits", "settled_once", "settled_lent", "param_once"]),
+        ("once", &["use_fits", "every_round", "settled_once", "settled_lent", "param_once"]),
     ];
     for (name, laws) in laws {
         let file = repo(&format!("apps/vcheck/{name}.vow"));
