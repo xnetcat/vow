@@ -29,7 +29,7 @@ use crate::look::{Finds, Watch};
 use crate::numbered::{Calls, Numbers, NAMING};
 use crate::same::{Sieve, Table};
 use crate::search::Searches;
-use crate::term_util::{app, global, mk, var};
+use crate::shared::Shared;
 
 pub(crate) type V = Rc<Val>;
 
@@ -381,6 +381,8 @@ pub(crate) struct Ev<'g> {
     may_make: Cell<usize>,
     /// The same for all that `quote_kept` still writes.
     may_keep: Cell<usize>,
+    /// The terms that `quote` wrote.
+    pub shared: Shared,
     pub budget: Rc<Budget>,
     /// `false` and `true`.
     bools: [Name; 2],
@@ -454,6 +456,7 @@ impl<'g> Ev<'g> {
             numbers: RefCell::default(),
             may_make: Cell::new(usize::MAX),
             may_keep: Cell::new(KEPT_LIMIT),
+            shared: Shared::default(),
             budget,
             bools,
             recent: RefCell::default(),
@@ -1096,17 +1099,33 @@ impl<'g> Ev<'g> {
         r
     }
 
+    fn mk(&self, t: Term) -> TermRef {
+        self.shared.term(t)
+    }
+
+    fn app(&self, fun: TermRef, arg: TermRef) -> TermRef {
+        self.mk(Term::App { fun, arg, span: Span::NONE })
+    }
+
+    fn var(&self, idx: u32) -> TermRef {
+        self.mk(Term::Var { idx, span: Span::NONE })
+    }
+
+    fn name(&self, name: &Name) -> TermRef {
+        self.mk(Term::Global { name: name.clone(), span: Span::NONE })
+    }
+
     /// The variable or the call that `v` is written as during `folding`.
     fn folded(&self, d: usize, v: &V) -> Option<Option<TermRef>> {
         let named = self.named.borrow();
         let level = named.as_ref()?.get(&(Rc::as_ptr(v) as usize)).copied();
         drop(named);
         if let Some(l) = level {
-            return Some(Some(var(u32::try_from(d - 1 - l).unwrap_or(u32::MAX))));
+            return Some(Some(self.var(u32::try_from(d - 1 - l).unwrap_or(u32::MAX))));
         }
         if let Val::Neu(Head::Global(_), _) = &**v {
             let level = self.call_with_name(v)?;
-            return Some(Some(var(u32::try_from(d - 1 - level).unwrap_or(u32::MAX))));
+            return Some(Some(self.var(u32::try_from(d - 1 - level).unwrap_or(u32::MAX))));
         }
         let Val::Neu(Head::Match(m), sp) = &**v else { return None };
         let mut call = m.call.as_ref()?;
@@ -1117,10 +1136,10 @@ impl<'g> Ev<'g> {
             }
         }
         let (name, args) = call;
-        let mut t = global(name);
+        let mut t = self.name(name);
         for a in args.iter().chain(sp) {
             match self.q(d, a) {
-                Some(a) => t = app(t, a),
+                Some(a) => t = self.app(t, a),
                 None => return Some(None),
             }
         }
@@ -1147,50 +1166,50 @@ impl<'g> Ev<'g> {
             return self.quote_call(d, v, n, sp);
         }
         Some(match &**v {
-            Val::Type(level) => mk(Term::Type { level: *level, span: Span::NONE }),
-            Val::Own => mk(Term::Own { span: Span::NONE }),
+            Val::Type(level) => self.mk(Term::Type { level: *level, span: Span::NONE }),
+            Val::Own => self.mk(Term::Own { span: Span::NONE }),
             Val::Str(bytes) => {
                 // A literal costs fuel in proportion to its length, so that the printed
                 // size of a normal form stays bounded by the limit.
                 let extra = bytes.len() / 16;
                 self.fuel.set(self.fuel.get().checked_sub(extra)?);
-                mk(Term::Str { bytes: bytes.clone(), span: Span::NONE })
+                self.mk(Term::Str { bytes: bytes.clone(), span: Span::NONE })
             }
-            Val::Pi(mult, name, dom, c) => mk(Term::Pi {
+            Val::Pi(mult, name, dom, c) => self.mk(Term::Pi {
                 mult: *mult,
                 name: name.clone(),
                 dom: self.q(d, dom)?,
                 cod: self.q(d + 1, &self.inst(c, vvar(d)))?,
                 span: Span::NONE,
             }),
-            Val::Lam(mult, name, dom, c) => mk(Term::Lam {
+            Val::Lam(mult, name, dom, c) => self.mk(Term::Lam {
                 mult: *mult,
                 name: name.clone(),
                 dom: self.q(d, dom)?,
                 body: self.q(d + 1, &self.inst(c, vvar(d)))?,
                 span: Span::NONE,
             }),
-            Val::Int(value) => mk(Term::Int { value: *value, span: Span::NONE }),
-            Val::Eq(a, x, y) => mk(Term::Eq { ty: self.q(d, a)?, lhs: self.q(d, x)?, rhs: self.q(d, y)?, span: Span::NONE }),
-            Val::Refl(a, x) => mk(Term::Refl { ty: self.q(d, a)?, val: self.q(d, x)?, span: Span::NONE }),
+            Val::Int(value) => self.mk(Term::Int { value: *value, span: Span::NONE }),
+            Val::Eq(a, x, y) => self.mk(Term::Eq { ty: self.q(d, a)?, lhs: self.q(d, x)?, rhs: self.q(d, y)?, span: Span::NONE }),
+            Val::Refl(a, x) => self.mk(Term::Refl { ty: self.q(d, a)?, val: self.q(d, x)?, span: Span::NONE }),
             Val::Neu(h, sp) => {
                 let mut t = self.quote_head(d, h)?;
                 for a in sp {
-                    t = app(t, self.q(d, a)?);
+                    t = self.app(t, self.q(d, a)?);
                 }
                 t
             }
-            Val::Float(bits) => mk(Term::Float { bits: *bits, span: Span::NONE }),
+            Val::Float(bits) => self.mk(Term::Float { bits: *bits, span: Span::NONE }),
         })
     }
 
     /// `v`, the global `n` applied to `sp`.
     fn quote_call(&self, d: usize, v: &V, n: &Name, sp: &[V]) -> Option<TermRef> {
         if sp.is_empty() {
-            return Some(global(n));
+            return Some(self.name(n));
         }
         if !self.plain_head(n, sp.len()) {
-            return sp.iter().try_fold(global(n), |t, a| Some(app(t, self.q(d, a)?)));
+            return sp.iter().try_fold(self.name(n), |t, a| Some(self.app(t, self.q(d, a)?)));
         }
         if let Some(s) = self.written_before(d, v) {
             let (size, levels) = s.extent();
@@ -1206,12 +1225,12 @@ impl<'g> Ev<'g> {
 
     fn quote_head(&self, d: usize, h: &Head) -> Option<TermRef> {
         Some(match h {
-            Head::Var(l) if *l < d => var(u32::try_from(d - 1 - l).unwrap_or(u32::MAX)),
-            Head::Var(_) | Head::Hole | Head::Bad => mk(Term::Hole { span: Span::NONE }),
-            Head::Global(n) => global(n),
-            Head::Auto => mk(Term::Auto { span: Span::NONE }),
+            Head::Var(l) if *l < d => self.var(u32::try_from(d - 1 - l).unwrap_or(u32::MAX)),
+            Head::Var(_) | Head::Hole | Head::Bad => self.mk(Term::Hole { span: Span::NONE }),
+            Head::Global(n) => self.name(n),
+            Head::Auto => self.mk(Term::Auto { span: Span::NONE }),
             Head::Law(l) => self.quoted_law(d, l)?,
-            Head::Elim(p) => mk(Term::EqElim {
+            Head::Elim(p) => self.mk(Term::EqElim {
                 ty: self.q(d, &p[0])?,
                 lhs: self.q(d, &p[1])?,
                 rhs: self.q(d, &p[2])?,
@@ -1234,7 +1253,7 @@ impl<'g> Ev<'g> {
                         span: a.span,
                     });
                 }
-                mk(Term::Match {
+                self.mk(Term::Match {
                     scrut: self.q(d, &m.scrut)?,
                     scrut_ty: Some(self.q(d, &m.scrut_ty)?),
                     eq_name: m.eq_name.clone(),
@@ -1489,6 +1508,7 @@ pub(crate) fn overflowing(op: Arith) -> &'static Overflowing {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::term_util::{app, global, mk};
 
     /// `body` behind `n` lets of the multiplicity `mult`, each with a value that takes many steps.
     fn behind(n: usize, mult: Mult, body: Term) -> TermRef {

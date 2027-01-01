@@ -16,7 +16,7 @@ use vow_core::builtins::{I64_ADD, I64_EQ, I64_MUL};
 
 use super::*;
 use crate::check::{Mode, Pos};
-use crate::term_util::{app, global, map_terms, shift, var};
+use crate::term_util::{app, for_children, global, map_terms, shift, var};
 
 /// Guesses that are tried for one goal, and functions `(D, D) -> D` in them.
 const MAX_GUESSES: usize = 12;
@@ -46,9 +46,11 @@ impl Checker<'_> {
         found
     }
 
-    fn guesses(&self, s: &Statement) -> Vec<Statement> {
+    pub(super) fn guesses(&self, s: &Statement) -> Vec<Statement> {
         let mut out = Vec::new();
-        let Term::Eq { ty, lhs, rhs, span } = &*s.goal else { return out };
+        // A call that stands there twice is one term, and a guess changes one of the two.
+        let goal = each_apart(&s.goal);
+        let Term::Eq { ty, lhs, rhs, span } = &*goal else { return out };
         // `a == b` of numbers is `Eq(Bool, i64.eq(a, b), true)`.
         let ((head, args), span) = (spine(lhs), *span);
         let numbers = matches!(head, Term::Global { name, .. } if &**name == I64_EQ) && args.len() == 2 && is_global(rhs, BOOL_TRUE);
@@ -210,6 +212,16 @@ fn closed(t: &Term) -> bool {
     let mut closed = true;
     walk(t, 0, &mut |t, k| closed &= !matches!(t, Term::Var { idx, .. } if *idx >= k));
     closed
+}
+
+/// `t`, in which no term stands in two places.
+fn each_apart(t: &TermRef) -> TermRef {
+    map_terms(t, 0, &|t, _| {
+        let mut parts = false;
+        for_children(t, &mut |_| parts = true);
+        // The others are made anew anyway.
+        (!parts).then(|| mk((**t).clone()))
+    })
 }
 
 /// `t` with `new` for what is `old`, both not below a binder.

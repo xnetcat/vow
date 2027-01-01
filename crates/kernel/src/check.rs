@@ -2230,7 +2230,7 @@ impl<'g> Checker<'g> {
             let work = self.work_for(span);
             let found = self.search_within(ctx, goal, laws, span, work.clone());
             self.searched(span, &work, found.is_ok());
-            found
+            found.map(|proof| self.ev.shared.whole(proof))
         };
         // The facts of tests (ran.rs) come last here too: with more facts a search may give up on what it finds without them.
         if ctx.ran.is_empty() {
