@@ -61,3 +61,54 @@ In the bytes that one thread hands to another only applications were written onc
 
 Two more causes are smaller. `tt.num.le_no` needs 99 MB for 0.1 s: a search for a proof holds up to 600 terms for each case that it is in,
 and wrote each out on its own. And the second checker held 160 to 180 MB in the table of free variables for the largest declarations.
+
+## What was changed
+
+Neither checker has another rule than before. Each change below comes to the same answer in another way, and the code says why at each of them.
+The steps are the same in the kernel, and the same or fewer in the second checker.
+
+### The kernel
+
+- **What a body mentions is found once** (`Mentioned` in `suggest.rs`): its numbers and its names, each once, in the order in which they stand in it. The
+  search for values reads that list in place of the body. It passed over a name that it had seen, and a number that it had seen or had no
+  place for, so those that come again never changed anything. A list belongs to one declaration, by its address, and holds the
+  declaration, so that no other one can get that address. The name would not do: two sets of globals can have different functions of one name.
+- **The small values of a type are made once for a statement** (`Samples` in `suggest.rs`), by the name of the type and the depth. Only types without
+  arguments are kept, since the values of `Opt(A)` depend on what `A` is. Asking again takes the steps that making them took, so a search
+  ends at the same value as before.
+- **A term is written once** (`shared.rs`). The node that `quote` is about to write is looked up, and the one that is there is taken if all of it is the
+  same: names, multiplicities, places in the source, and each part by its address. So what is written differs from before in its
+  addresses only. The program in the table above gives the same bytes for all 2,081 declarations when they are printed in full.
+  The table forgets terms that nothing else holds.
+
+One term can now stand in several places, so nothing may take its address for a place. Three parts did. `bound.rs` asked whether a
+call is the last thing that a function does, `needed.rs` whether it had looked at a type before, and `general.rs` put a variable for one of several
+equal calls. The first goes by the place in the body now, the second also by the number of variables around the type, and the third works on a copy in which
+nothing is shared.
+
+- **An equation that is solved changes the others in place** (`Linear::new` in `crates/arith`). For each one the solver built a new map of those before it, and most of them do
+  not have the unknown. They come in the same order, so the steps are the same.
+
+### The second checker
+
+- **Only what decides is computed** (`opened` in `machine.rs`). A call whose body is a chain of `let`, `match` and `Eq.elim` collects its values, goes
+  on with the arm that is chosen, and writes out what is left once at the end. To put values in place of variables one after the other or all
+  together gives the same term, and which arm is chosen depends on the value of the scrutinee alone.
+- **Who asks only which constructor, number or `refl` a term is gets no text of one that is none** (`decided`).
+- **The table of free variables forgets terms that nothing else holds** (`forget`). Nobody can ask for such a term again.
+
+### Between threads
+
+A declaration that one thread hands to another, or that the cache keeps, has each term once, of whatever kind (`ser.rs`). Before, that was so for calls only.
+
+## What it takes now
+
+@TABLE@
+
+## What is left
+
+- **Chains.** For a function that changes a vector 64 times in a row the kernel takes 4 s, and five times as long for twice the changes; its steps
+  grow 2.6 to 3 times. Four fifths of it is the solver for arithmetic: each access is a question of its own, each has the facts of all changes before it, and
+  each is solved from nothing. It would have to keep what it found for the question before. That changes which steps are counted.
+- **The search for values that make a goal false** takes 9 % of the kernel's time for `read.vow`, where it took 69 %. It is made before each search for a proof.
+- **The first 20 declarations** of `read.vow` take 63 % of the kernel's time, 10 s of 15.7; `tt.Env.infer` takes 4.7 s, where it took 22.
