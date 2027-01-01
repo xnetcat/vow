@@ -21,8 +21,8 @@ use std::rc::Rc;
 
 use vow_core::foreign::Foreign;
 use vow_core::{
-    Arith, Arm, AxiomDecl, Between, CtorDecl, DataDecl, Decl, Ends, ExternDecl, FnDecl, FnKind, Form, Lends, Link, LoopVar, MemberOf,
-    Motive, Mult, Name, Param, RecDecl, Rounds, Run, Sort, Span, Term, TermRef, TypeConstDecl,
+    Arith, Arm, Assumed, AxiomDecl, Between, CtorDecl, DataDecl, Decl, Ends, ExternDecl, FnDecl, FnKind, Form, Lends, Link, LoopVar,
+    MemberOf, Motive, Mult, Name, NoFunction, Param, RecDecl, Rounds, Run, Sort, Span, Term, TermRef, TypeConstDecl,
 };
 
 /// The deepest term nesting the reader accepts. Equal to the kernel's own limit, so
@@ -249,6 +249,12 @@ impl<'b> W<'b> {
             Ends::Always => 1,
             Ends::Forever => 2,
         });
+        self.len(f.assumes.len());
+        for a in &f.assumes {
+            self.u32(a.param);
+            self.u8(a.what as u8);
+            self.span(a.at);
+        }
         self.term(&f.body);
         self.u8(u8::from(f.export));
         self.u8(u8::from(f.compile));
@@ -774,6 +780,15 @@ impl<'a> Reader<'a> {
             2 => Ends::Forever,
             _ => return Err(Bad::Malformed),
         };
+        let mut assumes: Vec<Assumed> = Vec::new();
+        for _ in 0..self.count()? {
+            let param = self.u32()?;
+            if param as usize >= params.len() || assumes.last().is_some_and(|a| a.param >= param) {
+                return Err(Bad::Malformed);
+            }
+            let what = if self.flag()? { NoFunction::Inside } else { NoFunction::Itself };
+            assumes.push(Assumed { param, what, at: self.span()? });
+        }
         let body = self.term()?;
         let export = self.flag()?;
         let compile = self.flag()?;
@@ -785,7 +800,7 @@ impl<'a> Reader<'a> {
             None
         };
         let span = self.span()?;
-        Ok(FnDecl { kind, name, params, ret, lends, body, export, compile, constant, member, decreases, ends, span })
+        Ok(FnDecl { kind, name, params, ret, lends, body, export, compile, constant, member, decreases, ends, assumes, span })
     }
 
     fn decl(&mut self) -> R<Decl> {

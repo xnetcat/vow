@@ -142,6 +142,7 @@ fn reflexive(name: &str, a: u64, b: u64) -> Decl {
     let ret = mk(Term::Eq { ty: gl("f64"), lhs: float(a), rhs: float(b), span: Span::NONE });
     let body = mk(Term::Refl { ty: gl("f64"), val: float(a), span: Span::NONE });
     Decl::Fn(FnDecl {
+        assumes: Vec::new(),
         kind: FnKind::Total,
         name: name.into(),
         params: vec![],
@@ -189,6 +190,7 @@ fn literals_with_any_bits() {
 #[test]
 fn a_literal_needs_the_builtin_type() {
     let lit = Decl::Fn(FnDecl {
+        assumes: Vec::new(),
         kind: FnKind::Total,
         name: "t".into(),
         params: vec![],

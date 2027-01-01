@@ -21,7 +21,7 @@ own document:
 | [`FFI.md`](FFI.md) | calling C: libraries of the system, structs, handles, calls back, Objective-C; libraries for C, Rust, Python and Swift |
 | [`UI.md`](UI.md) | interfaces from controls, and tests of them |
 | [`TERMINAL.md`](TERMINAL.md) | starting programs, questions of a script, programs that fill the terminal |
-| [`internals/`](internals/) | how threads share the runtime, the vector pass, the Wasm emitter, speed of the library |
+| [`internals/`](internals/) | how threads share the runtime, the vector pass, the Wasm emitter, speed of the library, functions behind type variables |
 
 The declarations of the builtins and `std/std.vow` are listed at the [end](#reference-every-operator-builtin-and-form).
 
@@ -1735,7 +1735,7 @@ Without `compile` this program would need a place on the stack for each of the t
 
 - The statement has to be `Eq(T, f(a, b), g(a, b))`, where `a, b` are all parameters of the lemma in their order. The lemma has no condition of its own: it has to hold for
   every call of `f`. `f` and `g` are `fn`s with a body and have the same type, with `ghost` and `ref` at the same places. A condition that `f` has as a `ghost` parameter
-  is one of `g` and of the lemma, too, and so is what `f` asks of a type with `where T: std.Ord`. `T` is the type of the results as it is declared, also if it is a refinement. Anything else is `E2720`.
+  is one of `g` and of the lemma, too, and so is what `f` asks of a type with `where T: std.Ord`. If `g` is right only for types without a function (7.2, rule 9), `f` has to be, too, because callers are asked for what `f` needs. `T` is the type of the results as it is declared, also if it is a refinement. Anything else is `E2720`.
 - The lemma is checked like every other. A proof that is missing or wrong is the error that it always is, and then there is no program.
 - Proofs, types and `ghost` values keep seeing `f`. Nothing gets easier or harder to prove by it.
 - It holds for the whole program, in every file, also where `f` is given to a function or is an `export`. The lemma can stand in any file of the
@@ -2173,35 +2173,69 @@ positions are ignored. Evaluation order is left to right.
    may have no function in it that exists at run time, neither as itself, nor in a field, nor in an argument of a type: `same(f)` with
    `fn same(ghost T: Type, x: T) -> T { x }` and such an `f` is `E2509`.
 
-   The function that is called might still keep the one it is given, in a `fun.Proc` or for a thread that it starts. `vow check`
-   accepts such a call. When a program is built or run every function argument is known by its lambda (5.5), and there one that
-   borrows and is kept is `E2521`. A function cannot be kept in any other way (`E3003`, `E3004`).
+   The function that is called might still keep the one it is given, in a `fun.Proc`, for a thread that it starts, or by sending it
+   into a channel. The type of its result does not show this, and `vow check` accepts such a call. When a program is built or run every
+   function argument is known by its lambda (5.5). There one that borrows and is kept is `E2521`, and a channel of functions
+   is `E3003`.
 
    A call whose result is a function takes no linear or borrowed argument either: the result might
    keep it (`E2509`). In a generic call the result is what the type given for `T` says. A result counts as a function
    if its type may still become a function type, as `if b { (a: i64) -> i64 } else { i64 }` with an unknown `b`, or if
-   it is that of a proc that returns one.
+   it is that of a proc that returns one. Nor may a lambda that borrows and has a name give one: with `let g: proc(n: i64) -> (m: i64) -> i64 = ..` the result of
+   `g(1)` is `g`, waiting for `m`.
 
-   Generic code can make such a call where its own type for the result is only `T`. So no function type may be given
-   for a type variable of a function argument that takes something linear or borrowed and returns the variable, or a
-   type that it may decide (`E2509`). This holds for the arguments of calls and constructors, the fields of a matched
-   value, the motive of an `Eq.elim` and the variables of a loop. So a `vec.fold` cannot collect a function: it
-   borrows the vector. No such call can be built (`E3003`, `E3004`), so only proofs can meet this rule. Let the call give a value that is
-   no function, and write the function that uses it after the call.
+   In generic code the result may be a `T`, and the code does not see that this is a function type, or a type with a function in it. There the call
+   is accepted, and the declaration is right only for a `T` without a function: where it is called with another one is `E2509`. This is so for a `T`
+   that is the result, or a part of the type of the result, of
 
-   **A known gap.** This rule does not see every such call. When the function is inside a field of a data type, when a type is
-   computed, or when one function hands it on to another, `vow check` can accept a function that reads something after it was freed. `vow
-   build` and `vow run` refuse all programs of this kind that we know of (`E3003`, `E3004`, `E3007`, `E3009`), so check generic code that
-   is given functions with one of them, too.
+   - a call that is given a function which borrows: no function may be in the type given for `T`;
+   - a call that is given something linear or borrowed, of a function that is not known, as the parameter `k: (a: Str) -> T`, or of `fun.call`,
+     `fun.run` or an axiom: the type given for `T` may be no function type.
+
+   If a caller gives its own `T`, the same holds for that one. A generic function that makes no such call takes every type, and so does
+   every one that is only used in proofs. Two things are refused in the generic code itself: such a call whose result has a type that is no
+   parameter of the declaration (one that a lambda takes, that was read from a field, or the variable of a loop), and the name of such a
+   declaration as an argument for a function that takes all types.
+
+   `k` below could give back the lambda, which borrows `s`, and `use` would call it after `s` was freed:
+
+   ```vow-error
+   // expect: E2509
+   fn keep(ghost T: Type, k: (f: (n: i64) -> i64) -> T, use: (x: T) -> i64) -> i64 {
+     let s = Str.from_i64(1);
+     let r = k(fn(n) => Str.len(s) + n);
+     Str.drop(s);
+     use(r)
+   }
+   fn bad() -> i64 { keep((n: i64) -> i64, fn(f) => f, fn(f) => f(1)) }
+   proc main() -> i64 { 0 }
+   ```
+
+   Let the function that is given call the other one, and return what comes out:
+
+   ```vow
+   fn keep(ghost T: Type, k: (f: (n: i64) -> i64) -> T, use: (x: T) -> i64) -> i64 {
+     let s = Str.from_i64(1);
+     let r = k(fn(n) => Str.len(s) + n);
+     Str.drop(s);
+     use(r)
+   }
+   fn good() -> i64 { keep(i64, fn(f) => f(1), fn(x) => x) }
+   proc main() -> i64 { good() - 2 }
+   ```
+
+   The second kind of call, where what `f` gives could be a function that waits for more and holds `a`:
 
    ```vow-error
    // expect: E2509
    fn twice(ghost U: Type, a: Str, f: (a: Str) -> U, k: (u: U) -> i64) -> i64 { k(f(a)) }
-   fn bad(s: Str) -> i64 {
-     twice((ref b: Str) -> Str, s, Str.concat, fn(g) => 0)
-   }
+   fn bad(s: Str) -> i64 { twice((ref b: Str) -> Str, s, Str.concat, fn(g) => 0) }
    proc main() -> i64 { 0 }
    ```
+
+   Or write the code once more for the function type, where it is checked with what it knows. `vec.fold` is such a generic function, since it borrows the vector: what
+   it collects is no function, whatever the vector holds. It may be a data type with a function in it. No program is built from one that collects
+   either (`E3003`, `E3004`). [`internals/hidden.md`](internals/hidden.md) has the exact rule and why it is enough.
 
    A function without a name (a block, the result of another call, a field of a data value) takes no borrowed
    argument, since nothing would say who frees it (`E2509`); a linear one it consumes. Such calls are
@@ -3510,7 +3544,7 @@ code is missing here):
 | `E2506` | What is borrowed, such as a `ref` argument or the result of a function `-> ref T`, is a new value and not a view |
 | `E2507` | A variable is passed as a `ref` argument and consumed in the same call |
 | `E2508` | A loop body consumes a linear variable declared outside the loop |
-| `E2509` | A function value consumes a linear variable from outside, or borrows one where it may not (7.2, rule 9) |
+| `E2509` | A function value consumes a linear variable from outside, or borrows one where it may not, or a type with a function in it is given to code that could keep one without seeing it (7.2, rule 9) |
 | `E2510` | A borrowed part of a linear variable is used after that variable was consumed |
 | `E2520` | A function that borrows a variable is used after that variable was consumed |
 | `E2521` | A function that borrows a variable is kept, in a `fun.Proc` or by a thread, beyond the call that it was given to; found when the program is built |
@@ -3580,7 +3614,7 @@ code is missing here):
 | `E2708` | An `order.run`, or a shape of threads such as `order.pool`, that a thread may reach while it has a turn of `std/order.vow` |
 | `E2709` | A turn, a lock or an end of a channel of `std/order.vow` that a program makes or takes apart itself, or another part of that file that THREADS.md 4 does not name |
 | `E2710` | A turn of `order.run`, or an end of a channel with one in it, that is given to another thread or kept |
-| `E2720` | A `compile fn` whose statement is not `Eq(T, f(x), g(x))` for two functions of the same type (5.15) |
+| `E2720` | A `compile fn` whose statement is not `Eq(T, f(x), g(x))` for two functions of the same type, or whose `g` is not right for all types that `f` takes (5.15) |
 | `E2721` | The second checker: a `compile fn` whose statement does not say that one function is another of the same type |
 | `E3001` | The program has no `main`; only a WebAssembly module may have `export`s alone |
 | `E3002` | `main` is not `proc main() -> i64` |
@@ -3650,7 +3684,7 @@ code is missing here):
 | `E4104` | Second ownership checker: a linear value is lent and is not a place |
 | `E4105` | Second ownership checker: a variable is borrowed and consumed by one call or by one `par let` |
 | `E4106` | Second ownership checker: a loop consumes a variable from outside of it |
-| `E4107` | Second ownership checker: a function consumes what is outside of it, or it borrows something or holds an argument where it might be kept |
+| `E4107` | Second ownership checker: a function consumes what is outside of it, or it borrows something or holds an argument where it might be kept, also by code that gets its type and does not see that it is one |
 | `E4108` | Second ownership checker: a thread is given a borrow |
 | `E4109` | The statement or the body of a declaration that was checked is not the one in the file |
 | `E4110` | A declaration that was checked is not in the file, or one in the file was not checked |

@@ -556,6 +556,7 @@ mod tests {
             let params = vec![param("a"), param("b")];
             let body: TermRef = Rc::new(Term::Var { idx: 0, span: Span::NONE });
             Decl::Fn(FnDecl {
+                assumes: Vec::new(),
                 member: None,
                 kind: FnKind::Total,
                 name: "f".into(),
@@ -624,6 +625,7 @@ mod tests {
         let call = term(Term::App { fun: term(Term::Global { name: "f".into(), span: Span::NONE }), arg: var(1), span: Span::NONE });
         let body = term(Term::Lam { mult: Mult::Many, name: "p".into(), dom: own(), body: call.clone(), span: Span::NONE });
         let f = FnDecl {
+            assumes: Vec::new(),
             member: None,
             kind: FnKind::Total,
             name: "f".into(),

@@ -404,10 +404,10 @@ fn extern_kind(e: &ExternDecl) -> Kind {
 impl Core {
     fn new() -> Self {
         let mut rc = Core { globals: Globals::default(), assumptions: Vec::new(), steps: Default::default() };
-        rc.globals.insert(I64.into(), Global { ty: sort_term(Sort::Type(0)), kind: Kind::Opaque, lends: None });
+        rc.globals.insert(I64.into(), Global { ty: sort_term(Sort::Type(0)), kind: Kind::Opaque, lends: None, assumes: Vec::new() });
         let effect =
             Term::Pi { mult: Mult::Many, name: "_".into(), dom: sort_term(Sort::Own), cod: sort_term(Sort::Type(0)), span: Span::NONE };
-        rc.globals.insert(PROC.into(), Global { ty: mk(effect), kind: Kind::Opaque, lends: None });
+        rc.globals.insert(PROC.into(), Global { ty: mk(effect), kind: Kind::Opaque, lends: None, assumes: Vec::new() });
         for (name, ctors) in [(BOOL, &["true", "false"][..]), (UNIT, &["unit"][..])] {
             let ctors = ctors.iter().map(|c| CtorDecl { name: (*c).into(), fields: Vec::new(), span: Span::NONE });
             let d = DataDecl {
@@ -466,11 +466,13 @@ impl Core {
             (I64_MUL_OR_STOP, Prim::Same { of: I64_MUL, proof: false }, bin(I64)),
         ];
         for (name, op, ty) in prims.into_iter().chain(overflowing) {
-            rc.globals.insert(name.into(), Global { ty, kind: Kind::Prim(op), lends: None });
+            rc.globals.insert(name.into(), Global { ty, kind: Kind::Prim(op), lends: None, assumes: Vec::new() });
         }
         let print = pi(Mult::Many, i64t(), global(UNIT));
-        rc.globals
-            .insert(IO_PRINT_I64.into(), Global { ty: print, kind: Kind::Proc { arity: 1, body: false, ends: Ends::Always }, lends: None });
+        rc.globals.insert(
+            IO_PRINT_I64.into(),
+            Global { ty: print, kind: Kind::Proc { arity: 1, body: false, ends: Ends::Always }, lends: None, assumes: Vec::new() },
+        );
         rc
     }
 
@@ -507,7 +509,7 @@ impl Core {
 
     fn check_axiom(&mut self, a: &AxiomDecl) -> R<()> {
         self.checker(a.span, false).check_type(&mut Ctx::default(), &a.ty)?;
-        self.globals.insert(a.name.clone(), Global { ty: a.ty.clone(), kind: Kind::Opaque, lends: None });
+        self.globals.insert(a.name.clone(), Global { ty: a.ty.clone(), kind: Kind::Opaque, lends: None, assumes: Vec::new() });
         self.believes(&a.name);
         Ok(())
     }
@@ -516,7 +518,7 @@ impl Core {
         self.sort_ok(c.sort, c.span)?;
         params(&mut self.checker(c.span, false), &mut Ctx::default(), &c.params, false)?;
         let ty = pis(&c.params, false, sort_term(c.sort));
-        self.globals.insert(c.name.clone(), Global { ty, kind: Kind::BuiltinType, lends: None });
+        self.globals.insert(c.name.clone(), Global { ty, kind: Kind::BuiltinType, lends: None, assumes: Vec::new() });
         self.believes(&c.name);
         Ok(())
     }
@@ -533,7 +535,8 @@ impl Core {
             lent_result(&e.lends, &e.params, sort, e.link != Link::Builtin, e.span)?;
         }
         let kind = extern_kind(e);
-        self.globals.insert(e.name.clone(), Global { ty: pis(&e.params, false, e.ret.clone()), kind, lends: e.lends.clone() });
+        self.globals
+            .insert(e.name.clone(), Global { ty: pis(&e.params, false, e.ret.clone()), kind, lends: e.lends.clone(), assumes: Vec::new() });
         self.believes(&e.name);
         Ok(())
     }
@@ -548,7 +551,7 @@ impl Core {
         self.sort_ok(d.sort, d.span)?;
         params(&mut self.checker(d.span, false), &mut Ctx::default(), &d.params, false)?;
         let ty = pis(&d.params, false, sort_term(d.sort));
-        self.globals.insert(d.name.clone(), Global { ty, kind: Kind::DataPending, lends: None });
+        self.globals.insert(d.name.clone(), Global { ty, kind: Kind::DataPending, lends: None, assumes: Vec::new() });
         if let Err(e) = self.check_ctors(d) {
             self.globals.remove(&d.name);
             return Err(e);
@@ -563,13 +566,13 @@ impl Core {
         let rc = Rc::new(d.clone());
         let ty = pis(&d.params, false, sort_term(d.sort));
         let held = termination::held(&self.globals, d);
-        self.globals.insert(d.name.clone(), Global { ty, kind: Kind::Data { decl: rc.clone(), held }, lends: None });
+        self.globals.insert(d.name.clone(), Global { ty, kind: Kind::Data { decl: rc.clone(), held }, lends: None, assumes: Vec::new() });
         for (i, c) in d.ctors.iter().enumerate() {
             let k = c.fields.len();
             let self_ty = (0..np).fold(global(&d.name), |t, j| app(t, var(u32::try_from(k + np - 1 - j).unwrap_or(u32::MAX))));
             let ty = pis(&d.params, true, pis(&c.fields, false, self_ty));
             let n = format!("{}.{}", d.name, c.name);
-            self.globals.insert(n.into(), Global { ty, kind: Kind::Ctor { data: rc.clone(), index: i }, lends: None });
+            self.globals.insert(n.into(), Global { ty, kind: Kind::Ctor { data: rc.clone(), index: i }, lends: None, assumes: Vec::new() });
         }
     }
 
@@ -625,7 +628,8 @@ impl Core {
                     // As in `check_fn`: declared, but not unfoldable, while the decreasing
                     // parameter is found.
                     let kind = Kind::Fn { arity, body: None, rec_arg: None, constant: false, member: f.member.clone() };
-                    self.globals.insert(f.name.clone(), Global { ty: ty.clone(), kind, lends: f.lends.clone() });
+                    self.globals
+                        .insert(f.name.clone(), Global { ty: ty.clone(), kind, lends: f.lends.clone(), assumes: f.assumes.clone() });
                     let found = termination::rec_arg(&Machine::new(&self.globals, FUEL, f.span), &f.name, arity, &f.body);
                     rec_arg = match found {
                         Ok(Some(p)) => Some(p),
@@ -642,10 +646,10 @@ impl Core {
                 }
                 let body = if f.decreases.is_some() { None } else { Some(f.body.clone()) };
                 let kind = Kind::Fn { arity, body, rec_arg, constant: f.constant, member: f.member.clone() };
-                self.globals.insert(f.name.clone(), Global { ty, kind, lends: f.lends.clone() });
+                self.globals.insert(f.name.clone(), Global { ty, kind, lends: f.lends.clone(), assumes: f.assumes.clone() });
                 if f.decreases.is_some() {
                     let lemma = format!("{}{}", f.name, UNFOLD_SUFFIX);
-                    self.globals.insert(lemma.into(), Global { ty: unfold_lemma(f), kind: Kind::Opaque, lends: None });
+                    self.globals.insert(lemma.into(), Global { ty: unfold_lemma(f), kind: Kind::Opaque, lends: None, assumes: Vec::new() });
                 }
             }
             Decl::Rec(r) => {
@@ -654,7 +658,7 @@ impl Core {
                 self.declare_lemmas(r);
             }
             Decl::Axiom(a) => {
-                self.globals.insert(a.name.clone(), Global { ty: a.ty.clone(), kind: Kind::Opaque, lends: None });
+                self.globals.insert(a.name.clone(), Global { ty: a.ty.clone(), kind: Kind::Opaque, lends: None, assumes: Vec::new() });
                 self.believes(&a.name);
             }
             Decl::Extern(e) => {
@@ -662,12 +666,15 @@ impl Core {
                     return err(E_EXTERN_FN, e.span, "a function implemented by the host must be a proc");
                 }
                 let kind = extern_kind(e);
-                self.globals.insert(e.name.clone(), Global { ty: pis(&e.params, false, e.ret.clone()), kind, lends: e.lends.clone() });
+                self.globals.insert(
+                    e.name.clone(),
+                    Global { ty: pis(&e.params, false, e.ret.clone()), kind, lends: e.lends.clone(), assumes: Vec::new() },
+                );
                 self.believes(&e.name);
             }
             Decl::TypeConst(c) => {
                 let ty = pis(&c.params, false, sort_term(c.sort));
-                self.globals.insert(c.name.clone(), Global { ty, kind: Kind::BuiltinType, lends: None });
+                self.globals.insert(c.name.clone(), Global { ty, kind: Kind::BuiltinType, lends: None, assumes: Vec::new() });
                 self.believes(&c.name);
             }
         }
@@ -737,7 +744,10 @@ impl Core {
 
     fn declare_proc(&mut self, f: &FnDecl) {
         let kind = Kind::Proc { arity: f.params.len(), body: true, ends: f.ends };
-        self.globals.insert(f.name.clone(), Global { ty: pis(&f.params, false, f.ret.clone()), kind, lends: f.lends.clone() });
+        self.globals.insert(
+            f.name.clone(),
+            Global { ty: pis(&f.params, false, f.ret.clone()), kind, lends: f.lends.clone(), assumes: f.assumes.clone() },
+        );
     }
 
     /// A member of a group: a proc, or a `fn` that never unfolds.
@@ -755,7 +765,7 @@ impl Core {
 
     fn declare_lemma(&mut self, f: &FnDecl) {
         let lemma = format!("{}{}", f.name, UNFOLD_SUFFIX);
-        self.globals.insert(lemma.into(), Global { ty: unfold_lemma(f), kind: Kind::Opaque, lends: None });
+        self.globals.insert(lemma.into(), Global { ty: unfold_lemma(f), kind: Kind::Opaque, lends: None, assumes: Vec::new() });
     }
 
     /// `rec { .. }` (5.9): every signature and measure with no member declared, then every body with all of
@@ -808,7 +818,10 @@ impl Core {
         } else {
             Kind::Fn { arity, body: None, rec_arg: None, constant: false, member: f.member.clone() }
         };
-        self.globals.insert(f.name.clone(), Global { ty: pis(&f.params, false, f.ret.clone()), kind, lends: f.lends.clone() });
+        self.globals.insert(
+            f.name.clone(),
+            Global { ty: pis(&f.params, false, f.ret.clone()), kind, lends: f.lends.clone(), assumes: f.assumes.clone() },
+        );
         let r = self.check_fn_body(f, is_proc, &[f], &[f]).and_then(|found| {
             own::check(&self.globals, f)?;
             if f.compile {
@@ -830,7 +843,7 @@ impl Core {
             }
         }
         if let (Some(l), Some(ty)) = (lemma_name, lemma) {
-            self.globals.insert(l.into(), Global { ty, kind: Kind::Opaque, lends: None });
+            self.globals.insert(l.into(), Global { ty, kind: Kind::Opaque, lends: None, assumes: Vec::new() });
         }
         Ok(())
     }

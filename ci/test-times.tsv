@@ -181,6 +181,7 @@ vow-linear:test:random	4	4
 vow-lower:test:nested_random	4	5
 vow-lower:test:shared	4	5
 vow-recheck:lib:vow_recheck	4	4
+vow-recheck:test:hidden	4	4
 vow-recheck:test:kernel_suite	4	4
 vow-recheck:test:narrow	4	4
 vow-recheck:test:own	4	4

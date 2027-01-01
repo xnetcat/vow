@@ -359,6 +359,7 @@ fn a_statement_stays_the_same() {
     };
     let f = |param: TermRef, ret: TermRef, body: TermRef| {
         Decl::Fn(FnDecl {
+            assumes: Vec::new(),
             member: None,
             kind: FnKind::Total,
             name: "f".into(),
@@ -432,6 +433,7 @@ fn a_type_where_one_that_is_owned_was_asked_for() {
         }
         let mut both = |name: &str, ret: Term, body: &str| {
             let d = Decl::Fn(FnDecl {
+                assumes: Vec::new(),
                 member: None,
                 kind: FnKind::Total,
                 name: name.into(),

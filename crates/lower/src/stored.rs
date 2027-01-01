@@ -143,6 +143,7 @@ impl Lowerer<'_> {
         }
         // The two functions, as for a function of the program with these parameters.
         let like = FnDecl {
+            assumes: Vec::new(),
             kind: FnKind::Proc,
             name: e.name.clone(),
             params: e.params.clone(),

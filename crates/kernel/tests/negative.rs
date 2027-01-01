@@ -390,6 +390,7 @@ fn never_panics_on_garbage() {
     for (i, g) in garbage.into_iter().enumerate() {
         let g = Rc::new(g);
         let d = Decl::Fn(FnDecl {
+            assumes: Vec::new(),
             kind: FnKind::Total,
             name: format!("g{i}").into(),
             params: vec![],

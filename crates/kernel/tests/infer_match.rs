@@ -102,6 +102,7 @@ fn arms_of_different_types_point_at_the_second_arm() {
         run: Default::default(),
     });
     let d = Decl::Fn(vow_core::FnDecl {
+        assumes: Vec::new(),
         kind: vow_core::FnKind::Total,
         name: "f".into(),
         params: vec![vow_core::Param { mult: vow_core::Mult::Many, name: "c".into(), ty: x("Bool").closed(), span: sp(40) }],

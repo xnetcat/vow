@@ -3,7 +3,7 @@
 //! it, and a loop that ends with an owned value from outside of it carries that value along.
 //!
 //! The ownership checker and the second checker look at the result. A mistake here is an error
-//! where there could have been none.
+//! where there could have been none. Only what `uses_borrowed` misses, a function that borrows, is left to the second checker alone.
 
 use std::collections::BTreeSet;
 
@@ -25,6 +25,8 @@ struct Uses {
     consumed: BTreeSet<u32>,
     /// How the loops around take what a `continue` gives them, the innermost last.
     rounds: Vec<Vec<Mult>>,
+    /// One of them, one that is borrowed, or a function that borrows is used at all.
+    borrowed: bool,
 }
 
 /// An argument: how it is passed, the term, its type and what its parameter is called.
@@ -49,6 +51,7 @@ impl Checker<'_> {
             Term::Var { idx, .. } => {
                 let Some(i) = idx.checked_sub(k) else { return };
                 let level = ctx.depth().checked_sub(i as usize + 1);
+                out.borrowed |= level.is_some_and(|l| matches!(ctx.mults[l], Mult::Linear | Mult::Ref) || ctx.borrowing.contains(&l));
                 if level.is_some_and(|l| ctx.mults[l] == Mult::Linear) {
                     if place { &mut out.read } else { &mut out.consumed }.insert(i);
                 }
@@ -99,6 +102,14 @@ impl Checker<'_> {
             Term::Break { value, .. } => self.uses(ctx, value, k, place, out),
             _ => {}
         }
+    }
+
+    /// Whether `t`, elaborated, uses when it runs something of `ctx` that is owned or borrowed, or a function that borrows. An argument for a
+    /// function of which nothing says how it takes it counts as used.
+    pub(crate) fn uses_borrowed(&self, ctx: &Ctx, t: &Term) -> bool {
+        let mut uses = Uses::default();
+        self.uses(ctx, t, 0, false, &mut uses);
+        uses.borrowed
     }
 
     /// The arguments of a call that have to be computed before it, in this order: when one consumes

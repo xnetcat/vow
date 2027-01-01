@@ -232,6 +232,7 @@ pub fn probes(env: &Env, names: &[Name]) -> Vec<Decl> {
         ];
         for (tag, body) in bodies {
             out.push(Decl::Fn(FnDecl {
+                assumes: Vec::new(),
                 kind: FnKind::Total,
                 name: format!("probe_{tag}_{i}").into(),
                 params: Vec::new(),

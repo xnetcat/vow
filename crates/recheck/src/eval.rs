@@ -733,7 +733,12 @@ mod tests {
     /// Values that are kept have one limit for all of them, and are of the globals where they were computed.
     #[test]
     fn kept_values_are_few_and_of_one_place() {
-        let one = || Global { ty: Rc::new(Term::Int { value: 1, span: Span::NONE }), kind: Kind::BuiltinFn { arity: 1 }, lends: None };
+        let one = || Global {
+            ty: Rc::new(Term::Int { value: 1, span: Span::NONE }),
+            kind: Kind::BuiltinFn { arity: 1 },
+            lends: None,
+            assumes: Vec::new(),
+        };
         let mut g = Globals::default();
         g.insert("pure".into(), one());
         let c = |parts| Constant { value: is(Val::Int(1)), fuel: 7, levels: 2, parts };

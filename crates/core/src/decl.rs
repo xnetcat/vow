@@ -178,7 +178,26 @@ pub struct FnDecl {
     pub ends: Ends,
     /// The instance that it is a member of (LANGUAGE.md 5.14). Only this makes it one, whatever its name is.
     pub member: Option<MemberOf>,
+    /// For which types given to it the body is right, by the parameter, ascending (LANGUAGE.md 7.2, rule 9). The parser writes nothing
+    /// down, the kernel what it found in the body, and the second checker looks whether that is enough.
+    pub assumes: Vec<Assumed>,
     pub span: Span,
+}
+
+/// What a type given for the parameter `param` has not: the call at `at` in the body could keep something in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Assumed {
+    pub param: u32,
+    pub what: NoFunction,
+    pub at: Span,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum NoFunction {
+    /// It is no function type.
+    Itself,
+    /// Nor does a value of it have a function in it.
+    Inside,
 }
 
 /// That a function is `member`, such as `Ord.le`, of the instance for the type `of`, or what instances get that do not
