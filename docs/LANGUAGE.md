@@ -3054,13 +3054,19 @@ starts none; `exports` is a list of the same with a `name`, empty for a program;
 `vow build`, `vow run` and `vow test` compare the machine code of a program with what the program says, and each function in front of the optimiser's passes with what they made of it
 ([`internals/validate.md`](internals/validate.md)). If something is not the same, that is `E4120`, and nothing is written. `--no-validate` leaves the comparison out.
 
-A function that is too large to be compared with what it was before the passes is made with the fewest passes, and the build says on stderr how many of these there are:
+A function that is too large to be compared with what it was before the passes is made with the fewest passes, and `vow build` and `vow run` say on stderr how many of these there are (`vow test` does not):
 
 ```text
 note: 1 function was not compared with what the program says, since that takes too long; the optimiser did little there
 ```
 
-With `--json` the number is in `not_compared`. `--counts` prints how much was compared and how many functions have fewer passes than others because the check could not follow all of them.
+With `--json` the number is in `not_compared`. `--counts` prints how much was compared and how many functions have fewer passes than others because the check could not follow all of them, with the name of each and where the check stopped:
+
+```text
+the passes made 104 instructions of 90 in 3 functions, and 1 of these have fewer passes
+fewer passes for calendar.day, as the check did not follow all of them
+  it does not stand with what its passes are told of the numbers of others
+```
 
 ### `vow guide`
 

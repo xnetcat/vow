@@ -29,8 +29,8 @@ pub(super) struct Shape {
 pub(super) fn edges(end: &End) -> &[Edge] {
     match end {
         End::Jump(e) => std::slice::from_ref(e),
-        End::Branch { edges, .. } => edges,
-        End::Switch { edges, .. } => edges,
+        End::Branch { edges, args: _, known: _, test: _, real: _ } => edges,
+        End::Switch { edges, arg: _, exact: _ } => edges,
         End::Ret(_) | End::Tail(..) | End::Exit(_) => &[],
     }
 }

@@ -371,7 +371,9 @@ pub(crate) fn settle(
         some.ok_or_else(|| BackendError { kind: ErrorKind::Miscompiled, message: "a function was not compared".into() })
     };
     let mut all = whole(all)?;
-    let from_outside: Vec<u32> = std::iter::once(program.main).chain(program.entries()).map(|f| f.0).collect();
+    // The last one is `run`, which threads call and which is not among the functions.
+    let from_outside = std::iter::once(program.main).chain(program.entries()).map(|f| f.0).chain([program.funcs.len() as u32]);
+    let from_outside: Vec<u32> = from_outside.collect();
     let mut left = ROUNDS;
     loop {
         let failed = match passes::settle(&mut all, &from_outside, workers) {
@@ -404,5 +406,33 @@ pub(crate) fn settle(
             all.extend(whole(new)?);
             all.extend(behind);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mir::Term;
+
+    /// A pass may give a value a new name, and that the old one again, or the name it has already.
+    #[test]
+    fn names_for_each_other_come_to_an_end() {
+        let mut f = Fun::default();
+        let old = f.fresh();
+        f.params = vec![old];
+        f.add_block(vec![], vec![], Term::Ret(vec![Op::V(old)]));
+        start(&mut f, &[], 0);
+        let new: Vec<V> = (0..4).map(|_| f.fresh()).collect();
+        f.is_like(new[0], new[0]);
+        f.is_like(new[1], new[2]);
+        f.is_like(new[2], new[1]);
+        f.is_like(new[3], old);
+        // As it may be after a pass that changes one of the names.
+        let before = f.before.as_mut().expect("it was started");
+        before.claims.insert(new[1], Claim::Same(new[2]));
+        before.claims.insert(new[2], Claim::Same(new[1]));
+        before.claims.insert(new[0], Claim::Same(new[0]));
+        let all = before.claims_of_new();
+        assert!(matches!(&all[..], [(q, Claim::Same(v))] if *q == new[3] && *v == old), "{all:?}");
     }
 }

@@ -345,8 +345,8 @@ fn uses(i: &crate::Inst) -> impl Iterator<Item = Arg> + '_ {
 /// What the end of a block uses, with what it gives to other blocks.
 fn ends(end: &crate::End) -> impl Iterator<Item = Arg> + '_ {
     let asks = match end {
-        crate::End::Branch { args, .. } | crate::End::Ret(args) | crate::End::Tail(_, args) => args,
-        crate::End::Switch { arg, .. } | crate::End::Exit(arg) => std::slice::from_ref(arg),
+        crate::End::Branch { args, edges: _, known: _, test: _, real: _ } | crate::End::Ret(args) | crate::End::Tail(_, args) => args,
+        crate::End::Switch { arg, edges: _, exact: _ } | crate::End::Exit(arg) => std::slice::from_ref(arg),
         crate::End::Jump(_) => &[],
     };
     asks.iter().chain(edges(end).iter().flat_map(|e| &e.args)).copied()
@@ -461,9 +461,9 @@ fn compared_by(
         let all = f.blocks.iter().map(|b| (edges(&b.end), &b.end));
         let wrong = |(to, end): (&[crate::Edge], &crate::End)| {
             let half = match end {
-                crate::End::Switch { edges, .. } => edges.is_empty(),
-                crate::End::Branch { args, .. } => args.len() < 2,
-                _ => false,
+                crate::End::Switch { edges, arg: _, exact: _ } => edges.is_empty(),
+                crate::End::Branch { args, edges: _, known: _, test: _, real: _ } => args.len() < 2,
+                crate::End::Jump(_) | crate::End::Ret(_) | crate::End::Tail(..) | crate::End::Exit(_) => false,
             };
             half || to.iter().any(|e| e.to as usize >= f.blocks.len())
         };

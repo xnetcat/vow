@@ -1956,7 +1956,7 @@ fn switches(f: &mut Fun) {
         if slip!(Table) {
             edges.rotate_left(1);
         }
-        f.blocks[b].term = Term::Switch { v, edges, exact: false };
+        f.blocks[b].term = Term::Switch { v, edges, exact: slip!(Exact) };
     }
 }
 
@@ -2106,6 +2106,7 @@ fn gate(f: &mut Fun, s: B, cond: Cond, args: &[Op], others: &[Op], same: &mut Ve
             let kept = |x: Op| dst.is_some_and(|d| args.iter().zip(others).any(|(a, o)| (*a, *o) == (Op::V(d), x)));
             let (stays, added) = if op == BinOp::Add && !kept(a) && kept(b) { (b, a) } else { (a, b) };
             let is_same = kept(stays);
+            let asked = added;
             let g = f.fresh();
             let added = match added {
                 Op::I(1) => Inst::Set { dst: g, cond },
@@ -2117,7 +2118,7 @@ fn gate(f: &mut Fun, s: B, cond: Cond, args: &[Op], others: &[Op], same: &mut Ve
                 added => Inst::Select { dst: g, cond, t: added, f: Op::I(0) },
             };
             out.push(added);
-            out.push(Inst::Fits { op, a: stays, b: Op::V(g), text });
+            out.push(Inst::Fits { op, a: stays, b: if slip!(Ungated) { asked } else { Op::V(g) }, text });
             if let (Some(at), Some(dst)) = (at, dst) {
                 insts[at] = Inst::Bin { op, dst, a: stays, b: Op::V(g) };
                 if is_same {

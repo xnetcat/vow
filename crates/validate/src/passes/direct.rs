@@ -344,7 +344,7 @@ impl Block<'_> {
                 }
                 End::Switch { arg, edges, exact } => {
                     // The old one is looked at first.
-                    if *exact && !matches!(ends[0], End::Switch { exact: true, .. }) {
+                    if *exact && !matches!(ends[0], End::Switch { exact: true, arg: _, edges: _ }) {
                         return Err("it takes for granted that a number has an edge".into());
                     }
                     let x = self.arg(k, arg)?;

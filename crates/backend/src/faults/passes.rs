@@ -58,6 +58,10 @@ pub enum Slip {
     Length,
     /// A store is left out that nothing writes over.
     Overwritten,
+    /// A jump table says that it has an edge for each number.
+    Exact,
+    /// A sum that was on one side of a branch ends the program on the other one, too.
+    Ungated,
     // What is left by a pass that does something wrong.
     /// A store is missing, or a load that is behind another store is in front of it.
     Store,
@@ -121,7 +125,7 @@ impl Slip {
 pub const REVIEW: [Slip; 8] =
     [Slip::Once, Slip::LowWord, Slip::Unasked, Slip::Ahead, Slip::Elsewhere, Slip::Writes, Slip::Params, Slip::Results];
 
-pub const SLIPS: [Slip; 46] = {
+pub const SLIPS: [Slip; 48] = {
     use Slip::*;
     [
         Magic,
@@ -150,6 +154,8 @@ pub const SLIPS: [Slip; 46] = {
         Step,
         Length,
         Overwritten,
+        Exact,
+        Ungated,
         Store,
         Before,
         Order,
@@ -175,7 +181,8 @@ pub const SLIPS: [Slip; 46] = {
 
 /// Those of rules that find nothing to do in the programs of the tests, or (`Next`) in one place of all of them, since the passes over the whole
 /// program have done it before the copy is made. The test below gives them something to do.
-pub const RARE: [Slip; 7] = [Slip::Table, Slip::Unsigned, Slip::Apart, Slip::Overwritten, Slip::Fold, Slip::Step, Slip::Next];
+pub const RARE: [Slip; 9] =
+    [Slip::Table, Slip::Unsigned, Slip::Apart, Slip::Overwritten, Slip::Fold, Slip::Step, Slip::Next, Slip::Exact, Slip::Ungated];
 
 fn slips(s: Slip) -> bool {
     here(Fault::Pass(s))
@@ -538,6 +545,17 @@ mod tests {
         ])
     }
 
+    /// A sum that has to fit, on one side of a branch.
+    fn gated() -> Fun {
+        let (a, b) = (Op::V(Q), Op::V(P));
+        let sum = vec![Inst::Fits { op: BinOp::Add, a, b, text: 64 }, Inst::Bin { op: BinOp::Add, dst: 3, a, b }];
+        function(vec![
+            (vec![], vec![], Term::Br { cond: less(P, 5), t: to(1, &[]), f: to(2, &[Op::V(Q)]) }),
+            (vec![], sum, Term::Jmp(to(2, &[Op::V(3)]))),
+            (vec![2], vec![store(P, 0, Op::V(2)), load(4, Q, 0)], Term::Ret(vec![Op::V(4)])),
+        ])
+    }
+
     /// Two questions that differ in one number. The rule says which questions are the same.
     fn at_most() -> Fun {
         let set = |dst, cc| Inst::Set { dst, cond: Cond::cmp(cc, Op::V(P), Op::I(7)) };
@@ -574,7 +592,7 @@ mod tests {
         let simplify = |f: &mut Fun| mopt::simplify(f, &[]);
         let fold = |f: &mut Fun| mopt::fold_memory(f);
         type Case = (Slip, fn() -> Fun, fn(&mut Fun));
-        let all: [Case; 7] = [
+        let all: [Case; 9] = [
             (Slip::Table, cases, simplify),
             (Slip::Unsigned, between, simplify),
             // The second store changes half of what the first one wrote.
@@ -583,6 +601,8 @@ mod tests {
             (Slip::Fold, folds, fold),
             (Slip::Step, counted, |f| assert!(crate::strength::run(f))),
             (Slip::Next, at_most, simplify),
+            (Slip::Exact, cases, simplify),
+            (Slip::Ungated, gated, simplify),
         ];
         assert!(all.iter().map(|x| x.0).eq(RARE));
         for (slip, make, pass) in all {

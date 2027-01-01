@@ -327,7 +327,8 @@ impl Maker<'_> {
                 continue;
             }
             self.fuel -= 1;
-            match self.d.below(3) {
+            match self.d.below(4) {
+                2 => b = self.switch(have, b),
                 0 => {
                     let (x, y) = (self.block(vec![]), self.block(vec![]));
                     let end = self.branch(have, b, to(x, vec![]), to(y, vec![]));
@@ -355,6 +356,28 @@ impl Maker<'_> {
             }
         }
         b
+    }
+
+    /// A jump table for the lowest two bits of a number, or for some of what they can be.
+    fn switch(&mut self, have: &mut Vec<Value>, b: u32) -> u32 {
+        let (x, low, p) = (self.arg(have, b, INT), self.fresh(INT), self.fresh(INT));
+        self.put(b, inst(Does::Compute, Meaning::Whole(Whole::And), &[x, Arg::Const(3)], &[low]));
+        have.push(low);
+        let meet = self.block(vec![p]);
+        let edges: Vec<Edge> = (0..1 + self.d.below(4))
+            .map(|_| {
+                let (side, mut have) = (self.block(vec![]), have.clone());
+                let n = self.d.below(3);
+                self.insts(&mut have, side, n);
+                let a = self.arg(&have, side, INT);
+                self.end(side, End::Jump(to(meet, vec![a])));
+                to(side, vec![])
+            })
+            .collect();
+        let exact = edges.len() == 4 && self.d.below(2) == 0;
+        self.end(b, End::Switch { arg: Arg::Value(low), edges, exact });
+        have.push(p);
+        meet
     }
 
     /// A loop that counts up to a small number. Now and then it is entered in the middle, too.
@@ -576,6 +599,13 @@ impl Run<'_> {
                 End::Branch { args, edges, test: Some(test), .. } => {
                     let holds = Asks::Whole(*test).holds(of(&args[0])[0], of(&args[1])[0]);
                     &edges[usize::from(!holds)]
+                }
+                End::Switch { arg, edges, exact } => {
+                    let (x, last) = (of(arg)[0], edges.len() - 1);
+                    if *exact && x > last as u64 {
+                        return self.stop(Seen::Fault(format!("the table of block {b} has no edge for {x}")));
+                    }
+                    &edges[usize::try_from(x).map_or(last, |x| x.min(last))]
                 }
                 End::Ret(all) => return Some(all.iter().map(of).collect()),
                 End::Exit(a) => return self.stop(Seen::Exit(of(a)[0])),
@@ -851,6 +881,16 @@ impl New {
                     }
                     Some("another branch")
                 }
+                End::Switch { edges, exact, arg: _ } => {
+                    let (x, y) = (d.below(edges.len()), d.below(edges.len()));
+                    match d.below(3) {
+                        0 => edges.swap(x, y),
+                        1 => *exact = !*exact,
+                        _ if edges.len() > 1 => _ = edges.pop(),
+                        _ => return None,
+                    }
+                    Some("another jump table")
+                }
                 _ => None,
             },
             10 => {
@@ -874,6 +914,10 @@ impl New {
                 match &mut self.g.f.blocks[b].end {
                     End::Jump(old) => *old = e,
                     End::Branch { edges, .. } => edges[d.below(2)] = e,
+                    End::Switch { edges, .. } => {
+                        let k = d.below(edges.len());
+                        edges[k] = e;
+                    }
                     _ => return None,
                 }
                 Some("an edge to another block")
@@ -904,8 +948,12 @@ impl New {
             }
             // A branch that is decided.
             14 => {
-                let End::Branch { edges, .. } = &self.g.f.blocks[b].end else { return None };
-                let e = edges[d.below(2)].clone();
+                let edges = match &self.g.f.blocks[b].end {
+                    End::Branch { edges, .. } => &edges[..],
+                    End::Switch { edges, .. } => edges,
+                    _ => return None,
+                };
+                let e = edges[d.below(edges.len())].clone();
                 self.g.f.blocks[b].end = End::Jump(e);
                 Some("a branch that is decided")
             }
@@ -927,6 +975,10 @@ impl New {
         match &mut self.g.f.blocks[b].end {
             End::Jump(e) => Some(e),
             End::Branch { edges, .. } => Some(&mut edges[d.below(2)]),
+            End::Switch { edges, .. } => {
+                let k = d.below(edges.len());
+                Some(&mut edges[k])
+            }
             _ => None,
         }
     }
@@ -1044,7 +1096,8 @@ fn each_arg(b: &mut Block, f: &dyn Fn(&mut Arg)) {
         End::Jump(e) => e.args.iter_mut().for_each(f),
         End::Branch { args, edges, .. } => args.iter_mut().chain(edges.iter_mut().flat_map(|e| &mut e.args)).for_each(f),
         End::Ret(all) | End::Tail(_, all) => all.iter_mut().for_each(f),
-        End::Switch { arg, .. } | End::Exit(arg) => f(arg),
+        End::Switch { arg, edges, .. } => std::iter::once(arg).chain(edges.iter_mut().flat_map(|e| &mut e.args)).for_each(f),
+        End::Exit(arg) => f(arg),
     }
 }
 
@@ -1189,7 +1242,7 @@ fn what_is_broken_is_refused() {
     let meanings = super::every::meanings();
     let nothing = Function { name: String::new(), words: Vec::new(), params: Vec::new(), blocks: Vec::new() };
     assert!(check(&nothing, &nothing, &Said::default(), false).is_err());
-    let mut passed = 0;
+    let (mut passed, mut refused) = (0, 0);
     for seed in seeds(3000) {
         let old = make(seed, 0, &meanings);
         let mut d = Dice(seed.wrapping_mul(0x9fb2_1c65_1e98_df25) | 1);
@@ -1206,10 +1259,55 @@ fn what_is_broken_is_refused() {
                 said.claims.push((d.below(200) as Value, Claim::Same(d.below(200) as Value)));
                 said.ranges.push((d.below(200) as Value, (5, 3)));
             }
-            passed += usize::from(compare(graphs[0].clone(), graphs[1].clone(), said).is_ok());
+            let is_ok = compare(graphs[0].clone(), graphs[1].clone(), said).is_ok();
+            let broken = graphs.each_ref().map(is_no_graph);
+            assert!(!is_ok || broken == [None, None], "seed {seed}: {broken:?} is accepted");
+            passed += usize::from(is_ok);
+            refused += usize::from(broken != [None, None]);
         }
     }
-    println!("{passed} are the same");
+    println!("{passed} are the same, and {refused} are no graphs");
+    assert!(refused > 100);
+}
+
+/// What is wrong with a graph whatever it is compared with, in a block that can be reached.
+fn is_no_graph(f: &Function) -> Option<String> {
+    let (mut seen, mut next) = (vec![false; f.blocks.len()], vec![0u32]);
+    while let Some(b) = next.pop() {
+        let Some(block) = f.blocks.get(b as usize) else { return Some(format!("there is no block {b}")) };
+        if std::mem::replace(&mut seen[b as usize], true) {
+            continue;
+        }
+        let edges: &[Edge] = match &block.end {
+            End::Jump(e) => std::slice::from_ref(e),
+            End::Branch { edges, .. } => edges,
+            End::Switch { edges, .. } if edges.is_empty() => return Some(format!("the table of block {b} is empty")),
+            End::Switch { edges, .. } => edges,
+            End::Ret(_) | End::Tail(..) | End::Exit(_) => &[],
+        };
+        for e in edges {
+            if f.blocks.get(e.to as usize).is_some_and(|to| to.params.len() != e.args.len()) {
+                return Some(format!("block {b} gives {} values to block {}", e.args.len(), e.to));
+            }
+            next.push(e.to);
+        }
+        let made = std::cell::Cell::new(None);
+        let known = |v: Value| {
+            if v as usize >= f.words.len() {
+                made.set(Some(v));
+            }
+        };
+        block.params.iter().chain(block.insts.iter().flat_map(|i| i.results.iter())).for_each(|v| known(*v));
+        each_arg(&mut block.clone(), &|a| {
+            if let Arg::Value(v) = a {
+                known(*v);
+            }
+        });
+        if let Some(v) = made.get() {
+            return Some(format!("there is no value {v}, and block {b} has it"));
+        }
+    }
+    None
 }
 
 fn break_it(f: &mut Function, d: &mut Dice) {

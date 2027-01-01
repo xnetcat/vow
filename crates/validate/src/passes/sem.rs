@@ -77,6 +77,27 @@ type Result<X> = std::result::Result<X, String>;
 impl Sem<'_> {
     /// `value`: the term of each value.
     pub(super) fn run(&mut self, f: &Function, i: &Inst, value: &[T]) -> Result<Did> {
+        // All that an instruction says about itself. What is not looked at here or by who compares two of them, `told` finds out anew for what
+        // the passes have left: it is for the check of the machine code.
+        let Inst {
+            does: _,
+            args: _,
+            results: _,
+            memory: _,
+            stops: _,
+            meaning: _,
+            touches: _,
+            test: _,
+            compares: _,
+            loose: _,
+            count: _,
+            word: _,
+            same: _,
+            beside: _,
+            is: _,
+            steps: _,
+            words: _,
+        } = i;
         let mut args = [ZERO; 8];
         if i.args.len() > args.len() && !matches!(i.does, Does::Call(_) | Does::Routine(_)) {
             return Err(format!("there are {} operands", i.args.len()));
@@ -232,7 +253,7 @@ impl Sem<'_> {
             self.write(at, bytes, stored, did);
             return Ok(());
         }
-        if let Meaning::Divide { small, zero, .. } = i.meaning {
+        if let Meaning::Divide { small, zero, rest: _ } = i.meaning {
             if self.t.is_constant(x[1]).is_none_or(|k| k == 0) {
                 if zero {
                     let not = self.t.same(x[1], ZERO);
@@ -431,7 +452,7 @@ impl Sem<'_> {
             }
             Meaning::Same => a,
             Meaning::Whole(op) => self.whole(op, a, b),
-            Meaning::Divide { rest, .. } => {
+            Meaning::Divide { rest, small: _, zero: _ } => {
                 if rest {
                     self.t.rem(a, b)
                 } else {
@@ -503,9 +524,10 @@ impl Sem<'_> {
             }),
             Meaning::PairReal(op) => self.lanes(x, &mut |me, a, b| me.t.real(op, a, b)),
             Meaning::PairOne(op) => self.lanes(x, &mut |me, a, _| me.t.one(op, a)),
-            Meaning::Lanes { op: LaneOp::Low, .. } => self.t.word(a, 0),
-            Meaning::Lanes { op: LaneOp::High, .. } => self.t.word(a, 1),
-            Meaning::Lanes { op: LaneOp::Join, .. } => self.t.pair(a, b),
+            // These move words, whatever is in them.
+            Meaning::Lanes { op: LaneOp::Low, lane: _, wide: _ } => self.t.word(a, 0),
+            Meaning::Lanes { op: LaneOp::High, lane: _, wide: _ } => self.t.word(a, 1),
+            Meaning::Lanes { op: LaneOp::Join, lane: _, wide: _ } => self.t.pair(a, b),
             Meaning::Lanes { op: LaneOp::Splat, lane: Lane::F64 | Lane::I64, wide } => {
                 let a = self.lowest(i, 0, a);
                 let two = self.t.pair(a, a);
@@ -515,7 +537,7 @@ impl Sem<'_> {
                     two
                 }
             }
-            Meaning::Lanes { op: LaneOp::Repeat, wide: true, .. } => {
+            Meaning::Lanes { op: LaneOp::Repeat, wide: true, lane: _ } => {
                 let (a, b) = (self.lowest(i, 0, a), self.lowest(i, 1, b));
                 let two = self.t.pair(a, b);
                 self.t.pair(two, two)

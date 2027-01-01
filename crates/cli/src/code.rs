@@ -198,4 +198,22 @@ mod tests {
         // A text that is no message is a part of the program.
         assert!(keys(&program("hallo", "a.vow:9:1: no")).without != of.without);
     }
+
+    /// Code with a function that nobody has compared is made each time, so that each build can say so.
+    #[test]
+    fn what_was_not_compared_is_not_kept() {
+        let dir = std::env::temp_dir().join(format!("vow-code-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a directory");
+        let code = Code::open(&dir).expect("a cache");
+        let (p, options) = (program("hello", "a.vow:9:1: no"), vow_backend::Options::default());
+        let mut made = 0;
+        for (kept, times) in [(false, 1), (false, 2), (true, 3), (true, 3), (false, 3)] {
+            let bytes = code.get_or(&p, Target::LinuxX86_64, &options, || {
+                made += 1;
+                Ok::<_, ()>((b"code".to_vec(), kept))
+            });
+            assert_eq!((bytes, made), (Ok(b"code".to_vec()), times));
+        }
+        std::fs::remove_dir_all(&dir).expect("it is there");
+    }
 }

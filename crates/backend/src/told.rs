@@ -220,7 +220,7 @@ fn memory(i: &Inst) -> Memory {
         Inst::MemSize { .. } => Memory::Runtime(Word::Size),
         Inst::Own { .. } => Memory::Runtime(Word::Own),
         Inst::Lea { addr, .. } => Memory::Address(Box::new(address(addr))),
-        Inst::Arm { op: ArmOp::Shifted { op: BinOp::Add, shift: Shift::Lsl, by, .. }, args: [base, index, ..], .. } => {
+        Inst::Arm { op: ArmOp::Shifted { op: BinOp::Add, not: false, shift: Shift::Lsl, by }, args: [base, index, ..], .. } => {
             Memory::Address(Box::new(address(&Addr { base: *base, index: *index, shift: *by, disp: 0 })))
         }
         _ => Memory::Nothing,
