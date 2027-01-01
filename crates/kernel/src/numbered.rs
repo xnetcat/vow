@@ -89,7 +89,9 @@ impl Number {
     }
 }
 
-/// The bit for the variable number `i` of those that are bound inside.
+/// The bit for the variable number `i` of those that are bound inside. All from 63 on share one. So where more than 63 are bound around a part,
+/// it can seem to mention a proof that is bound further in or next to it. The translation then takes the whole `match` for an unknown, and
+/// a right proof can be missed. Nothing false follows.
 fn bit(i: usize) -> u64 {
     1 << i.min(63)
 }
@@ -136,6 +138,13 @@ impl Numbers {
         self.last
     }
 
+    fn remember(&mut self, at: (usize, u32, bool), v: &V, n: Number) {
+        if self.seen.len() >= MOST_SEEN {
+            self.seen.clear();
+        }
+        self.seen.insert(at, (v.clone(), n));
+    }
+
     fn text(&mut self, s: &Rc<[u8]>) -> u32 {
         if let Some(i) = self.texts.get(s) {
             return *i;
@@ -149,60 +158,93 @@ impl Numbers {
 /// The variables that are defined as a call of a global, for [`Ev::call_with_name`].
 #[derive(Default)]
 pub(crate) struct Calls {
-    /// Each with its level, and its number once somebody asked.
-    all: Vec<(usize, V, Option<u32>)>,
+    /// The outermost one comes first.
+    all: Vec<(usize, V)>,
     /// A bit for the name of each of the functions called, which others can have too.
     functions: u64,
+    /// The functions whose calls are in `levels`.
+    found: Vec<Name>,
+    /// The outermost variable with this number.
+    levels: HashMap<u32, usize, Fast>,
+    /// When they got the numbers.
+    round: u32,
 }
 
-/// The bit for the function that `v` calls.
-fn function(v: &Val) -> u64 {
-    let Val::Neu(Head::Global(f), sp) = v else { return 0 };
-    if sp.is_empty() {
-        return 0;
+/// The function that `v` calls, if the solver does not read the call.
+fn function(v: &Val) -> Option<&Name> {
+    match v {
+        Val::Neu(Head::Global(f), sp) if !sp.is_empty() && !opens(f, sp.len()) => Some(f),
+        _ => None,
     }
+}
+
+fn function_bit(f: &Name) -> u64 {
     bit((f.len() * 7 + usize::from(*f.as_bytes().last().unwrap_or(&0))) % 64)
 }
 
 impl Calls {
     pub fn add(&mut self, level: usize, v: &V) {
-        let function = function(v);
-        if function != 0 {
-            self.functions |= function;
-            self.all.push((level, v.clone(), None));
+        if let Some(f) = function(v) {
+            self.functions |= function_bit(f);
+            self.all.push((level, v.clone()));
         }
     }
 }
+
+/// The steps that a declaration has for finding names at first, and how many more it gets for each call that is written shortly.
+pub(crate) const NAMING: usize = 1 << 16;
+const NAMING_MORE: usize = 4;
 
 impl Ev<'_> {
     /// The level of the outermost variable that is defined as a call equal to `v` but for proofs, and not as the value `v` itself.
     /// `vec.len_set(v, i, x)` speaks of a `vec.set(v, i, x)` of its own, and behind `let w = vec.set(v, i, x)` its type is to be about `w`.
     /// The short form is for what is too large when it is computed, so the calls in the two are compared as calls.
+    ///
+    /// Each part of a call can be one, and to number it can take many steps. So all of this takes at most some times the steps of what is written
+    /// ([`NAMING`]). Where they do not suffice, the call is written as a call.
     pub(crate) fn call_with_name(&self, v: &V) -> Option<usize> {
-        let function = function(v);
-        if self.calls.borrow().functions & function == 0 {
+        let left = self.naming.get().saturating_add(NAMING_MORE);
+        self.naming.set(left);
+        let f = function(v)?;
+        if self.calls.borrow().functions & function_bit(f) == 0 {
             return None;
         }
-        let fuel = self.fuel.replace(QUOTE_LIMIT);
         self.numbers.borrow_mut().shortly = true;
-        let found = self.find_call(function, v);
+        let found = self.find_call(f, v);
         self.numbers.borrow_mut().shortly = false;
-        self.fuel.set(fuel);
         found
     }
 
-    fn find_call(&self, called: u64, v: &V) -> Option<usize> {
-        let id = self.number(0, v, true).filter(|n| !n.hole)?.id;
-        let mut calls = self.calls.borrow_mut();
-        for (level, x, known) in calls.all.iter_mut().filter(|(_, x, _)| function(x) == called) {
-            if known.is_none() {
-                *known = Some(self.number(0, x, true).filter(|n| !n.hole).map_or(PROOF, |n| n.id));
-            }
-            if *known == Some(id) {
-                return Some(*level);
+    fn find_call(&self, f: &Name, v: &V) -> Option<usize> {
+        let calls = &mut *self.calls.borrow_mut();
+        let round = self.numbers.borrow().round;
+        if calls.round != round {
+            (calls.round, calls.found, calls.levels) = (round, Vec::new(), HashMap::default());
+        }
+        if !calls.found.contains(f) {
+            calls.found.push(f.clone());
+            for (level, x) in calls.all.iter().filter(|(_, x)| function(x) == Some(f)) {
+                if let Some(id) = self.short_number(x) {
+                    calls.levels.entry(id).or_insert(*level);
+                }
             }
         }
-        None
+        calls.levels.get(&self.short_number(v)?).copied()
+    }
+
+    /// The number of `v` while `shortly` is set. One value takes at most a quarter of the steps that are left, so others get names, too.
+    fn short_number(&self, v: &V) -> Option<u32> {
+        let (left, fuel) = (self.naming.get(), self.fuel.get());
+        self.fuel.set(left / 4);
+        let n = self.number(0, v, true);
+        let unused = self.fuel.replace(fuel);
+        self.naming.set(left - (left / 4 - unused));
+        if n.is_none() && unused == 0 {
+            // It would not suffice the next time.
+            let none = Number { hole: true, ..Number::default() };
+            self.numbers.borrow_mut().remember((Rc::as_ptr(v) as usize, 0, true), v, none);
+        }
+        n.filter(|n| !n.hole).map(|n| n.id)
     }
 
     /// Before the first fact of a question is written: what one question compares was numbered in one round.
@@ -225,15 +267,18 @@ impl Ev<'_> {
         r
     }
 
-    fn take_fuel(&self) -> Option<()> {
-        self.fuel.set(self.fuel.get().checked_sub(1)?);
-        Some(())
+    /// Begins with one more value, if there are steps left and a bounded look may go deeper (`Ev::quote_small`). Each value that is looked at takes
+    /// fuel, also one that has a number: a closure gives other values each time, so a large tree can have few different parts.
+    fn enter_part(&self) -> bool {
+        let Some(fuel) = self.fuel.get().checked_sub(1) else { return false };
+        self.fuel.set(fuel);
+        self.budget.depth.get() <= self.deepest.get() && self.budget.enter()
     }
 
     /// `v`, below `k` variables that are bound around it, with its arithmetic written. This part is a tree for the solver too, so nothing in it
     /// is remembered.
     fn open(&self, d: usize, k: u32, v: &V) -> Option<TermRef> {
-        if !self.budget.enter() {
+        if !self.enter_part() {
             return None;
         }
         let t = self.open_here(d, k, v);
@@ -242,7 +287,6 @@ impl Ev<'_> {
     }
 
     fn open_here(&self, d: usize, k: u32, v: &V) -> Option<TermRef> {
-        self.take_fuel()?;
         Some(match &**v {
             Val::Int(value) => mk(Term::Int { value: *value, span: Span::NONE }),
             Val::Eq(ty, a, b) => {
@@ -302,7 +346,7 @@ impl Ev<'_> {
     /// The number of `v`, below `k` variables that are bound around it. `side`: whether it is a side of a fact or the like, which nothing
     /// remembered holds.
     fn number(&self, k: u32, v: &V, side: bool) -> Option<Number> {
-        if !self.budget.enter() {
+        if !self.enter_part() {
             return None;
         }
         let from = self.numbers.borrow().row.len();
@@ -335,7 +379,6 @@ impl Ev<'_> {
         n.id = match numbers.nodes.get(row) {
             Some(id) => *id,
             None => {
-                self.take_fuel()?;
                 let id = numbers.last.checked_add(1)?;
                 numbers.last = id;
                 numbers.nodes.insert(row.into(), id);
@@ -344,10 +387,7 @@ impl Ev<'_> {
         };
         // Another one that is held in one place only is found with what holds it.
         if !leaf && (side || Rc::strong_count(v) > 1) {
-            if numbers.seen.len() >= MOST_SEEN {
-                numbers.seen.clear();
-            }
-            numbers.seen.insert((at, if n.bound == 0 { 0 } else { k }, shortly), (v.clone(), n));
+            numbers.remember((at, if n.bound == 0 { 0 } else { k }, shortly), v, n);
         }
         Some(n)
     }
