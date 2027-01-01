@@ -1173,7 +1173,7 @@ impl<'g> Machine<'g> {
             t = next;
             if is_last {
                 // As at the start of the loop.
-                if self.fv(&t)? == 0 {
+                if matches!(&*t, Term::App { .. } | Term::Let { .. } | Term::Match { .. }) && self.fv(&t)? == 0 {
                     steps.push(t.clone());
                 }
                 return Ok(Some(t));
@@ -1253,18 +1253,21 @@ impl<'g> Machine<'g> {
                 }
                 Term::Global { name, .. } => {
                     let Some(value) = self.unfold(ctx, name, &args, true)? else { return Ok(t) };
-                    // Of one that stops at a `match` nothing more is asked.
-                    if !(value.stuck && matches!(*value.body, Term::Match { .. })) {
+                    // Nothing more is asked of one that came to a stop.
+                    if !value.stuck {
                         let value = self.whnf_short(ctx, &value.whole(self)?)?;
                         if !is_match(&value) {
                             return Ok(value);
                         }
+                    } else if !matches!(*value.body, Term::Match { .. }) {
+                        return value.whole(self);
                     }
                     self.left_one.set(true);
                     return Ok(t);
                 }
                 Term::Lam { body, .. } if !args.is_empty() => apps(self.subst1(body, &args[0])?, &args[1..]),
                 _ => match self.step(ctx, &head, true)? {
+                    Some(next) if next.stuck => return Ok(apps(next.whole(self)?, &args)),
                     Some(next) => apps(next.whole(self)?, &args),
                     None => return Ok(t),
                 },
