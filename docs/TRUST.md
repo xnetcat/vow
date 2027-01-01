@@ -4,7 +4,7 @@ A program that `vow check` accepts is right as far as these parts are right. Lin
 
 | Part | Size | What a mistake in it can do |
 |---|---:|---|
-| `crates/kernel`, the type checker | 16,021 lines | accept a false proof, if the second checker does too |
+| `crates/kernel`, the type checker | 16,258 lines | accept a false proof, if the second checker does too |
 | the search for proofs, in `crates/kernel` too (not trusted) | 2,880 lines | miss a proof; the kernel and the second checker check each proof that it finds |
 | what writes out `x with { .. }`, `match ref x` and a last arm `other => ..`, in `crates/kernel` too | 444 lines | change what a program means, such as copy the wrong field, if the comparison with the text (below) misses it. No false proof gets through, because both checkers check what it writes |
 | `crates/recheck`, the second checker | 15,573 lines | written separately; it checks every declaration that the first one accepts |
@@ -13,7 +13,7 @@ A program that `vow check` accepts is right as far as these parts are right. Lin
 | the reader of certificates, in `crates/recheck` (`READER` in `ci/trusted.py`) | 1,104 lines | nothing alone: the solver has to claim the same false fact |
 | what writes plans for `apps/vcheck`, in `crates/recheck` too (`PLANS` in `ci/trusted.py`, not trusted) | 1,718 lines | nothing in `vow check`, which does not use it |
 | `crates/linear`, ownership | 1,603 lines | use after free, double free, a leak, if the second ownership checker does too |
-| the second ownership checker, in `crates/recheck` too | 2,217 lines | nothing alone; both have to accept a program |
+| the second ownership checker, in `crates/recheck` too | 2,397 lines | nothing alone; both have to accept a program |
 | `crates/validate`, the check of the machine code | 9,055 lines | miss a mistake in the allocation of registers; it only ever refuses programs |
 | the code between a program and C: calls, libraries, the tables of the loader (`TO_C` in `ci/trusted.py`) | 6,239 lines | read or write anywhere, in a program that calls C or in a library |
 | `axiom`s in `std/` | 38 | 6 on what memory does, 7 on strings, 9 on `vec.Vec`, 3 on `i64.ctz`; 13 on vector instructions, in a file that only programs with proofs about them import |

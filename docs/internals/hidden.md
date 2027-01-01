@@ -259,10 +259,11 @@ The build still looks on its own ([`kept.rs`](../../crates/lower/src/kept.rs)). 
 `crates/recheck/tests/hidden.rs` makes random programs, all well typed, in which functions that borrow are handed on behind types that the
 code between does not know. In half of them there are also things that keep a function, functions of their own that hand on, wrap and keep, and
 loops. Each is run by a small interpreter that knows which texts were freed, and calls in the end what was kept. In 900,000 none that reads or frees such a text
-was accepted by either checker; 263,000 were of this kind. The two never said different things. `hidden.txt` has 366 programs by hand. Those that are
+was accepted by either checker; 263,000 were of this kind. The two never said different things. Those were made before *gives a keeper* and *brings together* were told apart; 200,000 after that gave the same result. `hidden.txt` has 396 programs by hand. Those that are
 refused are accepted when the function borrows nothing, where there is such a form.
 
 `crates/lower/tests/kept.rs` makes programs that can be built, and compares the checker with the build, which follows each function to where it is used. In 40,000 the checker
-accepted none that the build refuses. It refused 202 that could be built, all with the last two forms above.
+accepted none that the build refuses. It refused 234 of 18,028 that could be built (1.3 %). Of those in which functions take functions that take functions it is 2 %, and nine of ten of these are
+a call of a parameter of a lambda, as above.
 
 These tests found a mistake in an earlier version of rule 6: the result of `ap(f, x)` kept its second argument where it keeps the first one.

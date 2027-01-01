@@ -93,3 +93,50 @@ fn checked_as_it_is_built() {
         }
     }
 }
+
+/// The message leads to where a function is kept in the end: with the place, if that is in the file, and else with the names.
+#[test]
+fn it_says_where_a_function_is_kept() {
+    let dir = TempDir::new("kept-where");
+    std::fs::write(dir.path("lib.vow"), LIB).expect("write");
+    for (call, says) in [
+        ("keep", "= because: `stored` gives it to `fun.new` at 3:"),
+        ("on", "= because: `stored` gives it to `fun.new` at 3:"),
+        ("lib.keep", "= because: `lib.keep` gives it to `fun.new`\n"),
+    ] {
+        let file = dir.path("t.vow");
+        let text = format!(
+            "{TOOLS}proc on(f: proc(n: i64) -> i64) -> i64 {{ keep(f) }}
+proc main() -> i64 {{ let s = Str.concat(\"a\", \"b\"); let r = {call}(proc(n: i64) => n + Str.len(s)); Str.drop(s); r - r }}\n"
+        );
+        std::fs::write(&file, text).expect("write");
+        let out = vow(&["check", s(&file)]);
+        assert!(out.status == Some(1) && out.stderr.contains(says), "{call}: {}", out.stderr);
+    }
+}
+
+/// The lists of a package are found like those of the program.
+#[test]
+fn a_package_that_keeps_a_function() {
+    let dir = TempDir::new("kept-package");
+    for p in ["app", "keeper"] {
+        std::fs::create_dir_all(dir.path(p)).expect("create");
+        let needs = if p == "app" { "dep keeper path \"../keeper\"\n" } else { "" };
+        std::fs::write(dir.path(&format!("{p}/vow.pkg")), format!("package {p}\nversion 0.1.0\n{needs}")).expect("write");
+    }
+    std::fs::write(dir.path("keeper/keep.vow"), LIB.replace("lib.", "keeper.")).expect("write");
+    let mut fetch = std::process::Command::new(vow_bin());
+    let out = run_cmd(fetch.arg("fetch").current_dir(dir.path("app")), std::time::Duration::from_secs(60));
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
+    for (call, wrong) in [("keep", true), ("calls", false)] {
+        let file = dir.path(&format!("app/{call}.vow"));
+        let text = format!(
+            "import \"pkg:keeper/keep.vow\";
+proc on(f: proc(n: i64) -> i64) -> i64 {{ keeper.{call}(f) }}
+proc main() -> i64 {{ let s = Str.concat(\"a\", \"b\"); let r = on(proc(n: i64) => n + Str.len(s)); Str.drop(s); r - r }}\n"
+        );
+        std::fs::write(&file, text).expect("write");
+        let out = vow(&["check", s(&file)]);
+        assert_eq!((out.status == Some(0), out.stderr.contains("error[E2521]")), (!wrong, wrong), "{call}: {}", out.stderr);
+    }
+}

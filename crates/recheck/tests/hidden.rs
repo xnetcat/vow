@@ -25,7 +25,8 @@ enum Value {
     /// A text, by its number.
     Text(usize),
     Data(Name, Vec<Value>),
-    Lambda(Mult, TermRef, Vec<Value>),
+    /// With what it holds. Shared: a function that holds others twice would double with each step.
+    Lambda(Mult, TermRef, Rc<[Value]>),
     /// A global function with its first arguments.
     Named(Name, Vec<Value>),
     /// The next round of a loop, and its end.
@@ -101,7 +102,7 @@ impl Run<'_> {
         Ok(match &**t {
             Term::Var { idx, .. } => env[env.len() - 1 - *idx as usize].clone(),
             Term::Int { value, .. } => Value::Int(*value),
-            Term::Lam { mult, body, .. } => Value::Lambda(*mult, body.clone(), env.to_vec()),
+            Term::Lam { mult, body, .. } => Value::Lambda(*mult, body.clone(), env.into()),
             Term::Global { name, .. } => self.named(name, Vec::new())?,
             Term::App { fun, arg, .. } => {
                 let f = self.eval(env, fun)?;
@@ -146,7 +147,8 @@ impl Run<'_> {
 
     fn apply(&mut self, f: Value, a: Value) -> Result<Value, Stop> {
         match f {
-            Value::Lambda(_, body, mut env) => {
+            Value::Lambda(_, body, env) => {
+                let mut env = env.to_vec();
                 env.push(a);
                 self.eval(&env, &body)
             }
