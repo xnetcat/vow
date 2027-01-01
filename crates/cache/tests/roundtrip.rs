@@ -723,3 +723,48 @@ fn a_term_that_stands_twice_is_written_once() {
     let around = numbers.iter().filter(|at| few[**at + 1] > 0 && with(**at, u32::from(few[**at + 1]) - 1).is_none());
     assert!(around.count() > 0);
 }
+
+/// The same for a part of any term: written as a tree each of these has 2^40 parts.
+#[test]
+fn any_term_that_stands_twice_is_written_once() {
+    let end = || mk(Term::Int { value: 1, span: Span::NONE });
+    let ty = mk(Term::Global { name: "i64".into(), span: Span::NONE });
+    let arm = |ctor: &str, body: TermRef| Arm { ctor: ctor.into(), binders: vec![], mults: vec![], body, span: Span::NONE };
+    let twice: [&dyn Fn(TermRef) -> Term; 7] = [
+        &|x| Term::Pi { mult: Mult::Many, name: "a".into(), dom: x.clone(), cod: x, span: Span::NONE },
+        &|x| Term::Lam { mult: Mult::Many, name: "a".into(), dom: x.clone(), body: x, span: Span::NONE },
+        &|x| Term::Eq { ty: ty.clone(), lhs: x.clone(), rhs: x, span: Span::NONE },
+        &|x| Term::Refl { ty: x.clone(), val: x, span: Span::NONE },
+        &|x| {
+            let (ty, val) = (Some(x.clone()), x.clone());
+            Term::Let { mult: Mult::Many, name: "a".into(), ty, val, body: x, span: Span::NONE, run: Default::default() }
+        },
+        &|x| {
+            let arms = vec![arm("true", x.clone()), arm("false", x.clone())];
+            Term::Match { scrut: x, scrut_ty: None, eq_name: None, motive: None, arms, borrow: false, span: Span::NONE }
+        },
+        &|x| Term::EqElim {
+            ty: ty.clone(),
+            lhs: x.clone(),
+            rhs: x.clone(),
+            motive: x.clone(),
+            proof: x.clone(),
+            base: x,
+            span: Span::NONE,
+        },
+    ];
+    for (i, twice) in twice.iter().enumerate() {
+        let of = |levels: usize| match deep_fn(1) {
+            Decl::Fn(f) => Decl::Fn(vow_core::FnDecl { body: (0..levels).fold(end(), |x, _| mk(twice(x))), ..f }),
+            d => d,
+        };
+        let (few, many) = (testing::encode_decl(&of(10)), testing::encode_decl(&of(40)));
+        assert!(many.len() - few.len() < 80 * 40, "{i}: {} and {} bytes", few.len(), many.len());
+        let back = testing::decode_decl(&many, BASE).expect("decodes");
+        assert_eq!(testing::encode_decl(&back), many, "{i}");
+        // What goes through a declaration comes to each part once as well.
+        assert!(testing::deps(&back).len() <= 1, "{i}");
+        let small = of(4);
+        round_trip(&small);
+    }
+}
