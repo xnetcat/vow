@@ -32,7 +32,7 @@ use crate::check::{Checker, Ctx, Mode, Pos, R};
 use crate::globals::Kind;
 use crate::hash::term_bytes;
 use crate::term_util::{global, map_terms, mk, spine, unshift};
-use crate::value::V;
+use crate::value::{NUMBERED, V};
 
 /// The most tests in front of one statement. Each sum has the ones before it inside of it, so many would make a long term.
 const MOST_TESTS: usize = 8;
@@ -282,6 +282,8 @@ impl Checker<'_> {
                 large = Some(r.at);
                 continue;
             };
+            let t = if self.ev.form() == NUMBERED { self.ev.quote_fact(ctx.depth(), &r.fact) } else { Some(t) };
+            let Some(t) = t else { continue };
             out.extend(auto::fact(&t, atoms).map(|fact| Test { ran, at: r.at, fact }));
         }
         out

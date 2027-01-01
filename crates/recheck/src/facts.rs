@@ -37,6 +37,7 @@ use vow_core::{Term, TermRef};
 
 use crate::env::{apps, mk, spine, Fast, FastHasher};
 use crate::machine::{Ctx, Machine, R};
+use crate::normal::Forms;
 use crate::numbers::{Fact, Number, Op, Rel};
 
 /// How a fact is written before it is translated.
@@ -351,7 +352,7 @@ fn same_as(name: &str) -> Option<(&'static str, usize)> {
 }
 
 /// Whether `t` is one of the operations and comparisons above, with its arguments.
-fn is_arithmetic(t: &TermRef) -> bool {
+pub(crate) fn is_arithmetic(t: &TermRef) -> bool {
     const BINARY: [&str; 15] = [
         I64_ADD_FITS,
         I64_SUB_FITS,
@@ -429,6 +430,16 @@ impl Atoms {
             None => Ok(None),
         }
     }
+
+    /// The same in the form of `forms`, with names for what is no arithmetic (`normal.rs`). All facts of a question are read in this way, or none.
+    pub fn named_fact(&mut self, m: &Machine, ctx: &mut Ctx, t: &TermRef, forms: &mut Forms) -> R<Option<Fact>> {
+        self.scope = ctx.len();
+        let base = ctx.len();
+        match sides(m, ctx, t, &mut |ctx, side| forms.write(m, ctx, base, side))? {
+            Some(t) => self.fact(m, &t),
+            None => Ok(None),
+        }
+    }
 }
 
 impl Written {
@@ -443,14 +454,19 @@ impl Written {
 
     /// The type `t` with its two sides written in this form, if it is an equation of numbers or of truth values.
     pub fn equation(self, m: &Machine, ctx: &mut Ctx, t: &TermRef) -> R<Option<TermRef>> {
-        let w = if matches!(&**t, Term::Eq { .. }) { t.clone() } else { m.whnf(ctx, t)? };
-        let Term::Eq { ty, lhs, rhs, span } = &*w else { return Ok(None) };
-        let ty = m.whnf(ctx, ty)?;
-        if !matches!(global_name(&ty), Some(I64 | BOOL)) {
-            return Ok(None);
-        }
-        Ok(Some(mk(Term::Eq { ty, lhs: self.write(m, ctx, lhs)?, rhs: self.write(m, ctx, rhs)?, span: *span })))
+        sides(m, ctx, t, &mut |ctx, side| self.write(m, ctx, side))
     }
+}
+
+/// The type `t` with its two sides as `write` writes them, if it is an equation of numbers or of truth values.
+fn sides(m: &Machine, ctx: &mut Ctx, t: &TermRef, write: &mut dyn FnMut(&mut Ctx, &TermRef) -> R<TermRef>) -> R<Option<TermRef>> {
+    let w = if matches!(&**t, Term::Eq { .. }) { t.clone() } else { m.whnf(ctx, t)? };
+    let Term::Eq { ty, lhs, rhs, span } = &*w else { return Ok(None) };
+    let ty = m.whnf(ctx, ty)?;
+    if !matches!(global_name(&ty), Some(I64 | BOOL)) {
+        return Ok(None);
+    }
+    Ok(Some(mk(Term::Eq { ty, lhs: write(ctx, lhs)?, rhs: write(ctx, rhs)?, span: *span })))
 }
 
 #[cfg(test)]

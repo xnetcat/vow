@@ -152,8 +152,8 @@ impl Checker<'_> {
         }
         let known = extended(ctx, laws);
         let written = || {
-            let mut atoms = Atoms::new(self.ev.g);
-            let goal = auto::fact(&*self.ev.quote(known.depth(), goal)?, &mut atoms)?;
+            let mut atoms = self.question();
+            let goal = auto::fact(&*self.ev.quote_fact(known.depth(), goal)?, &mut atoms)?;
             Some((self.hypotheses(&known, &mut atoms), goal, atoms))
         };
         let (facts, goal, mut atoms) = if shortly { self.folding(&known, written) } else { written() }?;
@@ -483,7 +483,7 @@ impl Checker<'_> {
         };
         // The values that matter are then those its body depends on.
         let (facts, goal, atoms) = match called(&goal, &atoms).and_then(|_| {
-            let (facts, goal, atoms) = problem();
+            let (facts, goal, atoms) = self.ev.in_full(problem);
             goal.map(|goal| (facts, goal, atoms))
         }) {
             Some(open) => open,
