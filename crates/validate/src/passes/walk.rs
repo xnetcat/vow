@@ -49,6 +49,8 @@ const SPLITS: u32 = 24;
 const AROUND: usize = 2;
 /// How many branches within one another are brought together.
 const NESTED: usize = 24;
+/// How often the way of the old graph to a check may split.
+const CHECKED: u32 = 6;
 /// How many questions within two terms are tried both ways to see that they are the same.
 const CASES: u32 = 4;
 /// So many of the last questions that were answered are compared bit by bit with one of the old graph.
@@ -1067,6 +1069,68 @@ impl<'a> Walk<'a> {
         holds
     }
 
+    /// Whether the old graph ends the program where `q` does not hold, as the new one does: on each of its ways from here `q` holds anyway, or the
+    /// next thing that can be seen from outside is that it asks the same and ends with the same text. Then the new graph may ask it here,
+    /// and the old one stays where it is: it still has to go one of these ways, with `q` known.
+    fn asks_first(&mut self, [q, text]: [T; 2]) -> Result<bool> {
+        let (m, start) = (self.mark(), self.here);
+        let mut left = AHEAD;
+        self.trying += 1;
+        let asks = self.asks_on_all_ways([q, text], CHECKED, &mut left)?;
+        self.trying -= 1;
+        self.undo(m);
+        self.here = start;
+        Ok(asks)
+    }
+
+    fn asks_on_all_ways(&mut self, [q, text]: [T; 2], splits: u32, left: &mut usize) -> Result<bool> {
+        loop {
+            *left = left.saturating_sub(1);
+            if *left == 0 {
+                return Ok(false);
+            }
+            match self.step()? {
+                Step::On => {}
+                Step::Event(did) => {
+                    let e = did.event.as_ref().filter(|e| e.what == What::Unless);
+                    let asks = e.is_some_and(|e| self.same(e.args[0], q) && self.same(e.args[1], text));
+                    return Ok(asks || self.holds(q));
+                }
+                Step::End => return Ok(self.holds(q)),
+                Step::Split => {
+                    if self.holds(q) {
+                        return Ok(true);
+                    }
+                    let Some(splits) = splits.checked_sub(1) else { return Ok(false) };
+                    let (old, here) = (self.old, self.here);
+                    let all = self.questions(true, &old.blocks[here.at.0 as usize].end)?;
+                    for (k, way) in all.iter().enumerate() {
+                        let m = self.mark();
+                        self.here = here;
+                        let mut asks = true;
+                        if self.facts.assume(&mut self.t, *way, true) {
+                            self.take(k)?;
+                            asks = self.asks_on_all_ways([q, text], splits, left)?;
+                        }
+                        self.undo(m);
+                        if !asks {
+                            return Ok(false);
+                        }
+                    }
+                    return Ok(true);
+                }
+            }
+        }
+    }
+
+    /// Whether `q` holds with all that is known here, or no run gets here.
+    fn holds(&mut self, q: T) -> bool {
+        self.facts.decide(&self.t, q) == Some(true) || self.same(q, ONE) || {
+            self.steps += self.facts.assumed();
+            !self.facts.renew(&mut self.t) || self.same(q, ONE)
+        }
+    }
+
     /// Runs to the next event or the end of the function, or until some way had the check.
     fn next(&mut self) -> Result<Step> {
         let mut left = STEPS;
@@ -1203,6 +1267,13 @@ impl<'a> Walk<'a> {
             self.check = (e.what == What::Unless).then(|| ([e.args[0], e.args[1]], false));
             let step = self.next();
             self.check = None;
+            if matches!(step, Err(Stop::Differs(_))) && e.what == What::Unless && self.trying == 0 {
+                self.undo(before);
+                self.here = from;
+                if self.asks_first([e.args[0], e.args[1]])? {
+                    return Ok(self.facts.assume(&mut self.t, e.args[0], true));
+                }
+            }
             let did = match step? {
                 Step::Event(did) => did,
                 // Some ways had it, and the others need none.
@@ -1660,6 +1731,11 @@ impl<'a> Walk<'a> {
                                 let x = self.t.leaf();
                                 self.set(*v, x);
                             }
+                            self.here.at.1 += 1;
+                        }
+                        // What the new graph has asked before may say so.
+                        Some(Event { what: What::Unless, ref args }) if self.holds(args[0]) => {
+                            self.commit(true, was, &did);
                             self.here.at.1 += 1;
                         }
                         Some(e) => return differs(format!("{:?} is gone, which was in block {}", e.what, self.here.at.0)),
