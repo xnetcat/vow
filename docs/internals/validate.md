@@ -182,6 +182,12 @@ where to. Where ways meet, the values of both graphs that are the same on all wa
   promise that they depend on is looked at at every call or every return, with what is promised to the function where that is. One that may be broken is taken back, and so is one that somebody who has to
   keep it was not asked about. The functions that depended on it are compared again without it. What a call may write is compared with what the called function does.
 
+- **Checks.** What ends the program if it does not hold, such as a sum that has to fit, is asked in the same order in both. The new graph may ask something before the old one does if the old one asks the same on each way from there before
+  anything else can be seen, or if it holds on the ways that do not ask. So a check may move in front of a branch or a loop.
+- **Places where ways meet.** Words of the memory that were written in front of such a place, or that the old graph reads right behind it, are compared on all ways, and those that are the same are known behind it. If nobody says what a
+  parameter is and it is as far from one of the old graph on all ways that are there, that is taken for a claim, and tested on each way like those that the passes make.
+- **Jump tables.** The code of a table with `exact` asks for no number without an edge. The new graph may have that only if the old one is at an exact table of the same number, or if the number is known to have an edge.
+
 #### Loops
 
 A block of the new graph with several ways to it has one state: the place where the old graph is then, which values of both are equal, what the memories have in common, and which facts hold. Three things are shown of it.
@@ -223,9 +229,13 @@ There are two ways to fail, and they end differently if the last try fails, too.
 The limit counts steps and not seconds: 8,000,000 for a function and 4,000 more for each of its instructions, so a program gives the same code on each machine. Each term that is made or looked at, each fact that is asked and each instruction that is followed costs steps.
 In the build of a release a panic of the validator is caught and counts as the second way; in the tests it ends the build.
 
-So a mistake of a pass that changes what a function does gives a function without that pass, and one of the checker costs speed in one function. `vow build --counts` says how many functions have fewer passes, those whose passes are told nothing among them. In 179
-programs of `examples/`, `apps/` and `bench/` these are 141 of 8,436 functions for x86-64 and 152 of 8,166 for ARM64, and none is too large to be compared. Rounds of a hash with a byte order of its own, long loops that were
-written out several times and searches in several nested loops are among them.
+So a mistake of a pass that changes what a function does gives a function without that pass, and one of the checker costs speed in one function. `vow build --counts` says which functions have fewer passes, those whose passes are told nothing among them, and where the check stopped. In 119
+programs of `examples/`, `apps/` and `bench/` these are 12 of 5,752 functions for x86-64 and 12 of 5,548 for ARM64, and none is too large to be compared. None is in the programs that `bench/run.py` compares with C. What is left:
+
+- `calendar.day` and `mont.prepare` get a promise about their arguments that cannot be shown where they are called. They are made again without it;
+- `checksum.shorter`, a loop that is written out to more than a thousand instructions, and `vdu.start` take too many steps;
+- in `vdiff.row` the passes know of a call that it never returns, which the check is not told;
+- in `answer` of `examples/chat.vow`, `tls.record`, `http.attend`, `shared.use`, and `main` of `examples/handlers.vow` and `examples/samples.vow` a number is the same and was not found to be.
 
 ## What it does not check
 
@@ -275,14 +285,14 @@ The rules of the passes have three tests of their own in `crates/validate/src/pa
 
 - `every.rs` goes over all rules. Each place in `terms.rs`, `bits.rs` and `facts.rs` that gives a term in another form is written in `rule!(..)`, which counts in tests how often it was used. Random terms, questions and facts about numbers near all ends are
   put together, and each answer is compared with what the operations give. The test fails if a rule was used less than 500 times, and if a line of these files returns something and has no mark. `VOW_RULES=n` makes n times as many.
-- `graphs.rs` makes random graphs with loops, calls, memory, pairs, lanes and floats of 32 and 64 bits, changes them in right and in wrong ways, with true and with wrong hints, and runs both for many arguments where the check says that they are the same. One more test does so for programs of several functions with promises, and a third
-  one gives it graphs that are broken in themselves. `VOW_GRAPHS=n` tries n seeds, and `VOW_GRAPHS_FROM` says where they start.
+- `graphs.rs` makes random graphs with loops, jump tables, calls, memory, pairs, lanes and floats of 32 and 64 bits, changes them in right and in wrong ways, with true and with wrong hints, and runs both for many arguments where the check says that they are the same. One more test does so for programs of several functions with promises, and a third
+  one gives it graphs that are broken in themselves: none with a missing block or value, an empty table or a wrong number of arguments may pass. `VOW_GRAPHS=n` tries n seeds, and `VOW_GRAPHS_FROM` says where they start.
 - `large.rs` has graphs that grow in one direction: rows of one operation, whole numbers of each other, stores, calls, branches, loops behind each other and in each other. Each comparison has to come to an end within the limit and with the stack of a
   thread. `VOW_LARGE=n` makes them n times as large.
 
-`crates/validate/src/passes/tries.rs` has pairs of small graphs. Each pair that does not do the same is tried with many wrong hints, too. `crates/backend/src/faults/passes.rs` has 54 mistakes of the passes: a wrong multiplier for a
+`crates/validate/src/passes/tries.rs` has pairs of small graphs. Each pair that does not do the same is tried with many wrong hints, too. `crates/backend/src/faults/passes.rs` has 56 mistakes of the passes: a wrong multiplier for a
 division, a load that passes a store or a test, a store that is gone, a call that is there twice, a loop with a turn less, two lanes exchanged. `it_finds_mistakes_of_the_passes` in `crates/cli/tests/validate.rs` plants them in
-the examples and some benchmarks. A mistake counts as found if no program with it comes out, and of each kind at least one has to be found. Seven kinds find nothing or one single place to change in these programs, since `simplify` has done all of it
+the examples and some benchmarks. A mistake counts as found if no program with it comes out, and of each kind at least one has to be found. Nine kinds find nothing or one single place to change in these programs, since `simplify` has done all of it
 before the copy is made; `a_wrong_rule_is_found_where_no_program_needs_it` gives a small graph for each of them to the pass itself. One of these, two questions that become one (`ranges`), is not followed at all: a function
 where that happens behind the copy has fewer passes.
 
@@ -295,12 +305,12 @@ not know the values with other names. It changes no byte of any program in `std/
 `it_finds_the_mistakes_of_the_review` in `crates/cli/tests/validate.rs` has a program for each of eight mistakes that the first version of this check let through (`crates/cli/tests/passes/`): none may be missed.
 `a_program_that_took_long_to_compare_does_not` builds one of 63 lines that took 82 s.
 
-`hot_programs_keep_all_their_passes` builds some of the benchmarks for both processors. None of their functions may have fewer passes.
+`hot_programs_keep_all_their_passes` builds the programs that `bench/run.py` compares with C, and the tuned ones, for both processors and for AVX2. None of their functions may have fewer passes.
 `programs_with_fewer_passes_do_the_same` in `crates/backend/tests/random.rs` and its like in `loops.rs` make random programs with each of the four levels, as if the check had refused all functions, and once as if all comparisons had been given up, and run them.
 
 The check has a limit of its own: in `crates/backend/tests/bench.rs` a build of 3,000 functions with it may take 1.75 times the processor time of one without.
 
-`vow build --counts` prints how many instructions were compared, and how many constants were found in the code. The number of constants that were not compared is
+`vow build --counts` prints how many instructions were compared, which functions have fewer passes and why, and how many constants were found in the code. The number of constants that were not compared is
 that of the exceptions above. With `--json` it prints neither.
 
 `vow check --stack` makes the machine code to see how much stack it takes, and checks it, too, unless it has `--no-validate`.
