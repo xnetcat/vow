@@ -14,7 +14,14 @@ python3 ci/test.py --shard 1/5       # the share of one CI job
 ```
 
 Run them on Linux (x86-64 or ARM64) or on a Mac with an Apple processor: they start native programs. What a system
-cannot do, such as `ulimit -v` on macOS, is skipped and says so. The tests use
+cannot do, such as `ulimit -v` on macOS, is skipped and says so.
+
+On macOS 15, set `MallocNanoZone=0` for a `cargo test` of your own; `ci/test.py` does. The system's allocator for blocks of up
+to 256 bytes can give one block to two owners there when several threads use it. A program without unsafe code that shows this
+failed within a second, and test programs of Vow crashed twice in CI. `vow` and the programs it makes have their own memory for
+small blocks.
+
+The tests use
 
 | Tool | For | Without it |
 |---|---|---|

@@ -213,6 +213,9 @@ def main():
                 print(f"  {seconds.get(name, UNKNOWN_SECONDS):7.1f}  {name}")
         return 0
 
+    if platform.system() == "Darwin":
+        # The allocator of macOS 15 for small blocks can give one block to two owners (CONTRIBUTING.md): without it.
+        os.environ.setdefault("MallocNanoZone", "0")
     if not native():
         sys.exit("the tests need Linux or macOS on x86-64 or ARM64, or Windows on x86-64 or ARM64")
     required = [t for t in args.require.split(",") if t]
