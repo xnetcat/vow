@@ -68,6 +68,9 @@ fn one(text: &str) -> Inst {
         ["sub", args @ ..] => whole(Whole::Sub, args),
         ["mul", args @ ..] => whole(Whole::Mul, args),
         ["shl", args @ ..] => whole(Whole::Shl, args),
+        ["and", args @ ..] => whole(Whole::And, args),
+        ["or", args @ ..] => whole(Whole::Or, args),
+        ["xor", args @ ..] => whole(Whole::Xor, args),
         ["fits", args @ ..] => {
             Inst { stops: Some(Stop { text: 7, differs: false, steps: &[] }), does: Does::Effect, ..whole(Whole::Add, args) }
         }
@@ -1220,4 +1223,16 @@ fn how_far_a_parameter_is_from_another_is_found() {
     other(old, &new.replace("jump 1 a b", "jump 1 a a"), &was, "");
     other(old, &new.replace("add p 1", "add p 2"), &was, "");
     other(&old.replace("add n 1", "add n 2"), new, &was, "");
+}
+
+/// Both ask for a word that they read behind a store of the same value in other words, and behind that the new graph has written already.
+#[test]
+fn a_branch_by_a_word_read_behind_a_store_in_other_words() {
+    let old = "0: y = xor a b; store a 0 y; x = load b 0; if x = 0 1 : 2\n 1: z = call 3 a; jump 3 z\n 2: w = load x 0; store b 0 w; jump 3 x\n 3 p: ret p";
+    let new = "0: u = or a b; v = and a b; y = sub u v; store a 0 y; x = load b 0; if x = 0 1 : 2\n 1: z = call 3 a; jump 3 z\n 2: w = load x 0; store b 0 w; jump 3 x\n 3 p: ret p";
+    let was = [0, 1, 2, 3];
+    same(old, new, &was);
+    other(old, &new.replace("sub u v", "sub v u"), &was, "");
+    other(old, &new.replace("x = 0 1 : 2", "x = 0 2 : 1"), &was, "");
+    other(old, &new.replace("x = load b 0", "x = load b 8"), &was, "");
 }

@@ -1757,6 +1757,11 @@ impl<'a> Walk<'a> {
             if i as usize == block.insts.len() && edges(&block.end).len() > 1 {
                 let all = self.questions(true, &block.end)?;
                 if !all.iter().any(|q| self.facts.decide(&self.t, *q) == Some(true)) {
+                    // Both may ask for the same word of a memory that they have written in other words. Further on the new one has written more.
+                    let other = self.here.old != self.here.new;
+                    if other && self.renewed()? {
+                        continue;
+                    }
                     break;
                 }
             }
