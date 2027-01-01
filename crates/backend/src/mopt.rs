@@ -4141,7 +4141,7 @@ mod tests {
             let (dst, v) = match i {
                 Inst::Copy { dst, src } => (dst, of(src)),
                 Inst::Bin { op, dst, a, b } => (dst, op.eval(of(a), of(b))),
-                Inst::MulHi { dst, a, k } => (dst, (i128::from(of(a)) * i128::from(*k) >> 64) as i64),
+                Inst::MulHi { dst, a, k } => (dst, ((i128::from(of(a)) * i128::from(*k)) >> 64) as i64),
                 Inst::Div { rem, dst, a, b } => (dst, if *rem { of(a).wrapping_rem(of(b)) } else { of(a).wrapping_div(of(b)) }),
                 Inst::Select { dst, cond, t, f } => {
                     assert!(!cond.test && !cond.cc.float());
