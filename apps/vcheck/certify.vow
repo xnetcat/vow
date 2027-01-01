@@ -99,8 +99,8 @@ fn tt.Tree.eq_same(ref a: tt.Tree, ref b: tt.Tree) -> Eq(
       },
       _ => auto,
     },
-    arm(c1, n1, b1, rest1) => match b {
-      arm(c2, n2, b2, rest2) => {
+    arm(c1, n1, _, b1, rest1) => match b {
+      arm(c2, n2, _, b2, rest2) => {
         ghost let _ = tt.Tree.eq_same(b1, b2);
         ghost let _ = tt.Tree.eq_same(rest1, rest2);
         auto
@@ -929,8 +929,8 @@ fn tt.Tree.is_bool_is(ref t: tt.Tree) -> Eq(
 fn tt.Tree.fork(ref t: tt.Tree) -> tt.Forks {
   match t {
     case(h, _, s, ty, _, arms) => match arms {
-      arm(c, _, yes, more) => match more {
-        arm(d, _, no, _) => if !h && tt.Tree.is_bool(ty) && c == 2 && d == 3 {
+      arm(c, _, _, yes, more) => match more {
+        arm(d, _, _, no, _) => if !h && tt.Tree.is_bool(ty) && c == 2 && d == 3 {
           tt.Forks.some(tt.Tree.clone(s), tt.Tree.clone(yes), tt.Tree.clone(no))
         } else {
           tt.Forks.none
@@ -945,8 +945,8 @@ fn tt.Tree.fork(ref t: tt.Tree) -> tt.Forks {
 fn tt.Tree.fork_is(ref t: tt.Tree) -> Eq(tt.Fork, tt.forks_of(tt.Tree.fork(t)), tt.fork(tt.of(t))) {
   match t {
     case(h, _, s, ty, _, arms) => match arms {
-      arm(c, _, yes, more) => match more {
-        arm(d, _, no, _) => {
+      arm(c, _, _, yes, more) => match more {
+        arm(d, _, _, no, _) => {
           ghost let _ = tt.Tree.clone_is(s);
           ghost let _ = tt.Tree.clone_is(yes);
           ghost let _ = tt.Tree.clone_is(no);

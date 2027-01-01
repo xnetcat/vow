@@ -905,7 +905,10 @@ impl Inst {
             // Several instructions, some of them, of which the first writes the result.
             Inst::Lanes { op, args: [a, b, c], .. } => {
                 let one = op.one_instruction();
-                f(*a, if one { Until::Start } else { Until::End }, false);
+                // The count of a shift goes to a register of its own first, if it is no constant.
+                let counted = op.is_shift() && !matches!(b, Op::I(_));
+                let first = if counted { Until::Clobber } else { Until::Start };
+                f(*a, if one { first } else { Until::End }, false);
                 f(*b, if one && (op.commutes() || a == b) { Until::Start } else { Until::End }, false);
                 f(*c, Until::End, false);
             }

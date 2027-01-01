@@ -22,10 +22,10 @@ fn tt.Tree.is_unsaid_is(ref t: tt.Tree) -> Eq(tt.Term, tt.of(t), tt.Term.unsaid)
   match t { _ => auto }
 }
 // Where the reason of an `auto` stands.
-fn tt.Tree.place(ref t: tt.Tree) -> i64 {
+fn tt.Tree.place(ref t: tt.Tree) -> tt.Place {
   match t {
-    unsaid(at) => at.at,
-    _ => -1,
+    unsaid(at) => at,
+    _ => tt.Place.place(-1, 0, 0),
   }
 }
 fn tt.Tree.level(ref s: tt.Tree) -> i64 {
@@ -70,6 +70,7 @@ fn tt.Tree.fits(k: tt.Mark, ref s: tt.Tree) -> Bool {
     many => !tt.Tree.is_own(s),
     owned => tt.Tree.is_low(s),
     lent => tt.Tree.is_low(s),
+    kept => tt.Tree.is_low(s),
   }
 }
 fn tt.Tree.fits_is(k: tt.Mark, ref s: tt.Tree) -> Eq(
@@ -82,12 +83,14 @@ fn tt.Tree.fits_is(k: tt.Mark, ref s: tt.Tree) -> Eq(
     many => auto,
     owned => auto,
     lent => auto,
+    kept => auto,
   }
 }
 
 fn tt.Tree.fits_let(k: tt.Mark, ref s: tt.Tree) -> Bool {
   match k {
     lent => tt.Tree.is_own(s),
+    kept => false,
     _ => tt.Tree.fits(k, s),
   }
 }
@@ -98,12 +101,13 @@ fn tt.Tree.fits_let_is(k: tt.Mark, ref s: tt.Tree) -> Eq(
   ghost let _ = tt.Tree.fits_is(k, s);
   match k {
     lent => auto,
+    kept => auto,
     _ => auto,
   }
 }
 fn tt.Tree.none_lent(ref t: tt.Tree) -> Bool {
   match t {
-    pi(k, _, b) => !(k == tt.Mark.lent) && tt.Tree.none_lent(b),
+    pi(k, _, b) => !(k == tt.Mark.lent) && !(k == tt.Mark.kept) && tt.Tree.none_lent(b),
     _ => true,
   }
 }
@@ -236,23 +240,6 @@ fn tt.Tree.fill_is(ref v: tt.Tree, ref f: tt.Tree) -> Eq(
     _ => auto,
   }
 }
-fn tt.Tree.all_plain(proof: Bool, ref f: tt.Tree) -> Bool {
-  match f {
-    pi(k, _, b) => tt.plain(proof, k) && tt.Tree.all_plain(proof, b),
-    _ => true,
-  }
-}
-fn tt.Tree.all_plain_is(proof: Bool, ref f: tt.Tree) -> Eq(
-  Bool, tt.Tree.all_plain(proof, f), tt.all_plain(proof, tt.of(f))
-) {
-  match f {
-    pi(k, _, b) => {
-      ghost let _ = tt.Tree.all_plain_is(proof, b);
-      auto
-    },
-    _ => auto,
-  }
-}
 fn tt.Vars.enter(g: tt.Vars, ref f: tt.Tree) -> tt.Vars {
   match f {
     pi(k, a, b) => tt.Vars.enter(tt.Vars.bind(k, tt.Tree.clone(a), g), b),
@@ -310,6 +297,111 @@ fn tt.Tree.remarked_is(ref a: tt.Tree, ref b: tt.Tree) -> tt.remarked(tt.of(a), 
       ghost let _ = tt.Term.eq_refl(tt.of(a));
       auto
     },
+  }
+}
+
+// `a` with the marks of `b`, as far as both are types of functions.
+fn tt.Tree.remark(ref a: tt.Tree, ref b: tt.Tree) -> tt.Tree {
+  match a {
+    pi(k, x, y) => match b {
+      pi(j, _, w) => tt.Tree.pi(
+        if tt.same_ghost(k, j) { j } else { k }, tt.Tree.clone(x), tt.Tree.remark(y, w)
+      ),
+      _ => tt.Tree.clone(a),
+    },
+    _ => tt.Tree.clone(a),
+  }
+}
+// Whether that is another type for the rules.
+fn tt.Tree.marks_differ(ref a: tt.Tree, ref b: tt.Tree) -> Bool {
+  match a {
+    pi(k, _, y) => match b {
+      pi(j, _, w) => !tt.alike(k, j) && tt.same_ghost(k, j) || tt.Tree.marks_differ(y, w),
+      _ => false,
+    },
+    _ => false,
+  }
+}
+
+// ----- What a term mentions -----
+
+fn tt.Tree.mentions(ref t: tt.Tree, n: i64) -> Bool {
+  match t {
+    glob(m) => m == n,
+    pi(_, a, b) => tt.Tree.mentions(a, n) || tt.Tree.mentions(b, n),
+    lam(_, a, b) => tt.Tree.mentions(a, n) || tt.Tree.mentions(b, n),
+    app(f, x) => tt.Tree.mentions(f, n) || tt.Tree.mentions(x, n),
+    def(_, a, v, b) => tt.Tree.mentions(a, n) || tt.Tree.mentions(v, n) || tt.Tree.mentions(b, n),
+    eqn(a, x, y) => tt.Tree.mentions(a, n) || tt.Tree.mentions(x, n) || tt.Tree.mentions(y, n),
+    refl(a, x) => tt.Tree.mentions(a, n) || tt.Tree.mentions(x, n),
+    elim(a, x, y, p, h, d) => tt.Tree.mentions(a, n) || tt.Tree.mentions(x, n)
+      || tt.Tree.mentions(y, n) || tt.Tree.mentions(p, n) || tt.Tree.mentions(h, n)
+      || tt.Tree.mentions(d, n),
+    case(_, _, s, a, p, arms) => tt.Tree.mentions(s, n) || tt.Tree.mentions(a, n)
+      || tt.Tree.mentions(p, n) || tt.Tree.mentions(arms, n),
+    arm(_, _, _, b, rest) => tt.Tree.mentions(b, n) || tt.Tree.mentions(rest, n),
+    _ => false,
+  }
+}
+fn tt.Tree.mentions_is(ref t: tt.Tree, n: i64) -> Eq(
+  Bool, tt.Tree.mentions(t, n), tt.mentions(tt.of(t), n)
+) {
+  match t {
+    glob(m) => auto,
+    pi(_, a, b) => {
+      ghost let _ = tt.Tree.mentions_is(a, n);
+      ghost let _ = tt.Tree.mentions_is(b, n);
+      auto
+    },
+    lam(_, a, b) => {
+      ghost let _ = tt.Tree.mentions_is(a, n);
+      ghost let _ = tt.Tree.mentions_is(b, n);
+      auto
+    },
+    app(f, x) => {
+      ghost let _ = tt.Tree.mentions_is(f, n);
+      ghost let _ = tt.Tree.mentions_is(x, n);
+      auto
+    },
+    def(_, a, v, b) => {
+      ghost let _ = tt.Tree.mentions_is(a, n);
+      ghost let _ = tt.Tree.mentions_is(v, n);
+      ghost let _ = tt.Tree.mentions_is(b, n);
+      auto
+    },
+    eqn(a, x, y) => {
+      ghost let _ = tt.Tree.mentions_is(a, n);
+      ghost let _ = tt.Tree.mentions_is(x, n);
+      ghost let _ = tt.Tree.mentions_is(y, n);
+      auto
+    },
+    refl(a, x) => {
+      ghost let _ = tt.Tree.mentions_is(a, n);
+      ghost let _ = tt.Tree.mentions_is(x, n);
+      auto
+    },
+    elim(a, x, y, p, h, d) => {
+      ghost let _ = tt.Tree.mentions_is(a, n);
+      ghost let _ = tt.Tree.mentions_is(x, n);
+      ghost let _ = tt.Tree.mentions_is(y, n);
+      ghost let _ = tt.Tree.mentions_is(p, n);
+      ghost let _ = tt.Tree.mentions_is(h, n);
+      ghost let _ = tt.Tree.mentions_is(d, n);
+      auto
+    },
+    case(_, _, s, a, p, arms) => {
+      ghost let _ = tt.Tree.mentions_is(s, n);
+      ghost let _ = tt.Tree.mentions_is(a, n);
+      ghost let _ = tt.Tree.mentions_is(p, n);
+      ghost let _ = tt.Tree.mentions_is(arms, n);
+      auto
+    },
+    arm(_, _, _, b, rest) => {
+      ghost let _ = tt.Tree.mentions_is(b, n);
+      ghost let _ = tt.Tree.mentions_is(rest, n);
+      auto
+    },
+    _ => auto,
   }
 }
 

@@ -1178,6 +1178,40 @@ mod tests {
     use super::*;
     use crate::mir::{Addr, Cc, Cond, Edge};
 
+    /// An operation on vectors that has FTEMP for itself writes it before it has read its vectors, such as the count of a shift.
+    /// So none of them may be there: each keeps its register for longer than `Until::Start`.
+    #[test]
+    fn no_vector_is_where_an_operation_writes_first() {
+        use crate::simd::lanewise::{Act, Lanewise};
+        use vow_ir::{Simd, SimdOp};
+        let own = [SimdOp::Load, SimdOp::Store, SimdOp::Get, SimdOp::Set, SimdOp::Not, SimdOp::Select];
+        let ops = Simd::all().filter(|s| !own.contains(&s.op)).map(|s| Lanewise::ir(s.op, s.lanes, s.wide));
+        let steps = Lanewise { act: Act::Steps, lanes: vow_ir::Lanes::U8, wide: false };
+        let mut some = 0;
+        for op in ops.chain([steps]) {
+            let classes = op.classes().0;
+            for constant in [false, true] {
+                let mut args = [Op::V(1), Op::V(2), Op::V(3)];
+                for (arg, class) in args.iter_mut().zip(classes) {
+                    if class.is_none() || constant && class == Some(Kind::Int) {
+                        *arg = Op::I(0);
+                    }
+                }
+                let i = Inst::Lanes { op, dst: 4, args };
+                let (mask, _) = clobbers(&i, &X86, &|_| 0);
+                let mut at = classes.iter();
+                i.operands(|o, until, _| {
+                    let vector = matches!(at.next(), Some(Some(Kind::Pair | Kind::Quad)));
+                    if vector && mask & 1 << FTEMP != 0 {
+                        assert!(until >= Until::Clobber, "{o:?} of {i:?}");
+                        some += 1;
+                    }
+                });
+            }
+        }
+        assert!(some > 50, "{some}");
+    }
+
     /// A call destroys all that calls destroy, a kernel behind it registers that calls keep as
     /// well: a value that is needed after both must not be in any of them.
     #[test]

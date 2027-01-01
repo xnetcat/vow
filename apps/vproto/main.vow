@@ -516,7 +516,7 @@ proc main() -> i64 {
     ok(options, rest) => {
       let help = 0 < posix.given(options, "h");
       if help || 0 < posix.given(options, "version") {
-        let s = if help { vproto.usage() } else { "vproto 0.3.1\n" };
+        let s = if help { vproto.usage() } else { "vproto 0.4.0\n" };
         io.print_str(s);
         Str.drop(s);
         posix.free_given(options, rest);

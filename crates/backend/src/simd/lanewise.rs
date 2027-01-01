@@ -100,6 +100,11 @@ impl Lanewise {
         }
     }
 
+    /// Whether it shifts each lane by the same count, its second operand.
+    pub(crate) fn is_shift(self) -> bool {
+        matches!(self.act, Act::Ir(SimdOp::Shl | SimdOp::ShrU | SimdOp::ShrS))
+    }
+
     /// What it costs to compute it when nobody may need it (`mopt::speculation_cost`).
     pub(crate) fn cost(self) -> u32 {
         match self.act {

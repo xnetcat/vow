@@ -5186,8 +5186,8 @@ out	["1970-01-01T00:00:02Z","02",[1970,0,1,0,0,2.5,4,0]]
 status	0
 # ours: the version.
 run	--version
-out	vjq 0.3.1
+out	vjq 0.4.0
 status	0
 run	-nV
-out	vjq 0.3.1
+out	vjq 0.4.0
 status	0

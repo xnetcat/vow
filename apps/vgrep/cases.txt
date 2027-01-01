@@ -4092,5 +4092,5 @@ out	<a>
 status	0
 # ours: the version.
 run	--version
-out	vgrep 0.3.1
+out	vgrep 0.4.0
 status	0

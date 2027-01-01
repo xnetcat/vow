@@ -2898,6 +2898,9 @@ impl Lower<'_> {
     /// `n / d` or `n % d` without a division, for a constant `d` that is not 0, 1 or -1.
     fn divide(&mut self, rem: bool, dst: V, n: Op, d: i64) {
         use BinOp::*;
+        if let Op::I(n) = n {
+            return self.out.push(Inst::Copy { dst, src: Op::I(if rem { n % d } else { n / d }) });
+        }
         let range = self.dividends.get(&dst).copied().unwrap_or(ALL);
         let range = if range.lo < 0 && slip!(Range) { Range { lo: 0, hi: i64::MAX } } else { range };
         let nonneg = range.lo >= 0;
@@ -2994,6 +2997,12 @@ impl Lower<'_> {
 
     /// `x * k`, by shifts and additions where two of them do.
     fn multiply(&mut self, x: Op, k: i64) -> Op {
+        // `simplify` folds these, but it may have ended before one came up.
+        match x {
+            _ if k == 0 => return Op::I(0),
+            Op::I(x) => return Op::I(x.wrapping_mul(k)),
+            _ => {}
+        }
         let u = k as u64;
         if k == 1 {
             return x;
@@ -4218,6 +4227,67 @@ mod tests {
 
     fn asks(i: &Inst) -> bool {
         matches!(i, Inst::LoadShared { .. })
+    }
+
+    /// What `f`, one block, gives back for `x`.
+    fn value_of(f: &Fun, x: i64) -> i64 {
+        let mut known = std::collections::HashMap::from([(f.params[0], x)]);
+        for i in &f.blocks[0].insts {
+            let of = |o: &Op| match o {
+                Op::I(k) => *k,
+                Op::V(v) => known[v],
+                Op::F(_) => panic!("a float in {i:?}"),
+            };
+            let (dst, v) = match i {
+                Inst::Copy { dst, src } => (dst, of(src)),
+                Inst::Bin { op, dst, a, b } => (dst, op.eval(of(a), of(b))),
+                Inst::MulHi { dst, a, k } => (dst, ((i128::from(of(a)) * i128::from(*k)) >> 64) as i64),
+                Inst::Div { rem, dst, a, b } => (dst, if *rem { of(a).wrapping_rem(of(b)) } else { of(a).wrapping_div(of(b)) }),
+                Inst::Select { dst, cond, t, f } => {
+                    assert!(!cond.test && !cond.cc.float());
+                    (dst, if cond.cc.eval(of(&cond.a), of(&cond.b)) { of(t) } else { of(f) })
+                }
+                Inst::Lea { dst, addr } => {
+                    assert_eq!(*addr, addr.normal(), "a register for a constant");
+                    (dst, of(&addr.base).wrapping_add(of(&addr.index) << addr.shift).wrapping_add(addr.disp))
+                }
+                i => panic!("not expected: {i:?}"),
+            };
+            known.insert(*dst, v);
+        }
+        let Term::Ret(r) = &f.blocks[0].term else { panic!("{f:?}") };
+        match r[0] {
+            Op::I(k) => k,
+            Op::V(v) => known[&v],
+            Op::F(_) => panic!("{f:?}"),
+        }
+    }
+
+    /// Products, quotients and remainders with each kind of constant, also of two constants and with 0, which are mostly gone before.
+    #[test]
+    fn a_product_or_quotient_with_a_constant_is_what_it_was() {
+        let near = |k: i64| [k.wrapping_sub(1), k, k.wrapping_add(1)];
+        let mut ks: Vec<i64> =
+            (0..64).flat_map(|n| near(1 << n)).chain([6, 7, 10, 11, 20, 24, 36, 72, 100, 1000, 3 << 40, 9 << 60]).collect();
+        ks.extend(ks.clone().into_iter().map(i64::wrapping_neg));
+        let xs = [0, 1, -1, 7, -240, 1 << 31, -(1 << 31) - 1, 0x5555_5555_5555_5555, i64::MAX, i64::MIN, i64::MIN + 1];
+        for traits in [Traits::x86(false, 6), Traits::arm64(false), Traits::wasm()] {
+            for &k in &ks {
+                for fixed in [None, Some(0), Some(-240), Some(i64::MIN)] {
+                    for what in 0..if k == 0 { 1 } else { 3 } {
+                        let mut f = Fun::default();
+                        let [x, dst] = [(); 2].map(|()| f.fresh());
+                        f.params = vec![x];
+                        let (a, b) = (fixed.map_or(Op::V(x), Op::I), Op::I(k));
+                        let i = if what == 0 { Inst::Bin { op: BinOp::Mul, dst, a, b } } else { Inst::Div { rem: what == 2, dst, a, b } };
+                        f.add_block(vec![], vec![i], Term::Ret(vec![Op::V(dst)]));
+                        let before = xs.map(|x| value_of(&f, x));
+                        lower(&mut f, &traits);
+                        assert_eq!(xs.map(|x| value_of(&f, x)), before, "{a:?} {k} {what}: {f:?}");
+                    }
+                }
+            }
+        }
     }
 
     /// `loop (n = 0) { if flag { break(n) } else { continue(n + same) } }`, which writes nothing: it asks for the flag in every round,

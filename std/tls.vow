@@ -2779,26 +2779,36 @@ proc tls.leave(r: io.Reader) -> io.Handle {
   h
 }
 
-// Ends the connection after our last words. What the other side still sends is read until it ends, or for
-// a fifth of a second without anything, or for a second: closing with something unread would make the
-// system throw away what we sent.
+// How long a connection is read after our last words: without anything, which has to be longer than a message takes
+// around the world and back, and in all.
+const tls.QUIET_END: i64 = 1000000000;
+const tls.LONGEST_END: i64 = 5000000000;
+
+// Ends the connection after our last words. What the other side still sends is read until it ends, or for a second
+// without anything, or for five: closing with something unread would make the system throw away what we sent.
 proc tls.linger(r: io.Reader) -> io.Done {
   let mk(h, b, at, end, ended) = r;
   net.finish_writing(h);
-  net.set_timeouts(h, 200000000, 0);
-  let until = time.monotonic() + 1000000000;
+  let until = time.monotonic() + tls.LONGEST_END;
   loop (h: io.Handle = h, b: Bytes(65536) = b) -> io.Done {
-    match io.read(h, b, 0, 65536) {
-      error(b, code) => {
-        Bytes.drop(b);
-        break(io.close(h))
-      },
-      ok(b, count) => if (if count == 0 { true } else { until < time.monotonic() }) {
-        Bytes.drop(b);
-        break(io.close(h))
-      } else {
-        continue(h, b)
-      },
+    let left = until - time.monotonic();
+    if left <= 0 {
+      Bytes.drop(b);
+      break(io.close(h))
+    } else {
+      net.set_timeout(h, 20, std.min(left, tls.QUIET_END));
+      match io.read(h, b, 0, 65536) {
+        error(b, code) => {
+          Bytes.drop(b);
+          break(io.close(h))
+        },
+        ok(b, count) => if count == 0 {
+          Bytes.drop(b);
+          break(io.close(h))
+        } else {
+          continue(h, b)
+        },
+      }
     }
   }
 }

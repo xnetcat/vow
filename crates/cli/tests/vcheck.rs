@@ -4,6 +4,10 @@
 //! The long run: `cargo test --release -p vow-cli --test vcheck -- --ignored --nocapture`.
 
 mod common;
+#[path = "vcheck/disguise.rs"]
+mod disguise;
+#[path = "vcheck/owned.rs"]
+mod owned;
 #[path = "../../recheck/tests/common/mod.rs"]
 mod real;
 
@@ -115,26 +119,12 @@ fn parts_of_the_library_stand() {
     );
 }
 
-/// `d` where the arms say nothing of how their variables are owned. They repeat what the constructor says, and the third checker
-/// goes by that.
-fn without_arm_marks(d: &Decl) -> String {
-    format!("{:?}", map_terms(d, &mut unmarked))
-}
-
-fn unmarked(t: &TermRef) -> TermRef {
-    let mut below = with_children(t, children(t).iter().map(unmarked).collect());
-    if let Term::Match { arms, .. } = Rc::make_mut(&mut below) {
-        arms.iter_mut().flat_map(|a| &mut a.mults).for_each(|m| *m = Mult::Many);
-    }
-    below
-}
-
 /// Damages the declarations that the third checker proves, `n` for each program, and compares.
 fn damaged(programs: &[&str], n: usize, seed: u64) {
     let sources = |p: &&str| real::Program { name: (*p).into(), sources: vec![real::read(&repo(p))], file: true };
     let programs: Vec<real::Program> = programs.iter().map(sources).collect();
     checker();
-    let (mut both, mut neither, mut unsure, mut marks) = (0, 0, 0, 0);
+    let (mut both, mut neither, mut unsure) = (0, 0, 0);
     let mut only_second: BTreeMap<String, usize> = BTreeMap::new();
     let mut only_third = Vec::new();
     for p in programs {
@@ -146,11 +136,10 @@ fn damaged(programs: &[&str], n: usize, seed: u64) {
         both += r.both;
         neither += r.neither;
         unsure += r.unsure;
-        marks += r.marks;
         only_third.extend(r.only_third);
         r.only_second.into_iter().for_each(|k| *only_second.entry(k).or_default() += 1);
     }
-    println!("both accept {both}, both refuse {neither}, not judged {unsure}, marks of arms {marks}");
+    println!("both accept {both}, both refuse {neither}, not judged {unsure}");
     only_second.iter().for_each(|(k, n)| println!("  only the second accepts: {n:5} {k}"));
     assert!(only_third.is_empty(), "the third checker accepts what the second refuses:\n{}", only_third.join("\n"));
     assert!(neither > n / 4 && both > 0, "the damage does not reach the fragment");
@@ -161,7 +150,6 @@ struct Compared {
     both: usize,
     neither: usize,
     unsure: usize,
-    marks: usize,
     only_second: Vec<String>,
     only_third: Vec<String>,
 }
@@ -183,14 +171,25 @@ fn one_program(p: &real::Program, n: usize, seed: u64) -> Compared {
         for _ in 0..wanted[i] {
             let op = OPS[rng.below(OPS.len())];
             let Some(m) = mutate(&mut rng, d, &pools, op) else { continue };
-            let only_marks = without_arm_marks(&m) == without_arm_marks(d);
-            let mut m = rename(&m, &format!("{}~m{}", d.name(), made.len()));
+            let name = format!("{}~m{}", d.name(), made.len());
+            let mut m = rename(&m, &name);
+            // And then, in every third, one of its types says the same in another way.
+            let (mut op, types) = (op.to_string(), disguise::types_in(&m));
+            if types > 0 && rng.below(3) == 0 {
+                let way = disguise::WAYS[rng.below(disguise::WAYS.len())];
+                let hidden = disguise::disguised(&m, rng.below(types), way, &format!("{name}~type"), &mut |d| second.add(d).is_ok());
+                if let Some((types, hides)) = hidden {
+                    all.extend(types);
+                    m = hides;
+                    op = format!("{op}, {way}");
+                }
+            }
             if let Decl::Fn(f) = &mut m {
                 // Its reasons are its own.
                 f.body = fresh(&f.body);
             }
             let verdict = second.add(&m).map_err(|e| e.iter().map(|d| d.code).collect::<Vec<_>>().join(","));
-            made.push((m.name().clone(), op, verdict, only_marks, format!("{m:?}")));
+            made.push((m.name().clone(), op, verdict, format!("{m:?}")));
             all.push(m);
         }
         let _ = second.add(d);
@@ -198,7 +197,7 @@ fn one_program(p: &real::Program, n: usize, seed: u64) -> Compared {
     }
     let third = judge("damaged", &all);
     let mut r = Compared::default();
-    for (name, op, verdict, only_marks, text) in made {
+    for (name, op, verdict, text) in made {
         // A data type is right if each of its constructors is.
         let mine: Vec<_> = third.iter().filter(|v| v.1 == *name || v.1.strip_prefix(&*name).is_some_and(|c| c.starts_with('.'))).collect();
         assert!(!mine.is_empty(), "nothing is said of {name}");
@@ -206,7 +205,6 @@ fn one_program(p: &real::Program, n: usize, seed: u64) -> Compared {
         let no = mine.iter().any(|v| v.0 == "refused");
         match (yes, no, verdict) {
             (true, _, Ok(())) => r.both += 1,
-            (true, _, Err(_)) if only_marks => r.marks += 1,
             (true, _, Err(e)) => r.only_third.push(format!("{} `{name}` [{op}] {e}: {}", p.name, &text[..text.len().min(1500)])),
             (_, true, Err(_)) => r.neither += 1,
             (_, true, Ok(())) => {
@@ -220,7 +218,13 @@ fn one_program(p: &real::Program, n: usize, seed: u64) -> Compared {
 }
 
 /// Programs without imports whose proofs are mostly inside the fragment.
-const PROGRAMS: [&str; 4] = ["crates/cli/tests/vcheck/core.vow", "examples/nat.vow", "examples/light.vow", "examples/generic.vow"];
+const PROGRAMS: [&str; 5] = [
+    "crates/cli/tests/vcheck/core.vow",
+    "crates/cli/tests/vcheck/owned.vow",
+    "examples/nat.vow",
+    "examples/light.vow",
+    "examples/generic.vow",
+];
 
 #[test]
 fn damaged_declarations() {
@@ -516,7 +520,7 @@ fn large_and_deep_terms_end() {
 fn any_bytes_end() {
     let dir = TempDir::new("bytes");
     let good = vow_core::written::write(&attacks(), &Reasons::new()).0;
-    let mut texts: Vec<Vec<u8>> = vec![Vec::new(), good[..11].to_vec(), b"vow-core 3\n".to_vec()];
+    let mut texts: Vec<Vec<u8>> = vec![Vec::new(), good[..11].to_vec(), b"vow-core 4\n".to_vec()];
     let mut rng = Rng(0xB17E);
     for i in 0..120 {
         let mut b = good.clone();
@@ -656,18 +660,40 @@ fn forged_derivations_fail() {
     let weak = refused_with(text, &rules.replace(is, ","));
     let gone: Vec<&str> = bad.difference(&weak).map(String::as_str).collect();
     assert_eq!(gone, ["bad_unfold"]);
+    // The condition on the body of a function that has no measure, and the one on a value whose type is another one but for marks.
+    let owned = "\n        && tt.owned_well(\n          tt.Defs.more(tt.Def.given(ty, tt.Body.some(n)), l), tt.closed(ty, b, n), ty, n, n\n        ) == tt.Sure.yes";
+    assert_eq!(rules.matches(owned).count(), 1);
+    let weak = refused_with(text, &rules.replace(owned, ""));
+    let gone: Vec<&str> = bad.difference(&weak).map(String::as_str).collect();
+    let lost = ["bad_owner_hidden", "bad_owner_lent", "bad_owner_lost", "bad_owner_of_bool", "bad_owner_returns", "bad_owner_twice"];
+    assert_eq!(gone, lost);
+    let alike = "tt.lent_alike(l, proof, tt.until_case(t), b, a) && ";
+    assert_eq!(rules.matches(alike).count(), 1);
+    let weak = refused_with(text, &rules.replace(alike, ""));
+    let gone: Vec<&str> = bad.difference(&weak).map(String::as_str).collect();
+    assert_eq!(gone, ["bad_mark"]);
 }
 
-/// Nothing that runs needs laws.vow, so nothing else checks it: among others that `true` and `false` are not equal by these rules.
+/// Nothing that runs needs these files, so nothing else checks them: laws.vow says among others that `true` and `false` are not equal by the rules,
+/// and once.vow that an owned variable is consumed once on each path.
 #[test]
 fn laws_stand() {
-    let file = repo("apps/vcheck/laws.vow");
-    let r = vow(&["check", s(&file)]);
-    assert_eq!(r.status, Some(0), "{}", r.stderr);
-    assert!(r.stdout.contains("axioms used: none"), "{}", r.stdout);
-    let text = std::fs::read_to_string(&file).expect("read");
-    for law in ["each_stands", "only_constructors", "one_conv", "apart", "true_is_not_false", "shift_twice", "open_shift", "shift_inside"] {
-        assert!(text.contains(&format!("\nfn tt.{law}(")), "{law}");
+    let laws = [
+        (
+            "laws",
+            &["each_stands", "only_constructors", "one_conv", "apart", "true_is_not_false", "shift_twice", "open_shift", "shift_inside"][..],
+        ),
+        ("once", &["use_fits", "settled_once", "settled_lent", "param_once"]),
+    ];
+    for (name, laws) in laws {
+        let file = repo(&format!("apps/vcheck/{name}.vow"));
+        let r = vow(&["check", s(&file)]);
+        assert_eq!(r.status, Some(0), "{}", r.stderr);
+        assert!(r.stdout.contains("axioms used: none"), "{}", r.stdout);
+        let text = std::fs::read_to_string(&file).expect("read");
+        for law in laws {
+            assert!(text.contains(&format!("\nfn tt.{law}(")), "{law}");
+        }
     }
 }
 

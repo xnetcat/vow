@@ -2180,10 +2180,14 @@ positions are ignored. Evaluation order is left to right.
    Generic code can make such a call where its own type for the result is only `T`. So no function type may be given
    for a type variable of a function argument that takes something linear or borrowed and returns the variable, or a
    type that it may decide (`E2509`). This holds for the arguments of calls and constructors, the fields of a matched
-   value, the motive of an `Eq.elim` and the variables of a loop. A `vec.fold` that
-   collects a function is accepted over a `Vec(i64)`, whose elements may be copied, and refused over a `Vec(Str)`, whose elements the
-   step borrows. No such call can be built (`E3003`, `E3004`), so only proofs can meet this rule. Let the call give a value that is no
-   function, and write the function that uses it after the call.
+   value, the motive of an `Eq.elim` and the variables of a loop. So a `vec.fold` cannot collect a function: it
+   borrows the vector. No such call can be built (`E3003`, `E3004`), so only proofs can meet this rule. Let the call give a value that is
+   no function, and write the function that uses it after the call.
+
+   **A known gap.** This rule does not see every such call. When the function is inside a field of a data type, when a type is
+   computed, or when one function hands it on to another, `vow check` can accept a function that reads something after it was freed. `vow
+   build` and `vow run` refuse all programs of this kind that we know of (`E3003`, `E3004`, `E3007`, `E3009`), so check generic code that
+   is given functions with one of them, too.
 
    ```vow-error
    // expect: E2509
@@ -2289,9 +2293,10 @@ In `a && b` and `a || b`, a `b` that consumes an owned variable has to run in an
 sides are computed when `b` calls no proc and has no loop, and `b` cannot rely on `a` for a proof there.
 
 **In core terms** a projection is an ordinary call, and a field an ordinary `match`. A `match` that
-borrows is marked `borrow` in the elaborated term. The kernel sets the mark, the ownership checker
-requires it exactly when what is matched on is a place other than an owned variable, or an owned
-variable whose field is read, and gives the arms' variables the multiplicity `ref`. The second
+borrows is marked `borrow` in the elaborated term. The kernel sets the mark. The ownership checker
+requires it when what is matched on is a place other than an owned variable, or an owned
+variable whose field is read; allows it on an owned variable, which is `match ref`; and refuses it on any other value
+that is not a block or a new value of a data type. It gives the arms' variables the multiplicity `ref`. The second
 checker derives the multiplicities on its own and requires the mark to agree with them (`E2651`).
 The mark has no meaning for reduction.
 

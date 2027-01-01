@@ -357,7 +357,7 @@ type tt.Shape {
 } derive (eq)
 fn tt.Def.stuck(d: tt.Def) -> Bool {
   match d {
-    given(_) => true,
+    given(_, _) => true,
     data(_, _, _) => true,
     ctor(_, _, _, _) => true,
     _ => false,
