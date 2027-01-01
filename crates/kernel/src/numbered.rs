@@ -121,6 +121,8 @@ pub(crate) struct Numbers {
     last: u32,
     /// How often the tables were emptied.
     round: u32,
+    #[cfg(test)]
+    written: tests::Written,
 }
 
 impl Numbers {
@@ -237,6 +239,8 @@ impl Ev<'_> {
         let (left, fuel) = (self.naming.get(), self.fuel.get());
         self.fuel.set(left / 4);
         let n = self.number(0, v, true);
+        #[cfg(test)]
+        n.iter().for_each(|n| tests::compare(self, 0, v, *n, true));
         let unused = self.fuel.replace(fuel);
         self.naming.set(left - (left / 4 - unused));
         if n.is_none() && unused == 0 {
@@ -264,6 +268,8 @@ impl Ev<'_> {
         let saved = self.fuel.replace(QUOTE_LIMIT);
         let r = self.open(d, 0, v);
         self.fuel.set(saved);
+        #[cfg(test)]
+        tests::compare_fact(self, d, v, r.as_ref());
         r
     }
 
@@ -333,6 +339,8 @@ impl Ev<'_> {
     /// this.
     fn part(&self, d: usize, k: u32, v: &V) -> Option<TermRef> {
         let n = self.number(k, v, true)?;
+        #[cfg(test)]
+        tests::compare(self, k, v, n, false);
         if n.hole || n.free > d {
             return Some(hole());
         }
@@ -572,13 +580,16 @@ mod tests {
     use super::*;
     use crate::globals::Globals;
     use crate::hash::term_bytes_without;
-    use crate::value::{vglobal, Budget};
+    use crate::instances::Law;
+    use crate::value::{vglobal, Budget, StuckArm};
     use vow_core::builtins::{I64, I64_ADD, I64_LT};
 
     /// Functions that come to a stop at a truth value, one that calls them, and one with a proof among its arguments that no body opens.
     fn globals() -> Globals {
         let source = "fn pick(b: Bool) -> i64 { match b { true => 1, false => 2 } }
             fn twice(b: Bool, c: Bool) -> i64 { match b { true => pick(c), false => pick(b) } }
+            fn kcip(b: Bool) -> i64 { match b { true => 2, false => 1 } }
+            fn same(b: Bool) -> i64 { match b { true => 1, false => 2 } }
             type T { t(n: i64, h: Eq(Bool, i64.lt(n, 9), true), m: i64) }";
         let mut names = vow_syntax::Globals::with_builtins();
         let options = vow_syntax::ParseOptions { allow_builtin: false, visible: None };
@@ -594,6 +605,142 @@ mod tests {
         let ev = Ev::with_budget(g, Budget::new(u64::MAX));
         ev.fuel.set(usize::MAX);
         ev
+    }
+
+    /// What was written for each number, and the number of what was written; and the same for the numbers of short forms.
+    #[derive(Default)]
+    pub(super) struct Written {
+        terms: HashMap<(u32, bool), (TermRef, Vec<u8>)>,
+        numbers: HashMap<Vec<u8>, u32>,
+    }
+
+    thread_local! {
+        /// How many numbers and facts were compared with what they stand for, while this is done.
+        static COMPARED: std::cell::Cell<Option<[u64; 2]>> = const { std::cell::Cell::new(None) };
+    }
+
+    fn compared(what: usize) {
+        let mut all = COMPARED.get().expect("only then");
+        all[what] += 1;
+        COMPARED.set(Some(all));
+    }
+
+    /// What is larger is not compared.
+    const LARGE: usize = 100_000;
+
+    /// The bytes of `v`, written as before there were numbers, by an evaluator that remembers nothing.
+    fn written_out(ev: &Ev, d: usize, v: &V) -> Option<(TermRef, Vec<u8>)> {
+        let t = Ev::new(ev.g).quote_max(d, v, LARGE)?;
+        let bytes = term_bytes_without(&t, &|n| proofs_of(ev.g, n));
+        Some((t, bytes))
+    }
+
+    /// Checks that the number of `v` stands for what `v` is when it is written, and for nothing else. A short form is not the only one of a value.
+    pub(super) fn compare(ev: &Ev, k: u32, v: &V, n: Number, shortly: bool) {
+        if COMPARED.get().is_none() || n.hole {
+            return;
+        }
+        let Some((t, _)) = written_out(ev, INSIDE + k as usize, v) else { return };
+        let mut mentioned = 0;
+        crate::term_util::walk(&t, 0, &mut |t, below| {
+            if let Term::Var { idx, .. } = t {
+                mentioned |= idx.checked_sub(below).filter(|i| *i < k).map_or(0, |i| bit((k - 1 - i) as usize));
+            }
+        });
+        assert!(mentioned == n.bound || k > 63, "{mentioned:b} {:b} {t:?}", n.bound);
+        // A variable of the context has the same index now, however many are bound around `v`.
+        let t = crate::term_util::map_free(&t, 0, &|i| if i < k { i } else { i - k });
+        let bytes = term_bytes_without(&t, &|n| proofs_of(ev.g, n));
+        let written = &mut ev.numbers.borrow_mut().written;
+        let first = &written.terms.entry((n.id, shortly)).or_insert_with(|| (t.clone(), bytes.clone())).1;
+        assert!(*first == bytes, "one number for {t:?} and {:?}", written.terms[&(n.id, shortly)].0);
+        if !shortly {
+            assert_eq!(*written.numbers.entry(bytes).or_insert(n.id), n.id, "two numbers for {t:?}");
+        }
+        compared(0);
+    }
+
+    /// Checks that the fact `r` for `v` is what `v` is when it is written, once each number in it is what it stands for.
+    pub(super) fn compare_fact(ev: &Ev, d: usize, v: &V, r: Option<&TermRef>) {
+        let Some(r) = r.filter(|_| COMPARED.get().is_some()) else { return };
+        let Some((_, bytes)) = written_out(ev, d, v) else { return };
+        let numbers = ev.numbers.borrow();
+        if let Some(t) = filled(&numbers.written, d, 0, r) {
+            assert!(term_bytes_without(&t, &|n| proofs_of(ev.g, n)) == bytes, "{r:?} for {t:?}");
+            compared(1);
+        }
+    }
+
+    /// `t`, below `k` bound variables, with its numbers written out. `None` if one of them was too large.
+    fn filled(w: &Written, d: usize, k: u32, t: &TermRef) -> Option<TermRef> {
+        let (head, args) = crate::term_util::spine(t);
+        if let (Term::LeftOut { .. }, Some((id, _))) = (head, args.first()) {
+            let Term::Int { value, .. } = &***id else { panic!("{t:?}") };
+            let whole = &w.terms.get(&(u32::try_from(*value).expect("a number"), false))?.0;
+            let first = u32::try_from(INSIDE - d).expect("they fit");
+            // The same number can have been written with another proof, which is left out of it and may be bound further in than `t` is.
+            return Some(crate::term_util::map_free(whole, 0, &|i| if i < first { i } else { i - first + k }));
+        }
+        let go = |t: &TermRef| filled(w, d, k, t);
+        Some(match &**t {
+            Term::App { fun, arg, span } => mk(Term::App { fun: go(fun)?, arg: go(arg)?, span: *span }),
+            Term::Eq { ty, lhs, rhs, span } => mk(Term::Eq { ty: go(ty)?, lhs: go(lhs)?, rhs: go(rhs)?, span: *span }),
+            Term::Match { scrut, scrut_ty, eq_name, motive, arms, borrow, span } => {
+                let motive = motive.as_ref()?;
+                let inner = k + u32::from(eq_name.is_some());
+                let arms = arms.iter().map(|a| Some(Arm { body: filled(w, d, inner, &a.body)?, ..a.clone() }));
+                mk(Term::Match {
+                    scrut: go(scrut)?,
+                    scrut_ty: scrut_ty.clone(),
+                    eq_name: eq_name.clone(),
+                    motive: Some(Motive { name: motive.name.clone(), body: filled(w, d, k + 1, &motive.body)? }),
+                    arms: arms.collect::<Option<_>>()?,
+                    borrow: *borrow,
+                    span: *span,
+                })
+            }
+            _ => t.clone(),
+        })
+    }
+
+    /// Every number that the kernel gives while it checks these files of the library, and a chain of changes of a vector. With `VOW_NUMBERS`
+    /// other files, which come after these.
+    #[test]
+    fn numbers_in_the_library() {
+        crate::with_big_stack(|| {
+            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+            let more = std::env::var("VOW_NUMBERS").unwrap_or_default();
+            let names = ["builtins", "std", "operators", "eq", "vec", "option", "list", "fun"];
+            let mut files: Vec<(String, bool)> = Vec::new();
+            for f in names.iter().map(|n| format!("std/{n}.vow")).chain(more.split_whitespace().map(String::from)) {
+                files.push((std::fs::read_to_string(root.join(&f)).unwrap_or_else(|e| panic!("{f}: {e}")), true));
+            }
+            let set = |to: &str, v: &str, i: &str, x: &str| {
+                format!("let {to} = vec.set({v}, {i}, {x}); ghost let _ = vec.len_set(Rec, {v}, {i}, {x});")
+            };
+            let chain = format!(
+                "type Rec {{ rec(x: i64, y: i64) }}
+                proc chain(v: vec.Vec(Rec)) -> vec.Vec(Rec) {{
+                  let n = vec.len(v);
+                  if 1 < n {{ let a = v[0]; let b = v[1]; {} let c = w[0]; {} let d = z[1]; {} y }} else {{ v }}
+                }}",
+                set("w", "v", "0", "Rec.rec(a.x +% b.y, i64.xor(a.y, b.x))"),
+                set("z", "w", "1", "Rec.rec(c.x +% c.y, (if c.y < b.y { c.x } else { b.x }))"),
+                set("y", "z", "0", "Rec.rec(d.y, d.x +% c.x)"),
+            );
+            files.push((chain, false));
+            let (mut names, mut env) = (vow_syntax::Globals::with_builtins(), crate::Env::new());
+            COMPARED.set(Some([0; 2]));
+            for (i, (text, library)) in files.iter().enumerate() {
+                let options = vow_syntax::ParseOptions { allow_builtin: *library, visible: None };
+                for d in vow_syntax::parse_file(&mut names, i as u32, text, &options).unwrap_or_else(|e| panic!("{i}: {e:?}")) {
+                    env.check_decl(&d).unwrap_or_else(|e| panic!("{}: {e:?}", d.name()));
+                }
+            }
+            let [numbers, facts] = COMPARED.take().expect("it was set");
+            println!("{numbers} numbers and {facts} facts compared");
+            assert!(numbers > 1_000 && facts > 500, "{numbers} {facts}");
+        });
     }
 
     struct Rng(u64);
@@ -751,6 +898,341 @@ mod tests {
         assert!(!ids.contains(&PROOF));
     }
 
+    /// A value, and for each of its parts one in which only that is another one: first those that the number depends on, then the rest. Nothing is
+    /// left out of the patterns with `..`, so that a part that is added has to be decided on here.
+    fn others(v: &Val) -> (Vec<(&'static str, Val)>, Vec<Val>) {
+        let (x, name) = (|| vvar(3), |n: &Name| -> Name { format!("{n}2").into() });
+        let clo = |c: &Clo| {
+            let Clo { env: _, body: _ } = c;
+            Clo { env: (0..4).map(vvar).collect(), body: var(1) }
+        };
+        let mults = [Mult::Ghost, Mult::Many, Mult::Ref];
+        match v {
+            Val::Type(level) => (vec![("level", Val::Type(level + 1))], vec![]),
+            Val::Own => (vec![], vec![]),
+            Val::Str(bytes) => (vec![("text", Val::Str(bytes.iter().rev().copied().collect()))], vec![]),
+            Val::Int(i) => (vec![("low half", Val::Int(i + 1)), ("high half", Val::Int(i + (1 << 32)))], vec![]),
+            Val::Float(bits) => (vec![("low half", Val::Float(bits + 1)), ("high half", Val::Float(bits + (1 << 32)))], vec![]),
+            Val::Pi(m, n, dom, cod) => {
+                let of = |m, n: &Name, dom: &V, cod: Clo| Val::Pi(m, n.clone(), dom.clone(), cod);
+                let mut all = vec![("domain", of(*m, n, &x(), cod.clone())), ("result", of(*m, n, dom, clo(cod)))];
+                all.extend(mults.iter().filter(|o| *o != m).map(|o| ("multiplicity", of(*o, n, dom, cod.clone()))));
+                (all, vec![of(*m, &name(n), dom, cod.clone()), of(Mult::Linear, n, dom, cod.clone())])
+            }
+            Val::Lam(m, n, dom, body) => {
+                let of = |m, n: &Name, dom: &V, body: Clo| Val::Lam(m, n.clone(), dom.clone(), body);
+                let mut all = vec![("domain", of(*m, n, &x(), body.clone())), ("body", of(*m, n, dom, clo(body)))];
+                all.extend(mults.iter().filter(|o| *o != m).map(|o| ("multiplicity", of(*o, n, dom, body.clone()))));
+                (all, vec![of(*m, &name(n), dom, body.clone())])
+            }
+            Val::Eq(ty, a, b) => {
+                let of = |ty: &V, a: &V, b: &V| Val::Eq(ty.clone(), a.clone(), b.clone());
+                (vec![("type", of(&x(), a, b)), ("left", of(ty, &x(), b)), ("right", of(ty, a, &x()))], vec![])
+            }
+            Val::Refl(ty, a) => (vec![("type", Val::Refl(x(), a.clone())), ("value", Val::Refl(ty.clone(), x()))], vec![]),
+            Val::Neu(h, sp) => {
+                let (differ, same) = other_heads(h);
+                let with = |h: Head| Val::Neu(h, sp.clone());
+                let mut all: Vec<_> = differ.into_iter().map(|(what, h)| (what, with(h))).collect();
+                all.push(("one argument more", Val::Neu(h.clone(), sp.iter().cloned().chain([x()]).collect())));
+                for i in 0..sp.len() {
+                    let mut sp = sp.clone();
+                    sp[i] = x();
+                    all.push(("argument", Val::Neu(h.clone(), sp)));
+                }
+                (all, same.into_iter().map(with).collect())
+            }
+        }
+    }
+
+    fn other_heads(h: &Head) -> (Vec<(&'static str, Head)>, Vec<Head>) {
+        let (x, name) = (|| vvar(3), |n: &Name| -> Name { format!("{n}2").into() });
+        match h {
+            Head::Var(l) => (vec![("level", Head::Var(l + 1))], vec![]),
+            Head::Global(n) => (vec![("name", Head::Global(name(n)))], vec![]),
+            // Of these there is one each, or they have no number.
+            Head::Auto | Head::Hole | Head::Bad => (vec![], vec![]),
+            Head::Law(l) => {
+                let Law { name: n, member, args } = &**l;
+                let of = |n: Name, member: Name, args: &[V]| Head::Law(Rc::new(Law { name: n, member, args: args.to_vec() }));
+                let all = vec![
+                    ("law", of(name(n), member.clone(), args)),
+                    ("member", of(n.clone(), name(member), args)),
+                    ("argument of a law", of(n.clone(), member.clone(), &[x()])),
+                    ("no argument", of(n.clone(), member.clone(), &[])),
+                ];
+                (all, vec![])
+            }
+            Head::Elim(parts) => {
+                let [_, _, _, _, _, _] = &**parts;
+                let other = |i: usize| {
+                    let mut parts = (**parts).clone();
+                    parts[i] = x();
+                    Head::Elim(Rc::new(parts))
+                };
+                ((0..6).map(|i| ("part of an elim", other(i))).collect(), vec![])
+            }
+            Head::Match(m) => other_matches(m),
+        }
+    }
+
+    fn other_matches(m: &Stuck) -> (Vec<(&'static str, Head)>, Vec<Head>) {
+        let other = |change: &dyn Fn(&mut Stuck)| {
+            let Stuck { call, decided, inner, scrut, scrut_ty, eq_name, motive_name, motive, arms, borrow } = m;
+            let arm = |a: &StuckArm| {
+                let StuckArm { ctor, binders, mults, span, body } = a;
+                StuckArm { ctor: ctor.clone(), binders: binders.clone(), mults: mults.clone(), span: *span, body: body.clone() }
+            };
+            let mut m = Stuck {
+                call: call.clone(),
+                decided: *decided,
+                inner: inner.clone(),
+                scrut: scrut.clone(),
+                scrut_ty: scrut_ty.clone(),
+                eq_name: eq_name.clone(),
+                motive_name: motive_name.clone(),
+                motive: motive.clone(),
+                arms: arms.iter().map(arm).collect(),
+                borrow: *borrow,
+            };
+            change(&mut m);
+            Head::Match(Rc::new(m))
+        };
+        let to = |idx: u32| Clo { env: (0..4).map(vvar).collect(), body: var(idx) };
+        let differ = vec![
+            ("scrutinee", other(&|m| m.scrut = vvar(3))),
+            ("its type", other(&|m| m.scrut_ty = vvar(3))),
+            ("whether there is a proof", other(&|m| m.eq_name = None)),
+            ("motive", other(&|m| m.motive = to(2))),
+            ("name of an arm", other(&|m| m.arms[0].ctor = "other".into())),
+            ("order of the arms", other(&|m| m.arms.swap(0, 1))),
+            ("an arm", other(&|m| drop(m.arms.pop()))),
+            ("binders of an arm", other(&|m| m.arms[0].binders.push("x".into()))),
+            ("body of an arm", other(&|m| m.arms[1].body = to(2))),
+        ];
+        // Names, places in the text, and what follows from the rest.
+        let same = vec![
+            other(&|m| m.call = Some(("f".into(), vec![vvar(0)]))),
+            other(&|m| m.decided = true),
+            other(&|m| m.inner = Some(Box::new(("f".into(), vec![vvar(0)])))),
+            other(&|m| m.eq_name = Some("h2".into())),
+            other(&|m| m.motive_name = "z2".into()),
+            other(&|m| m.arms[0].binders[0] = "y".into()),
+            other(&|m| m.arms[0].mults = vec![Mult::Ref]),
+            other(&|m| m.arms[0].span = Span { file: 1, start: 2, end: 3 }),
+            other(&|m| m.borrow = true),
+        ];
+        (differ, same)
+    }
+
+    /// What a number depends on, for each kind of value.
+    #[test]
+    fn every_part_counts() {
+        let g = Globals::default();
+        let ev = writer(&g);
+        let clo = |body: TermRef| Clo { env: (0..4).map(vvar).collect(), body };
+        let arm = |ctor: &str, binders: &[&str], body: TermRef| StuckArm {
+            ctor: ctor.into(),
+            binders: binders.iter().map(|b| (*b).into()).collect(),
+            mults: vec![Mult::Many; binders.len()],
+            span: Span::NONE,
+            body: clo(body),
+        };
+        let stuck = || Stuck {
+            call: None,
+            decided: false,
+            inner: None,
+            scrut: vvar(0),
+            scrut_ty: vvar(1),
+            eq_name: Some("h".into()),
+            motive_name: "z".into(),
+            motive: clo(var(1)),
+            arms: vec![arm("one", &["x"], var(1)), arm("two", &[], var(3))],
+            borrow: false,
+        };
+        // With or without a proof its arms are the same.
+        let closed = || Stuck {
+            scrut: vglobal("c"),
+            motive: clo(global("m")),
+            arms: vec![arm("one", &["x"], global("a")), arm("two", &[], global("b"))],
+            ..stuck()
+        };
+        let law = || Law { name: "std.Show.show".into(), member: "show_is".into(), args: vec![vvar(0)] };
+        let heads = || -> Vec<Head> {
+            vec![
+                Head::Var(0),
+                Head::Global("f".into()),
+                Head::Auto,
+                Head::Law(Rc::new(law())),
+                Head::Elim(Rc::new([0, 1, 2, 0, 1, 2].map(vvar))),
+                Head::Match(Rc::new(stuck())),
+                Head::Match(Rc::new(closed())),
+            ]
+        };
+        let samples = || {
+            let mut all: Vec<Val> = heads().into_iter().map(|h| Val::Neu(h, Vec::new())).collect();
+            all.extend(heads().into_iter().map(|h| Val::Neu(h, vec![vvar(1), vvar(2)])));
+            all.extend([Val::Type(0), Val::Own, Val::Str(b"ab"[..].into()), Val::Int(0), Val::Float(0)]);
+            let parts = || (Mult::Many, Name::from("x"), vvar(0), clo(var(0)));
+            let (m, n, dom, c) = parts();
+            all.push(Val::Pi(m, n, dom, c));
+            let (m, n, dom, c) = parts();
+            all.push(Val::Lam(m, n, dom, c));
+            all.extend([Val::Eq(vvar(0), vvar(1), vvar(2)), Val::Refl(vvar(0), vvar(1))]);
+            all
+        };
+        let id = |v: Val| {
+            let n = ev.number(0, &Rc::new(v), true).expect("enough steps");
+            assert!(!n.hole);
+            n.id
+        };
+        // All of them, each against all others, so that no kind is taken for another one either.
+        let mut all: HashMap<u32, String> = HashMap::new();
+        let mut apart = |id: u32, what: String| {
+            if let Some(other) = all.insert(id, what.clone()) {
+                panic!("one number for {what} and {other}");
+            }
+        };
+        for (i, (v, again)) in samples().into_iter().zip(samples()).enumerate() {
+            let (differ, same) = others(&v);
+            let this = id(v);
+            assert_eq!(id(again), this, "sample {i}");
+            apart(this, format!("sample {i}"));
+            for (j, v) in same.into_iter().enumerate() {
+                assert_eq!(id(v), this, "sample {i}, {j}");
+            }
+            for (what, v) in differ {
+                apart(id(v), format!("sample {i} with another {what}"));
+            }
+        }
+        // A hole has none, wherever it is.
+        for h in [Head::Hole, Head::Bad] {
+            let hole: V = Rc::new(Val::Neu(h, Vec::new()));
+            for v in [hole.clone(), call("f", &[&hole]), Rc::new(Val::Eq(vvar(0), vvar(0), hole))] {
+                assert!(ev.number(0, &v, true).expect("enough steps").hole);
+            }
+        }
+    }
+
+    /// Shortly, a call that stopped is its function and its arguments, and not where it stopped.
+    #[test]
+    fn a_call_that_stopped_is_a_call() {
+        let g = globals();
+        let ev = writer(&g);
+        let env = [vvar(0), vvar(1)];
+        let came = |f: &str, args: &[u32]| {
+            let t = args.iter().fold(global(f), |f, a| app(f, var(*a)));
+            ev.eval(&env, &t)
+        };
+        let id = |v: &V, shortly: bool| {
+            ev.numbers.borrow_mut().shortly = shortly;
+            let id = ev.number(0, v, true).expect("enough steps").id;
+            ev.numbers.borrow_mut().shortly = false;
+            id
+        };
+        let all = [
+            came("pick", &[0]),
+            came("pick", &[1]),
+            came("kcip", &[0]),
+            came("twice", &[0, 1]),
+            came("twice", &[1, 0]),
+            came("same", &[0]),
+        ];
+        for shortly in [false, true] {
+            let ids: Vec<u32> = all.iter().map(|v| id(v, shortly)).collect();
+            for (i, a) in ids.iter().enumerate() {
+                for (j, b) in ids.iter().enumerate() {
+                    // `same` computes to what `pick` does, and is another call.
+                    let one = i == j || (!shortly && [i, j].iter().all(|k| [0, 5].contains(k)));
+                    assert_eq!(a == b, one, "{i} {j} {shortly}");
+                }
+            }
+            assert_eq!(id(&came("pick", &[0]), shortly), ids[0]);
+        }
+        assert_ne!(id(&all[0], false), id(&all[0], true));
+    }
+
+    /// Up to 63 variables that are bound around a part are told apart. From there on one that is mentioned stands for all others.
+    #[test]
+    fn many_bound_variables() {
+        let g = Globals::default();
+        let ev = writer(&g);
+        let at = |i: usize| vvar(INSIDE + i);
+        let mentioned = |k: u32, v: &V| {
+            let t = ev.part(200, k, v).expect("enough steps");
+            let (_, args) = crate::term_util::spine(&t);
+            args[1..].iter().map(|(a, _)| if let Term::Var { idx, .. } = &***a { k - 1 - idx } else { panic!("{a:?}") }).collect::<Vec<_>>()
+        };
+        for i in [0, 1, 61, 62] {
+            assert_eq!(mentioned(64, &call("f", &[&at(i)])), [i as u32]);
+        }
+        assert_eq!(mentioned(64, &call("f", &[&at(63)])), [63]);
+        assert_eq!(mentioned(66, &call("f", &[&at(65)])), [63, 64, 65]);
+        // A proof that is left out is mentioned all the same.
+        let with_proof = globals();
+        let ev2 = writer(&with_proof);
+        let t = ev2.part(200, 2, &call("T.t", &[&vvar(0), &at(1), &vvar(0)])).expect("enough steps");
+        assert!(matches!(&*t, Term::App { arg, .. } if matches!(**arg, Term::Var { idx: 0, .. })));
+        // What has a hole in it or a variable that is not there is a hole.
+        for v in [call("f", &[&(Rc::new(Val::Neu(Head::Hole, Vec::new())) as V)]), call("f", &[&vvar(200)])] {
+            assert!(matches!(&*ev.part(200, 0, &v).expect("enough steps"), Term::Hole { .. }));
+        }
+        // One that is bound inside is none of them, as long as it is not one of the last.
+        let inner = || -> V { Rc::new(Val::Lam(Mult::Many, "x".into(), vvar(0), Clo { env: Vec::new(), body: var(0) })) };
+        assert_eq!(mentioned(63, &inner()), [0; 0]);
+        assert_eq!(ev.number(1, &inner(), true).expect("enough steps").bound, 0);
+        assert_eq!(mentioned(64, &inner()), [63]);
+    }
+
+    /// A tree whose parts are made anew when it is opened takes steps for each of them, although few are different. So a large one gives up
+    /// at the limit of one fact, and what a declaration may do is still there for the rest.
+    #[test]
+    fn a_large_tree_of_few_parts_gives_up() {
+        let g = Globals::default();
+        let ev = Ev::new(&g);
+        // fn(x) => g(fn(x) => g(.., ..), fn(x) => g(.., ..))
+        let twice = |t: &TermRef| app(app(global("g"), t.clone()), t.clone());
+        let lam = |body: TermRef| mk(Term::Lam { mult: Mult::Many, name: "x".into(), dom: global(I64), body, span: Span::NONE });
+        let tree = |n: usize| -> V {
+            let t = (0..n).fold(var(0), |t, _| twice(&lam(t)));
+            Rc::new(Val::Eq(vglobal(I64), ev.eval(&[vvar(0)], &t), vvar(0)))
+        };
+        assert!(ev.quote_fact(1, &tree(10)).is_some());
+        let (v, mut steps) = (tree(24), Vec::new());
+        for written in [false, true] {
+            let before = ev.budget.used();
+            assert!(if written { ev.quote(1, &v) } else { ev.quote_fact(1, &v) }.is_none());
+            steps.push(ev.budget.used() - before);
+        }
+        assert!(steps[0] <= steps[1] + steps[1] / 4, "{steps:?}");
+        // A bounded look goes no deeper here either.
+        let saved = ev.deepest.replace(ev.budget.depth.get() + 3);
+        assert!(ev.quote_fact(1, &tree(10)).is_none() && ev.quote_fact(1, &tree(1)).is_none());
+        ev.deepest.set(saved);
+    }
+
+    /// To look for the names of calls takes some times the steps of what is written, however the calls are nested.
+    #[test]
+    fn names_take_few_steps() {
+        crate::with_big_stack(|| {
+            let g = Globals::default();
+            let count = |env: &[V], tys: &[V], v: &V| {
+                let ev = writer(&g);
+                let t = ev.folding(env, tys, true, || ev.quote_max(1, v, usize::MAX)).expect("enough steps");
+                (ev.budget.used() as usize, t)
+            };
+            // 10,000 calls one in the other, each held once, next to a variable that is another call of the same function; and with one that is large.
+            let deep = |last: V| (0..10_000).fold(last, |v, _| call("f", &[&v]));
+            let v = deep(vvar(0));
+            let tys = [vglobal(I64), vglobal("T")];
+            let (plain, _) = count(&[vvar(0), vvar(1)], &tys, &v);
+            for x in [call("f", &[&vglobal("c")]), deep(vglobal("c"))] {
+                let (used, _) = count(&[vvar(0), x], &tys, &v);
+                assert!(used <= (1 + NAMING_MORE) * plain + NAMING, "{used} for {plain}");
+            }
+        });
+    }
+
     /// The tables are emptied between two questions, and a number that was given before is not given again.
     #[test]
     fn what_is_remembered_stays_small() {
@@ -806,6 +1288,15 @@ mod tests {
         // Another number, and the same call of another function.
         assert!(matches!(&*written(&made(&vvar(1), &x)), Term::App { .. }));
         assert!(matches!(&*written(&call("T.u", &[&x, &vvar(1), &one])), Term::App { .. }));
+        // Also when the tables are emptied between the two.
+        let both = ev.folding(&env, &tys, true, || {
+            let first = ev.quote(5, &made(&vvar(1), &one)).expect("enough steps");
+            let mut n = ev.numbers.borrow_mut();
+            *n = Numbers { last: n.last, round: n.round + 1, ..Numbers::default() };
+            drop(n);
+            [first, ev.quote(5, &made(&vvar(2), &one)).expect("enough steps")]
+        });
+        assert!(both.iter().all(|t| is(t, 1)));
         // A number stays a sum.
         assert!(matches!(&*written(&number), Term::App { .. }));
         // Outside of it, and where it is not for the solver, nothing is a name that is not the very value.

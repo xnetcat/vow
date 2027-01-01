@@ -3,8 +3,8 @@
 
 mod common;
 
-use common::terms::{gl, map_terms, rewrite};
-use vow_core::{Decl, Diag, Term};
+use common::terms::{children, gl, map_terms, rewrite, with_children};
+use vow_core::{Decl, Diag, Term, TermRef};
 use vow_kernel::Env;
 use vow_recheck::Rechecker;
 use vow_syntax::{parse_file, Globals, ParseOptions};
@@ -223,6 +223,146 @@ fn what_is_remembered_is_not_used_elsewhere() {
         ];
         for (i, (right, other)) in all.iter().enumerate() {
             pair(b, &format!("q{i}"), *right, other);
+        }
+    });
+}
+
+/// The functions of two records, of texts, floats, types and functions that the next pairs are about.
+const MORE: &str = "type P { p(x: i64, y: i64) }
+fn pick(b: Bool) -> i64 { match b { true => 1, false => 2 } }
+fn kcip(b: Bool) -> i64 { match b { true => 2, false => 1 } }
+fn rick(b: Bool) -> i64 { match b { false => 1, true => 2 } }
+type Ab { aa, bb, cc }
+fn is_aa(x: Ab) -> i64 { match x { aa => 1, _ => 2 } }
+fn is_bb(x: Ab) -> i64 { match x { bb => 1, _ => 2 } }
+";
+
+/// A function with the last of `{}` in the text, and the two others, filled in differently: with `this` everywhere, and with `this` and then `other`.
+/// Both checkers accept the first. The kernel refuses the second. The second checker refuses the term of the first with the last place as it
+/// is in the term of the function that has `other` everywhere. The two have the same length, so places in the text are the same.
+fn twins(both: &mut Both, name: &str, (params, lets, fact, goal): (&str, &str, &str, &str), [this, other]: [&str; 2]) {
+    assert_eq!(this.len(), other.len());
+    let text = |name: &str, early: &str, late: &str| {
+        let (lets, fact, goal) = (lets.replace("{}", early), fact.replace("{}", early), goal.replace("{}", late));
+        format!(
+            "fn {name}({params}) -> Unit {{ {lets}
+  if {fact} < 5 {{ ghost let goal: Eq(Bool, {goal} < 6, true) = auto; Unit.unit }} else {{ Unit.unit }}
+}}"
+        )
+    };
+    let [a, b] = [(this, "a"), (other, "b")].map(|(x, n)| {
+        let text = text(&format!("{name}{n}"), x, x);
+        let d = both.checked(&text).unwrap_or_else(|e| panic!("{text}\n{e:?}"));
+        both.second.add(&d).unwrap_or_else(|e| panic!("{text}\n{e:?}"));
+        d
+    });
+    let wrong = text(&format!("{name}w"), this, other);
+    let why = both.checked(&wrong).err().unwrap_or_else(|| panic!("the kernel accepts\n{wrong}"));
+    assert!(why.iter().all(|d| d.code == "E2035"), "{wrong}\n{why:?}");
+
+    let (Decl::Fn(mut a), Decl::Fn(b)) = (a, b) else { unreachable!("only functions are here") };
+    let places = mix(&a.body, &b.body, usize::MAX).1;
+    assert!(places > 1, "{wrong}");
+    a.body = mix(&a.body, &b.body, places).0;
+    let why = both.second.add(&renamed(Decl::Fn(a), &format!("{name}m"))).err();
+    let why = why.unwrap_or_else(|| panic!("the second checker accepts\n{wrong}"));
+    assert!(why.iter().all(|d| d.code == "E2631"), "{wrong}\n{why:?}");
+}
+
+/// `a` with the place number `at`, from 1, of those where `b` is another term as it is there; and how many places there are.
+fn mix(a: &TermRef, b: &TermRef, at: usize) -> (TermRef, usize) {
+    let text = |t: &TermRef| format!("{t:?}");
+    if text(a) == text(b) {
+        return (a.clone(), 0);
+    }
+    let (x, y) = (children(a), children(b));
+    if x.len() != y.len() || text(&with_children(a, y.clone())) != text(b) {
+        return (if at == 1 { b } else { a }.clone(), 1);
+    }
+    let mut places = 0;
+    let all = x.iter().zip(&y).map(|(x, y)| {
+        let (t, n) = mix(x, y, at.wrapping_sub(places));
+        places += n;
+        t
+    });
+    let all = all.collect();
+    (with_children(a, all), places)
+}
+
+/// For each part that a number has to depend on, a program that is right because two are the same, and one that is wrong because they differ there.
+#[test]
+fn what_differs_has_another_number() {
+    vow_kernel::with_big_stack(|| {
+        let both = &mut Both::new(MORE);
+        let f = "b: Bool, c: Bool, k: i64, m: i64, f: (p: P) -> i64";
+        let elim = "a: P, b: P, h: Eq(P, a, b), f: (p: P) -> i64, k: i64, m: i64";
+        let elims = "f(Eq.elim(P, a, b, fn(x: P, e: Eq(P, a, x)) => P, h, P.p({}, 1)))";
+        let all: &[((&str, &str, &str, &str), [&str; 2])] = &[
+            // The domain of a function type, and its result.
+            (("k: i64, s: (ghost T: Type, n: i64) -> i64", "", "s((x: {}) -> i64, k)", "s((x: {}) -> i64, k)"), ["i64 ", "Bool"]),
+            (("k: i64, s: (ghost T: Type, n: i64) -> i64", "", "s((x: i64) -> {}, k)", "s((x: i64) -> {}, k)"), ["i64 ", "Bool"]),
+            (("k: i64, s: (ghost T: Type, n: i64) -> i64", "", "s(({}x: i64) -> i64, k)", "s(({}x: i64) -> i64, k)"), ["      ", "ghost "]),
+            (("s: (ghost x: Str) -> i64", "", "s({})", "s({})"), ["\"ab\"", "\"ba\""]),
+            (("s: (x: f64) -> i64", "", "s({})", "s({})"), ["1.5", "2.5"]),
+            (("s: (x: f64) -> i64", "", "s({})", "s({})"), ["(0.0) ", "(-0.0)"]),
+            (("k: i64, s: (ghost T: Type(1), n: i64) -> i64", "", "s({}, k)", "s({}, k)"), ["Type", "Own "]),
+            ((elim, "", elims, elims), ["k", "m"]),
+            // Of a call that stops, the function, its argument, and the arm where it stops: behind a variable, and without one.
+            ((f, "", "f(P.p({}(b), 0))", "f(P.p({}(b), 0))"), ["pick", "kcip"]),
+            // The same results, of other arms.
+            ((f, "", "f(P.p({}(b), 0))", "f(P.p({}(b), 0))"), ["pick", "rick"]),
+            ((f, "let w = P.p({}(b), 0);", "f(w)", "f(P.p({}(b), 0))"), ["pick", "kcip"]),
+            ((f, "let w = P.p(pick({}), 0);", "f(w)", "f(P.p(pick({}), 0))"), ["b", "c"]),
+            (("x: Ab, f: (p: P) -> i64", "", "f(P.p({}(x), 0))", "f(P.p({}(x), 0))"), ["is_aa", "is_bb"]),
+            (("x: Ab, f: (p: P) -> i64", "let w = P.p({}(x), 0);", "f(w)", "f(P.p({}(x), 0))"), ["is_aa", "is_bb"]),
+        ];
+        for (i, (text, two)) in all.iter().enumerate() {
+            twins(both, &format!("r{i}"), *text, *two);
+        }
+    });
+}
+
+/// Values that are large when they are written out, `levels` tests one in the other.
+fn large(levels: usize) -> String {
+    let mut all = String::from(
+        "type P { p(x: i64, y: i64) }
+fn rec(n: i64) -> i64 decreases n { if n <= 0 { 0 } else { rec(n - 1) + 1 } }
+fn half(n: i64) -> i64 decreases n { if n <= 1 { 0 } else { half(n - 2) + 1 } }
+fn w0(n: i64, a: i64) -> i64 { a }
+",
+    );
+    for i in 1..=levels {
+        let before = format!("w{}(n, a)", i - 1);
+        all += &format!("fn w{i}(n: i64, a: i64) -> i64 {{ if rec(n) < {i} {{ {before} }} else {{ {before} +% 1 }} }}\n");
+    }
+    all
+}
+
+/// A fact that is too large to be written is left out after the steps of one fact, and the others prove the goal. It has few different parts.
+#[test]
+fn a_large_fact_leaves_steps_for_the_others() {
+    vow_kernel::with_big_stack(|| {
+        let mut both = Both::new(&large(24));
+        let goal = "0 <= half(n) && (n < 0 || half(n) <= n) { auto }";
+        for (i, h) in ["f(P.p(w20(m, a), 1)) < 5", "f(P.p(w24(m, a), 1)) < 5", "w24(m, a) < 5"].iter().enumerate() {
+            let text = format!("fn t{i}(n: i64, f: (p: P) -> i64, m: i64, a: i64, ghost h: {h}) -> {goal}");
+            let d = both.checked(&text).unwrap_or_else(|e| panic!("{text}\n{e:?}"));
+            both.second.add(&d).unwrap_or_else(|e| panic!("{text}\n{e:?}"));
+        }
+    });
+}
+
+/// A comparison that is the value of a variable is still one that the solver reads.
+#[test]
+fn a_comparison_stays_one() {
+    vow_kernel::with_big_stack(|| {
+        let mut both = Both::new(&large(9));
+        for (i, x) in ["w9(m, a)", "half(m)"].iter().enumerate() {
+            let text = format!(
+                "fn t{i}(i: i64, m: i64, a: i64, ghost h: i < {x}) -> i64 {{ let c = i < {x}; ghost let g: i <= {x} = auto; if c {{ 1 }} else {{ 2 }} }}"
+            );
+            let d = both.checked(&text).unwrap_or_else(|e| panic!("{text}\n{e:?}"));
+            both.second.add(&d).unwrap_or_else(|e| panic!("{text}\n{e:?}"));
         }
     });
 }
