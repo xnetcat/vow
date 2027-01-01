@@ -125,6 +125,8 @@ fn tt.Tree.falls(
       && tt.Tree.falls(y, me, n, on, ps, 0, false, false),
     refl(a, x) => tt.Tree.falls(a, me, n, on, ps, 0, false, false)
       && tt.Tree.falls(x, me, n, on, ps, 0, false, false),
+    round(z, a, x) => tt.Tree.falls(a, me, n, on, ps, 0, false, false)
+      && tt.Tree.falls(x, me, n, on, ps, 0, false, false),
     elim(a, x, y, p, e, d) => tt.Tree.falls(a, me, n, on, ps, 0, false, false)
       && tt.Tree.falls(x, me, n, on, ps, 0, false, false)
       && tt.Tree.falls(y, me, n, on, ps, 0, false, false)
@@ -212,6 +214,11 @@ fn tt.Tree.falls_is(
       auto
     },
     refl(a, x) => {
+      ghost let _ = tt.Tree.falls_is(a, me, n, on, ps, qs, 0, false, false, false, auto);
+      ghost let _ = tt.Tree.falls_is(x, me, n, on, ps, qs, 0, false, false, false, auto);
+      auto
+    },
+    round(z, a, x) => {
       ghost let _ = tt.Tree.falls_is(a, me, n, on, ps, qs, 0, false, false, false, auto);
       ghost let _ = tt.Tree.falls_is(x, me, n, on, ps, qs, 0, false, false, false, auto);
       auto
@@ -345,6 +352,7 @@ fn tt.Entry.due(ref d: tt.Entry, due: i64) -> i64 {
     falls(_, _, _, _) => 0,
     unfold(_, _) => 0,
     prim(_, _) => 0,
+    acts(_, _, _, _, _) => 0,
     _ => if 0 < due { due - 1 } else { 0 },
   }
 }
@@ -491,11 +499,12 @@ fn tt.Env.makes(
     match ty {
       pi(k, a, b) => match tt.Env.kind(depth - 1, e, g, a) {
         no(g, why, at) => tt.Made.no(g, why, auto),
-        yes(g, r1, w1, at, is1, ok1) => if !tt.Tree.fits(k, r1) {
+        yes(g, r1, w1, at, is1, ok1) => if !tt.Tree.fits(k, r1) || tt.Tree.is_effect(a) {
           tt.Tree.free(r1);
           tt.Made.no(g, tt.No.wrong, auto)
         } else {
           ghost let _ = tt.Tree.fits_is(k, r1);
+          ghost let _ = tt.Tree.is_effect_is(a);
           ghost let _ = tt.Tree.clone_is(a);
           ghost let _ = tt.Tree.level_is(r1);
           ghost let _ = tt.Tree.level_is(dty);
@@ -588,6 +597,7 @@ fn tt.Env.makes(
 fn tt.with_on(d: tt.Def, on: i64) -> tt.Def {
   match d {
     fun(ty, b, n, _) => tt.Def.fun(ty, b, n, on),
+    acts(ty, b, n, _, ends) => tt.Def.acts(ty, b, n, on, ends),
     _ => d,
   }
 }
@@ -604,7 +614,7 @@ type tt.Judged(l: tt.Defs, d: tt.Def) : Own {
 }
 
 fn tt.Env.leave_out(e: tt.Env, d: tt.Entry, why: tt.No) -> tt.Judged(e.l, tt.def_of(d))
-  where 30 <= vec.len(e.v), vec.len(e.v) < 1000000000 {
+  where 31 <= vec.len(e.v), vec.len(e.v) < 1000000000 {
   ghost let l = e.l;
   ghost let size = e.size;
   ghost let w = tt.Proof.proof(tt.Term.done, tt.Why.done, tt.Why.done);
@@ -693,10 +703,11 @@ fn tt.Env.blind(ref e: tt.Env, ref t: tt.Tree) -> tt.Blind {
       tt.Blind.or(tt.Env.blind(e, a), tt.Env.blind(e, x)), tt.Env.blind(e, y)
     ),
     refl(a, x) => tt.Blind.or(tt.Env.blind(e, a), tt.Env.blind(e, x)),
+    round(_, _, b) => tt.Env.blind(e, b),
     elim(_, _, _, _, h, d) => tt.Blind.or(tt.Env.blind(e, h), tt.Env.blind(e, d)),
     case(_, _, s, _, _, arms) => tt.Blind.or(tt.Env.blind(e, s), tt.Env.blind(e, arms)),
     arm(_, _, _, b, rest) => tt.Blind.or(tt.Env.blind(e, b), tt.Env.blind(e, rest)),
-    alien(what) => tt.Blind.some(tt.No.alien(what)),
+    alien(what) => tt.Blind.some(tt.No.unknown(what)),
     unsaid(at) => {
       let form = Str.at(e.text, at.at);
       if form == 1 || form == 3 { tt.Blind.none } else { tt.Blind.some(tt.No.alien(15)) }
@@ -786,7 +797,7 @@ fn tt.fun_stands(
   ghost is1: Eq(tt.Defs, l1, tt.Defs.more(tt.Def.given(ty, tt.Body.some(n)), l)),
   ghost is2: Eq(i64, me, tt.size(l))
 ) -> tt.next(l, tt.Def.fun(ty, b, n, on), tt.Proof.proof(s, p, q))
-  where 30 <= tt.size(l), tt.size(l) < tt.most(), tt.due(l) <= 0, tt.is_sort(s), tt.fine(ty, 0),
+  where 31 <= tt.size(l), tt.size(l) < tt.most(), tt.due(l) <= 0, tt.is_sort(s), tt.fine(ty, 0),
     tt.fine(tt.closed(ty, b, n), 0), tt.holds(l, p, true, tt.Scope.empty, tt.Claim.has(ty, s)),
     n <= tt.pis(ty), tt.holds(l1, q, false, tt.Scope.empty, tt.Claim.has(tt.closed(ty, b, n), ty)),
     tt.owned_well(l1, tt.closed(ty, b, n), ty, n, n) == tt.Sure.yes, tt.ends(b, me, n, on) {
@@ -797,11 +808,219 @@ fn tt.fun_stands(
 fn tt.Tree.falls_on(ref b: tt.Tree, me: i64, n: i64) -> i64 {
   if tt.Tree.ends(b, me, n, -1) || n < 0 { -1 } else { tt.Tree.recurses_on(b, me, n, 0) }
 }
+// The same at run time.
+fn tt.Entry.ends(ref d: tt.Entry) -> Bool {
+  match d {
+    given(_, b) => match b {
+      acts(_, ends) => ends,
+      _ => true,
+    },
+    acts(_, _, _, _, ends) => ends,
+    _ => true,
+  }
+}
+fn tt.Entry.ends_is(ref d: tt.Entry) -> Eq(Bool, tt.Entry.ends(d), tt.Def.ends(tt.def_of(d))) {
+  match d {
+    given(_, b) => match b {
+      acts(_, _) => auto,
+      _ => auto,
+    },
+    _ => auto,
+  }
+}
+fn tt.Env.all_end(ref e: tt.Env, ref t: tt.Tree, me: i64) -> Bool {
+  match t {
+    glob(m) => m == me || (0 <= m && m < vec.len(e.v) && tt.Entry.ends(e.v[m])),
+    pi(_, a, b) => tt.Env.all_end(e, a, me) && tt.Env.all_end(e, b, me),
+    lam(_, a, b) => tt.Env.all_end(e, a, me) && tt.Env.all_end(e, b, me),
+    app(f, x) => tt.Env.all_end(e, f, me) && tt.Env.all_end(e, x, me),
+    def(_, a, v, b) => tt.Env.all_end(e, a, me) && tt.Env.all_end(e, v, me)
+      && tt.Env.all_end(e, b, me),
+    eqn(a, x, y) => tt.Env.all_end(e, a, me) && tt.Env.all_end(e, x, me)
+      && tt.Env.all_end(e, y, me),
+    refl(a, x) => tt.Env.all_end(e, a, me) && tt.Env.all_end(e, x, me),
+    elim(a, x, y, p, h, d) => tt.Env.all_end(e, a, me) && tt.Env.all_end(e, x, me)
+      && tt.Env.all_end(e, y, me) && tt.Env.all_end(e, p, me) && tt.Env.all_end(e, h, me)
+      && tt.Env.all_end(e, d, me),
+    case(_, _, s, a, p, arms) => tt.Env.all_end(e, s, me) && tt.Env.all_end(e, a, me)
+      && tt.Env.all_end(e, p, me) && tt.Env.all_end(e, arms, me),
+    arm(_, _, _, b, rest) => tt.Env.all_end(e, b, me) && tt.Env.all_end(e, rest, me),
+    round(_, _, _) => false,
+    _ => true,
+  }
+}
+fn tt.Env.all_end_is(ref e: tt.Env, ref t: tt.Tree, me: i64) -> tt.all_end(e.l, tt.of(t), me)
+  where tt.Env.all_end(e, t, me) {
+  match t {
+    glob(m) => if m == me {
+      auto
+    } else {
+      ghost let _ = e.same(m, auto, auto);
+      ghost let _ = tt.Entry.ends_is(e.v[m]);
+      auto
+    },
+    pi(_, a, b) => {
+      ghost let _ = tt.Env.all_end_is(e, a, me);
+      ghost let _ = tt.Env.all_end_is(e, b, me);
+      auto
+    },
+    lam(_, a, b) => {
+      ghost let _ = tt.Env.all_end_is(e, a, me);
+      ghost let _ = tt.Env.all_end_is(e, b, me);
+      auto
+    },
+    app(f, x) => {
+      ghost let _ = tt.Env.all_end_is(e, f, me);
+      ghost let _ = tt.Env.all_end_is(e, x, me);
+      auto
+    },
+    def(_, a, v, b) => {
+      ghost let _ = tt.Env.all_end_is(e, a, me);
+      ghost let _ = tt.Env.all_end_is(e, v, me);
+      ghost let _ = tt.Env.all_end_is(e, b, me);
+      auto
+    },
+    eqn(a, x, y) => {
+      ghost let _ = tt.Env.all_end_is(e, a, me);
+      ghost let _ = tt.Env.all_end_is(e, x, me);
+      ghost let _ = tt.Env.all_end_is(e, y, me);
+      auto
+    },
+    refl(a, x) => {
+      ghost let _ = tt.Env.all_end_is(e, a, me);
+      ghost let _ = tt.Env.all_end_is(e, x, me);
+      auto
+    },
+    elim(a, x, y, p, h, d) => {
+      ghost let _ = tt.Env.all_end_is(e, a, me);
+      ghost let _ = tt.Env.all_end_is(e, x, me);
+      ghost let _ = tt.Env.all_end_is(e, y, me);
+      ghost let _ = tt.Env.all_end_is(e, p, me);
+      ghost let _ = tt.Env.all_end_is(e, h, me);
+      ghost let _ = tt.Env.all_end_is(e, d, me);
+      auto
+    },
+    case(_, _, s, a, p, arms) => {
+      ghost let _ = tt.Env.all_end_is(e, s, me);
+      ghost let _ = tt.Env.all_end_is(e, a, me);
+      ghost let _ = tt.Env.all_end_is(e, p, me);
+      ghost let _ = tt.Env.all_end_is(e, arms, me);
+      auto
+    },
+    arm(_, _, _, b, rest) => {
+      ghost let _ = tt.Env.all_end_is(e, b, me);
+      ghost let _ = tt.Env.all_end_is(e, rest, me);
+      auto
+    },
+    _ => auto,
+  }
+}
+fn tt.acts_stands(
+  l: tt.Defs, l1: tt.Defs, ty: tt.Term, b: tt.Term, n: i64, on: i64, ends: Bool, s: tt.Term,
+  p: tt.Why, q: tt.Why, me: i64,
+  ghost is1: Eq(tt.Defs, l1, tt.Defs.more(tt.Def.given(ty, tt.Body.acts(n, ends)), l)),
+  ghost is2: Eq(i64, me, tt.size(l)),
+  ghost stop: Eq(Bool, !ends || tt.all_end(l, b, me) && tt.ends(b, me, n, on), true)
+) -> tt.next(l, tt.Def.acts(ty, b, n, on, ends), tt.Proof.proof(s, p, q))
+  where 31 <= tt.size(l), tt.size(l) < tt.most(), tt.due(l) <= 0, tt.is_sort(s), tt.fine(ty, 0),
+    tt.fine(tt.closed(ty, b, n), 0), tt.holds(l, p, true, tt.Scope.empty, tt.Claim.has(ty, s)),
+    0 <= n, n <= tt.pis(ty), tt.is_effect(tt.after(ty, n)),
+    tt.holds(l1, q, false, tt.Scope.empty, tt.Claim.has(tt.closed(ty, b, n), ty)),
+    tt.owned_well(l1, tt.closed(ty, b, n), ty, n, n) == tt.Sure.yes {
+  if ends {
+    ghost let all: Eq(Bool, tt.all_end(l, b, tt.size(l)), true) = auto;
+    ghost let own: Eq(Bool, tt.ends(b, tt.size(l), n, on), true) = auto;
+    auto
+  } else {
+    auto
+  }
+}
+// Whether the `proc` number `me` with this body ends, if it says so.
+fn tt.Env.stops(ref e: tt.Env, ref b: tt.Tree, me: i64, n: i64, on: i64, ends: Bool) -> Bool {
+  !ends || tt.Env.all_end(e, b, me) && tt.Tree.ends(b, me, n, on)
+}
+fn tt.Env.stops_is(
+  ref e: tt.Env, ref b: tt.Tree, me: i64, n: i64, on: i64, ends: Bool
+) -> Eq(Bool, !ends || tt.all_end(e.l, tt.of(b), me) && tt.ends(tt.of(b), me, n, on), true)
+  where tt.Env.stops(e, b, me, n, on, ends) {
+  if ends {
+    ghost let _ = tt.Env.all_end_is(e, b, me);
+    ghost let _ = tt.Tree.ends_is(b, me, n, on);
+    auto
+  } else {
+    auto
+  }
+}
+// The `proc` `(ty) => b` after the declarations in `e`.
+fn tt.Env.judge_acts(
+  e: tt.Env, ty: tt.Tree, b: tt.Tree, n: i64, on0: i64, ends: Bool
+) -> tt.Judged(e.l, tt.Def.acts(tt.of(ty), tt.of(b), n, on0, ends))
+  where 31 <= vec.len(e.v), vec.len(e.v) < 1000000000 {
+  ghost let l = e.l;
+  ghost let size = e.size;
+  ghost let due_is = e.due_is;
+  let me = vec.len(e.v);
+  let on = if ends { tt.Tree.falls_on(b, me, n) } else { -1 };
+  let stops = tt.Env.stops(e, b, me, n, on, ends);
+  ghost let stop: (ghost ok: Eq(Bool, stops, true))
+    -> Eq(Bool, !ends || tt.all_end(l, tt.of(b), me) && tt.ends(tt.of(b), me, n, on), true) = fn(
+      ghost ok
+    ) => tt.Env.stops_is(e, b, me, n, on, ends);
+  ghost let _ = tt.Tree.pis_is(ty);
+  ghost let _ = tt.Tree.after_is(ty, n);
+  ghost let _ = tt.Tree.is_effect_is(tt.Tree.after(ty, n));
+  if 0 < e.due || n < 0 || tt.Tree.pis(ty) < n || !tt.Tree.is_effect(tt.Tree.after(ty, n)) {
+    tt.Env.leave_out(e, tt.Entry.acts(ty, b, n, on0, ends), tt.No.wrong)
+  } else {
+    match tt.Env.typing(e, ty) {
+      no(why) => tt.Env.leave_out(e, tt.Entry.acts(ty, b, n, on0, ends), why),
+      yes(s, p, is, fine, ok) => {
+        ghost let _ = tt.Tree.clone_is(ty);
+        match tt.Env.push(
+          e, tt.Entry.given(tt.Tree.clone(ty), tt.Body.acts(n, ends)), tt.Proof.proof(s, p, p), auto
+        ) {
+          grown(e1, is1) => {
+            ghost let size1 = e1.size;
+            let t = tt.Tree.closed(ty, b, n);
+            ghost let _ = tt.Tree.closed_is(ty, b, n);
+            let r = tt.Env.obeys(e1, t, ty, ty, n, n);
+            tt.Tree.free(t);
+            match r {
+              no(why) => {
+                tt.Tree.free(ty);
+                tt.Tree.free(b);
+                tt.Judged.open(e1, why, auto)
+              },
+              yes(q, fine2, okq, own) => if !stops {
+                tt.Tree.free(ty);
+                tt.Tree.free(b);
+                tt.Judged.open(e1, tt.No.goes_on, auto)
+              } else if 0 < vec.len(e1.v) {
+                ghost let ok3 = tt.acts_stands(
+                  l, e1.l, tt.of(ty), tt.of(b), n, on, ends, s, p, q, me, auto, auto, stop(auto)
+                );
+                match tt.Env.put(
+                  e1, tt.Entry.acts(ty, b, n, on, ends), l,
+                  tt.Def.given(tt.of(ty), tt.Body.acts(n, ends)), auto, tt.Proof.proof(s, p, q),
+                  ok3, 0, auto
+                ) { grown(e2, is2) => tt.Judged.right(e2, on, auto) }
+              } else {
+                tt.Tree.free(ty);
+                tt.Tree.free(b);
+                tt.Judged.open(e1, tt.No.wrong, auto)
+              },
+            }
+          },
+        }
+      },
+    }
+  }
+}
 // The function `(ty) => b` after the declarations in `e`.
 fn tt.Env.judge_fun(
   e: tt.Env, ty: tt.Tree, b: tt.Tree, n: i64, on0: i64
 ) -> tt.Judged(e.l, tt.Def.fun(tt.of(ty), tt.of(b), n, on0))
-  where 30 <= vec.len(e.v), vec.len(e.v) < 1000000000 {
+  where 31 <= vec.len(e.v), vec.len(e.v) < 1000000000 {
   ghost let l = e.l;
   ghost let size = e.size;
   ghost let due_is = e.due_is;
@@ -873,7 +1092,7 @@ fn tt.Env.judge_fun(
 fn tt.Env.judge_data(
   e: tt.Env, ty: tt.Tree, n: i64, m: i64
 ) -> tt.Judged(e.l, tt.Def.data(tt.of(ty), n, m))
-  where 30 <= vec.len(e.v), vec.len(e.v) < 1000000000 {
+  where 31 <= vec.len(e.v), vec.len(e.v) < 1000000000 {
   ghost let l = e.l;
   ghost let size = e.size;
   ghost let _ = tt.Tree.pis_is(ty);
@@ -934,7 +1153,7 @@ fn tt.Env.ctor_fine(ref e: tt.Env, ref ty: tt.Tree, of: i64, n: i64, m: i64) -> 
 fn tt.Env.judge_given(
   e: tt.Env, ty: tt.Tree, b: tt.Body
 ) -> tt.Judged(e.l, tt.Def.given(tt.of(ty), b))
-  where 30 <= vec.len(e.v), vec.len(e.v) < 1000000000 {
+  where 31 <= vec.len(e.v), vec.len(e.v) < 1000000000 {
   ghost let l = e.l;
   ghost let size = e.size;
   match tt.Env.typing(e, ty) {
@@ -947,7 +1166,7 @@ fn tt.Env.judge_given(
 fn tt.Env.judge_ctor(
   e: tt.Env, ty: tt.Tree, of: i64, n: i64, m: i64
 ) -> tt.Judged(e.l, tt.Def.ctor(tt.of(ty), of, n, m))
-  where 30 <= vec.len(e.v), vec.len(e.v) < 1000000000 {
+  where 31 <= vec.len(e.v), vec.len(e.v) < 1000000000 {
   ghost let l = e.l;
   ghost let size = e.size;
   match tt.Env.ctor_fine(e, ty, of, n, m) {
@@ -968,7 +1187,7 @@ fn tt.falls_stands(
   ghost it: Eq(tt.Term, t, tt.closed(ty, tt.Term.lam(tt.Mark.many, tt.itself_as(ty, n, m), b), n)),
   ghost ih: Eq(tt.Term, h, tt.handed(ty, n, tt.itself_as(ty, n, m)))
 ) -> tt.next(l, tt.Def.falls(ty, b, n, m), tt.Proof.proof(s, p, q))
-  where 30 <= tt.size(l), tt.size(l) < tt.most(), tt.due(l) <= 0, tt.is_sort(s), tt.fine(ty, 0),
+  where 31 <= tt.size(l), tt.size(l) < tt.most(), tt.due(l) <= 0, tt.is_sort(s), tt.fine(ty, 0),
     tt.fine(t, 0), tt.holds(l, p, true, tt.Scope.empty, tt.Claim.has(ty, s)), 0 <= n,
     n <= tt.pis(ty), tt.holds(l, q, false, tt.Scope.empty, tt.Claim.has(t, h)),
     tt.owned_well(l, t, ty, n, n + 1) == tt.Sure.yes {
@@ -978,7 +1197,7 @@ fn tt.falls_stands(
 fn tt.Env.judge_falls(
   e: tt.Env, ty: tt.Tree, b: tt.Tree, n: i64, m: tt.Tree
 ) -> tt.Judged(e.l, tt.Def.falls(tt.of(ty), tt.of(b), n, tt.of(m)))
-  where 30 <= vec.len(e.v), vec.len(e.v) < 1000000000 {
+  where 31 <= vec.len(e.v), vec.len(e.v) < 1000000000 {
   ghost let l = e.l;
   ghost let size = e.size;
   ghost let due_is = e.due_is;
@@ -1060,7 +1279,7 @@ fn tt.Env.unfold_fine(ref e: tt.Env, ref ty: tt.Tree, of: i64) -> tt.Fine(
 fn tt.Env.judge_unfold(
   e: tt.Env, ty: tt.Tree, of: i64
 ) -> tt.Judged(e.l, tt.Def.unfold(tt.of(ty), of))
-  where 30 <= vec.len(e.v), vec.len(e.v) < 1000000000 {
+  where 31 <= vec.len(e.v), vec.len(e.v) < 1000000000 {
   ghost let l = e.l;
   ghost let size = e.size;
   ghost let due_is = e.due_is;
@@ -1082,9 +1301,10 @@ fn tt.Env.judge_unfold(
 
 // Whether `d` may be the next declaration.
 fn tt.Env.judge(e: tt.Env, d: tt.Entry) -> tt.Judged(e.l, tt.def_of(d))
-  where 30 <= vec.len(e.v), vec.len(e.v) < 1000000000 {
+  where 31 <= vec.len(e.v), vec.len(e.v) < 1000000000 {
   match d {
     fun(ty, b, n, on) => tt.Env.judge_fun(e, ty, b, n, on),
+    acts(ty, b, n, on, ends) => tt.Env.judge_acts(e, ty, b, n, on, ends),
     falls(ty, b, n, m) => tt.Env.judge_falls(e, ty, b, n, m),
     unfold(ty, of) => tt.Env.judge_unfold(e, ty, of),
     data(ty, n, m) => tt.Env.judge_data(e, ty, n, m),
@@ -1125,6 +1345,11 @@ fn tt.Def.eq_refl(d: tt.Def) -> tt.Def.eq(d, d) {
     },
     data(ty, _, _) => {
       ghost let _ = tt.Term.eq_refl(ty);
+      auto
+    },
+    acts(ty, b, _, _, _) => {
+      ghost let _ = tt.Term.eq_refl(ty);
+      ghost let _ = tt.Term.eq_refl(b);
       auto
     },
     ctor(ty, _, _, _) => {
@@ -1184,6 +1409,8 @@ fn tt.Entry.first(n: i64) -> tt.Entry {
     tt.Entry.ctor(tt.Tree.glob(4), 4, 0, 0)
   } else if n == 24 {
     tt.Entry.given(tt.Tree.pi(tt.Mark.many, tt.Tree.glob(0), tt.Tree.glob(0)), tt.Body.none)
+  } else if n == 30 {
+    tt.Entry.given(tt.Tree.pi(tt.Mark.many, tt.Tree.own, tt.Tree.sort(0)), tt.Body.type_)
   } else {
     tt.Entry.prim(n - 5, tt.Tree.prim(n - 5))
   }
@@ -1203,6 +1430,8 @@ fn tt.Entry.first_is(n: i64) -> tt.Def.eq(tt.def_of(tt.Entry.first(n)), tt.first
     auto
   } else if n == 24 {
     auto
+  } else if n == 30 {
+    auto
   } else {
     auto
   }
@@ -1218,9 +1447,9 @@ fn tt.Env.none(text: Str) -> tt.Env {
     vec.new(tt.Entry), tt.Defs.none, auto, tt.none_same, tt.Proofs.none, auto, 0, auto, text
   )
 }
-// A program of the first 30 declarations.
+// A program of the first 31 declarations.
 fn tt.Env.fill(e: tt.Env, left: i64) -> tt.Env decreases left {
-  if left <= 0 || 30 <= vec.len(e.v) {
+  if left <= 0 || 31 <= vec.len(e.v) {
     e
   } else {
     let n = vec.len(e.v);
@@ -1231,4 +1460,4 @@ fn tt.Env.fill(e: tt.Env, left: i64) -> tt.Env decreases left {
     ) { grown(e, is) => tt.Env.fill(e, left - 1) }
   }
 }
-fn tt.Env.start(text: Str) -> tt.Env { tt.Env.fill(tt.Env.none(text), 30) }
+fn tt.Env.start(text: Str) -> tt.Env { tt.Env.fill(tt.Env.none(text), 31) }

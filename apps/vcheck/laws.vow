@@ -12,6 +12,7 @@ fn tt.inside(t: tt.Term, n: i64, most: i64) -> Bool {
     def(_, a, v, b) => tt.inside(a, n, most) && tt.inside(v, n, most) && tt.inside(b, n + 1, most),
     eqn(a, x, y) => tt.inside(a, n, most) && tt.inside(x, n, most) && tt.inside(y, n, most),
     refl(a, x) => tt.inside(a, n, most) && tt.inside(x, n, most),
+    round(z, a, x) => tt.inside(a, n, most) && tt.inside(x, n, most),
     elim(a, x, y, p, h, d) => tt.inside(a, n, most) && tt.inside(x, n, most)
       && tt.inside(y, n, most) && tt.inside(p, n, most) && tt.inside(h, n, most)
       && tt.inside(d, n, most),
@@ -59,6 +60,11 @@ fn tt.shift_none(t: tt.Term, from: i64) -> Eq(tt.Term, tt.shift(t, 0, from), t) 
       auto
     },
     refl(a, x) => {
+      ghost let _ = tt.shift_none(a, from);
+      ghost let _ = tt.shift_none(x, from);
+      auto
+    },
+    round(z, a, x) => {
       ghost let _ = tt.shift_none(a, from);
       ghost let _ = tt.shift_none(x, from);
       auto
@@ -134,6 +140,11 @@ fn tt.shift_twice(
       ghost let _ = tt.shift_twice(x, a1, b1, from, n, most);
       auto
     },
+    round(z, a, x) => {
+      ghost let _ = tt.shift_twice(a, a1, b1, from, n, most);
+      ghost let _ = tt.shift_twice(x, a1, b1, from, n, most);
+      auto
+    },
     elim(a, x, y, p, h, d) => {
       ghost let _ = tt.shift_twice(a, a1, b1, from, n, most);
       ghost let _ = tt.shift_twice(x, a1, b1, from, n, most);
@@ -205,6 +216,11 @@ fn tt.open_shift(
       ghost let _ = tt.open_shift(x, s, n, at, all, most);
       auto
     },
+    round(z, a, x) => {
+      ghost let _ = tt.open_shift(a, s, n, at, all, most);
+      ghost let _ = tt.open_shift(x, s, n, at, all, most);
+      auto
+    },
     elim(a, x, y, p, h, d) => {
       ghost let _ = tt.open_shift(a, s, n, at, all, most);
       ghost let _ = tt.open_shift(x, s, n, at, all, most);
@@ -272,6 +288,11 @@ fn tt.shift_inside(
       auto
     },
     refl(a, x) => {
+      ghost let _ = tt.shift_inside(a, by, from, n, most);
+      ghost let _ = tt.shift_inside(x, by, from, n, most);
+      auto
+    },
+    round(z, a, x) => {
       ghost let _ = tt.shift_inside(a, by, from, n, most);
       ghost let _ = tt.shift_inside(x, by, from, n, most);
       auto
@@ -628,7 +649,7 @@ fn tt.apart(
 
 // The first declarations of a right program are what they always are.
 fn tt.first_stay(l: tt.Defs, ws: tt.Proofs, n: i64) -> tt.Def.eq(tt.find(l, n), tt.first(n))
-  where tt.right(l, ws), 0 <= n, n < 30, n < tt.size(l) {
+  where tt.right(l, ws), 0 <= n, n < 31, n < tt.size(l) {
   match l {
     none => auto,
     more(d, rest) => match ws {
@@ -646,7 +667,7 @@ fn tt.first_stay(l: tt.Defs, ws: tt.Proofs, n: i64) -> tt.Def.eq(tt.find(l, n), 
 fn tt.true_is_not_false(
   l: tt.Defs, ws: tt.Proofs, q: tt.Same, g: tt.Scope
 ) -> !tt.equal(l, q, g, tt.truth(true), tt.truth(false))
-  where tt.right(l, ws), 30 <= tt.size(l) {
+  where tt.right(l, ws), 31 <= tt.size(l) {
   if tt.equal(l, q, g, tt.truth(true), tt.truth(false)) {
     ghost let _ = tt.apart(l, q, g, tt.truth(true), tt.truth(false));
     ghost let _ = tt.first_stay(l, ws, 2);
@@ -711,7 +732,7 @@ fn tt.one_conv(
   l, q, g, tt.Term.eqn(tt.bool(), tt.truth(true), tt.truth(true)),
   tt.Term.eqn(tt.bool(), tt.truth(true), tt.truth(false))
 )
-  where tt.right(l, ws), 30 <= tt.size(l) {
+  where tt.right(l, ws), 31 <= tt.size(l) {
   if tt.equal(
     l, q, g, tt.Term.eqn(tt.bool(), tt.truth(true), tt.truth(true)),
     tt.Term.eqn(tt.bool(), tt.truth(true), tt.truth(false))
@@ -740,7 +761,7 @@ fn tt.due_is(
   l: tt.Defs, ws: tt.Proofs, n: i64, ty: tt.Term, k: i64, m: i64,
   ghost at: Eq(tt.Def, tt.find(l, n), tt.Def.data(ty, k, m))
 ) -> Eq(i64, tt.due(l), n + m + 1 - tt.size(l))
-  where tt.right(l, ws), 30 <= n, n < tt.size(l), tt.size(l) <= n + m, m < tt.most(),
+  where tt.right(l, ws), 31 <= n, n < tt.size(l), tt.size(l) <= n + m, m < tt.most(),
     tt.size(l) <= tt.most() {
   match l {
     none => auto,
@@ -760,7 +781,7 @@ fn tt.only_constructors(
   l: tt.Defs, ws: tt.Proofs, n: i64, ty: tt.Term, k: i64, m: i64, i: i64,
   ghost at: Eq(tt.Def, tt.find(l, n), tt.Def.data(ty, k, m))
 ) -> tt.Def.fills(tt.find(l, i))
-  where tt.right(l, ws), 30 <= n, n < i, i <= n + m, m < tt.most(), i < tt.size(l),
+  where tt.right(l, ws), 31 <= n, n < i, i <= n + m, m < tt.most(), i < tt.size(l),
     tt.size(l) <= tt.most() {
   match l {
     none => auto,

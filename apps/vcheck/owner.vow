@@ -97,6 +97,7 @@ fn tt.Entry.says(ref d: tt.Entry) -> ref tt.Tree {
     unfold(ty, _) => ty,
     data(ty, _, _) => ty,
     ctor(ty, _, _, _) => ty,
+    acts(ty, _, _, _, _) => ty,
   }
 }
 fn tt.Entry.says_is(ref d: tt.Entry, ghost u: tt.Def, ghost is: Eq(tt.Def, tt.def_of(d), u)) -> Eq(
@@ -230,11 +231,12 @@ fn tt.Tree.of_field_is(ref a: tt.Tree) -> Eq(
 
 // ----- Types -----
 
-fn tt.Env.callee(ref e: tt.Env, ref g: tt.Near, ref f: tt.Tree) -> ref(e, g) tt.Tree {
+fn tt.Env.callee(ref e: tt.Env, ref g: tt.Near, ref f: tt.Tree) -> ref(e, g, f) tt.Tree {
   match f {
     app(h, _) => tt.Env.callee(e, g, h),
     glob(n) => tt.Entry.says(tt.Env.at(e, n)),
     var(i) => tt.Near.kind(g, i),
+    round(_, a, _) => a,
     _ => tt.Tree.done,
   }
 }
@@ -903,6 +905,24 @@ fn tt.Near.bare_from(
     nothing => tt.Truly.is(false, auto),
   }
 }
+// What a call of the type `t` gives.
+fn tt.Tree.gain(ref t: tt.Tree) -> ref tt.Tree {
+  match t {
+    app(f, a) => match f {
+      glob(n) => if n == 30 { a } else { t },
+      _ => t,
+    },
+    _ => t,
+  }
+}
+fn tt.Tree.gain_is(ref t: tt.Tree, ghost u: tt.Term, ghost is: Eq(tt.Term, tt.of(t), u)) -> Eq(
+  tt.Term, tt.of(tt.Tree.gain(t)), tt.gain(u)
+) {
+  match t {
+    app(f, _) => match f { _ => auto },
+    _ => auto,
+  }
+}
 fn tt.Near.gives_bare(
   ref g: tt.Near, ref f: tt.Tree, ref ty: tt.Tree, ghost s: tt.Around, ghost u: tt.Term,
   ghost is: Eq(tt.Around, tt.around(g), s), ghost isu: Eq(tt.Term, tt.of(ty), u)
@@ -914,14 +934,15 @@ fn tt.Near.gives_bare(
   let n = tt.Tree.pis(ty);
   let m = tt.Tree.count(f);
   let k = tt.Tree.front(f);
-  ghost let isa: Eq(tt.Term, tt.of(tt.Tree.after(ty, n)), tt.after(u, tt.pis(u))) = auto;
-  let o = tt.Tree.from(tt.Tree.after(ty, n), m, n - m, k);
+  ghost let isb: Eq(tt.Term, tt.of(tt.Tree.after(ty, n)), tt.after(u, tt.pis(u))) = auto;
+  ghost let isa = tt.Tree.gain_is(tt.Tree.after(ty, n), tt.after(u, tt.pis(u)), isb);
+  let o = tt.Tree.from(tt.Tree.gain(tt.Tree.after(ty, n)), m, n - m, k);
   ghost let _ = tt.Tree.from_is(
-    tt.Tree.after(ty, n), m, n - m, k, tt.after(u, tt.pis(u)), m, k, isa
+    tt.Tree.gain(tt.Tree.after(ty, n)), m, n - m, k, tt.gain(tt.after(u, tt.pis(u))), m, k, isa
   );
-  match tt.Near.bare_from(g, tt.Tree.after(ty, n), f, o, s, tt.after(u, tt.pis(u)), is, isa) {
-    is(v, ok) => tt.Truly.is(v, auto),
-  }
+  match tt.Near.bare_from(
+    g, tt.Tree.gain(tt.Tree.after(ty, n)), f, o, s, tt.gain(tt.after(u, tt.pis(u))), is, isa
+  ) { is(v, ok) => tt.Truly.is(v, auto) }
 }
 fn tt.Near.clone_as(
   ref g: tt.Near, ghost s: tt.Around, ghost is: Eq(tt.Around, tt.around(g), s)
@@ -1096,6 +1117,7 @@ fn tt.Env.arrow_in(
       },
     },
     alien(_) => tt.Truly.is(true, auto),
+    round(_, _, _) => tt.Truly.is(true, auto),
     _ => tt.Truly.is(false, auto),
   }
 }
@@ -1149,6 +1171,9 @@ fn tt.Env.plain(
       is(w, ok) => match tt.Env.gives_value(e, w, ty) { is(v, ok2) => tt.Truly.is(v, auto) },
     },
     falls(ty, _, _, _) => match tt.Env.gives_value(e, false, ty) {
+      is(v, ok) => tt.Truly.is(v, auto),
+    },
+    acts(ty, _, _, _, _) => match tt.Env.gives_value(e, false, ty) {
       is(v, ok) => tt.Truly.is(v, auto),
     },
     _ => tt.Truly.is(true, auto),
@@ -1329,10 +1354,12 @@ fn tt.Entry.arity(ref d: tt.Entry) -> i64 {
   match d {
     given(_, b) => match b {
       some(n) => n,
+      acts(n, _) => n,
       _ => 0,
     },
     fun(_, _, n, _) => n,
     falls(_, _, n, _) => n,
+    acts(_, _, n, _, _) => n,
     _ => 0,
   }
 }
@@ -1354,7 +1381,7 @@ fn tt.Env.may_lend(ref e: tt.Env, ref f: tt.Tree) -> tt.Truly(tt.may_lend(e.l, t
   );
   tt.Truly.is(tt.Tree.calls_var(f) || tt.Tree.count(f) < tt.Entry.arity(tt.Env.at(e, n)), auto)
 }
-fn tt.Env.awaits(ref e: tt.Env, ref g: tt.Near, ref f: tt.Tree) -> ref(e, g) tt.Tree {
+fn tt.Env.awaits(ref e: tt.Env, ref g: tt.Near, ref f: tt.Tree) -> ref(e, g, f) tt.Tree {
   tt.Tree.after(tt.Env.callee(e, g, f), tt.Tree.count(f))
 }
 fn tt.Env.awaits_is(
@@ -1686,13 +1713,37 @@ fn tt.Near.borrows(
     tt.Truly.is(false, auto)
   }
 }
+fn tt.Near.strays(
+  ref g: tt.Near, ref f: tt.Tree, n: i64, ghost s: tt.Around, ghost m: i64,
+  ghost is: Eq(tt.Around, tt.around(g), s), ghost isn: Eq(i64, n, m)
+) -> tt.Truly(tt.strays(s, tt.of(f), m)) {
+  match f {
+    app(h, _) => match tt.Near.strays(g, h, n, s, m, is, isn) { is(v, ok) => tt.Truly.is(v, auto) },
+    var(i) => {
+      ghost let _ = tt.Near.role_is(g, i, s, is);
+      ghost let _ = tt.Near.role_is(g, i - 2 - n, s, is);
+      let r = tt.Near.role(g, i);
+      let q = tt.Near.role(g, i - 2 - n);
+      tt.Truly.is(r == tt.Role.again && q == tt.Role.other, auto)
+    },
+    _ => tt.Truly.is(false, auto),
+  }
+}
 fn tt.Env.passed(
   ref e: tt.Env, ref g: tt.Near, ref f: tt.Tree, ref x: tt.Tree, at: tt.At, u: tt.Use,
   ghost s: tt.Around, ghost is: Eq(tt.Around, tt.around(g), s)
 ) -> tt.Usely(tt.passed(e.l, s, tt.of(f), tt.of(x), at, u)) {
   match at {
     view => match tt.Env.is_part_of(e, g, x, s, is) {
-      is(v, ok) => tt.Usely.is(if v { tt.then(u, tt.Use.held) } else { u }, auto),
+      is(v, ok) => if v {
+        match tt.Near.strays(
+          g, f, tt.Tree.count(f), s, tt.count(tt.of(f)), is, tt.Tree.count_is(f)
+        ) {
+          is(w, ok2) => tt.Usely.is(if w { tt.Use.wrong } else { tt.then(u, tt.Use.held) }, auto),
+        }
+      } else {
+        tt.Usely.is(u, auto)
+      },
     },
     function => match tt.Near.borrows(g, x, u, s, is) {
       is(v, ok) => if v {
@@ -1769,6 +1820,10 @@ fn tt.Env.complete(
     },
   }
 }
+fn tt.whole_call(at: tt.At, u: tt.Use, ghost o: tt.Sure) -> Eq(tt.Use, u, tt.whole(at, u, o))
+  where tt.At.is_call(at) {
+  match at { _ => auto }
+}
 fn tt.whole_else(
   at: tt.At, u: tt.Use, ghost o: tt.Sure
 ) -> Eq(tt.Use, tt.let_go(u), tt.whole(at, u, o))
@@ -1781,7 +1836,7 @@ fn tt.Env.whole(
   ghost q: tt.Term, ghost is: Eq(tt.Around, tt.around(g), s), ghost isq: Eq(tt.Term, tt.of(t), q)
 ) -> tt.Usely(tt.whole(at, u, tt.complete(e.l, s, q, tt.awaits(e.l, s, q)))) {
   if tt.At.is_call(at) {
-    tt.Usely.is(u, auto)
+    tt.Usely.is(u, tt.whole_call(at, u, tt.complete(e.l, s, q, tt.awaits(e.l, s, q))))
   } else {
     if u == tt.Use.held {
       match tt.Env.complete(
@@ -1876,6 +1931,76 @@ fn tt.unless(
 ) -> Eq(tt.Use, v, if c { a } else { b }) {
   auto
 }
+// Where the function of a call stands, with what its argument lends.
+fn tt.Tree.is_round(ref f: tt.Tree) -> Bool {
+  match f {
+    app(h, _) => tt.Tree.is_round(h),
+    round(_, _, _) => true,
+    _ => false,
+  }
+}
+fn tt.Tree.is_round_is(ref f: tt.Tree) -> Eq(Bool, tt.Tree.is_round(f), tt.is_round(tt.of(f))) {
+  match f {
+    app(h, _) => {
+      ghost let _ = tt.Tree.is_round_is(h);
+      auto
+    },
+    _ => auto,
+  }
+}
+fn tt.Env.calling(
+  ref e: tt.Env, ref g: tt.Near, ref f: tt.Tree, ref x: tt.Tree, at: tt.At, to: tt.At,
+  ghost s: tt.Around, ghost is: Eq(tt.Around, tt.around(g), s)
+) -> tt.Placed(tt.calling(tt.of(f), at, tt.lends_part(e.l, s, tt.of(x), to))) {
+  ghost let _ = tt.Tree.is_round_is(f);
+  if tt.Tree.is_round(f) {
+    if tt.At.is_view(to) {
+      match tt.Env.is_part_of(e, g, x, s, is) {
+        is(v, ok) => tt.Placed.is(
+          tt.At.rounds(tt.At.is_lent(at), (if v { 1 } else { 0 }) +% tt.At.flags(at) *% 2), auto
+        ),
+      }
+    } else {
+      tt.Placed.is(tt.At.rounds(tt.At.is_lent(at), 0 +% tt.At.flags(at) *% 2), auto)
+    }
+  } else {
+    tt.Placed.is(tt.At.called(tt.At.is_lent(at)), auto)
+  }
+}
+// Equal places give equal uses.
+fn tt.use_as(
+  ghost l: tt.Defs, ghost s: tt.Around, ghost f: tt.Term, ghost c: tt.At, ghost c2: tt.At,
+  ghost u: tt.Use, ghost a: Eq(tt.At, c, c2),
+  ghost b: Eq(tt.Use, u, tt.use(l, s, f, c, tt.Term.done))
+) -> Eq(tt.Use, u, tt.use(l, s, f, c2, tt.Term.done)) {
+  Eq.elim(
+    tt.At, c, c2,
+    fn(z: tt.At, ghost _: Eq(tt.At, c, z)) => Eq(tt.Use, u, tt.use(l, s, f, z, tt.Term.done)), a,
+    auto
+  )
+}
+fn tt.calling_as(
+  ghost l: tt.Defs, ghost s: tt.Around, ghost f: tt.Term, ghost x: tt.Term, ghost at: tt.At,
+  ghost c: tt.At, ghost to: tt.At, ghost to2: tt.At, ghost a: Eq(tt.At, to, to2),
+  ghost b: Eq(tt.At, c, tt.calling(f, at, tt.lends_part(l, s, x, to)))
+) -> Eq(tt.At, c, tt.calling(f, at, tt.lends_part(l, s, x, to2))) {
+  Eq.elim(
+    tt.At, to, to2,
+    fn(z: tt.At, ghost _: Eq(tt.At, to, z)) => Eq(
+      tt.At, c, tt.calling(f, at, tt.lends_part(l, s, x, z))
+    ),
+    a, auto
+  )
+}
+fn tt.many_as(ghost u: tt.Use, ghost u2: tt.Use, ghost a: Eq(tt.Use, u, u2)) -> Eq(
+  tt.Use, tt.many_times(u), tt.many_times(u2)
+) {
+  Eq.elim(
+    tt.Use, u, u2,
+    fn(z: tt.Use, ghost _: Eq(tt.Use, u, z)) => Eq(tt.Use, tt.many_times(u), tt.many_times(z)), a,
+    auto
+  )
+}
 fn tt.Env.use(
   ref e: tt.Env, ref g: tt.Near, ref t: tt.Tree, at: tt.At, ref ty: tt.Tree, ghost s: tt.Around,
   ghost is: Eq(tt.Around, tt.around(g), s)
@@ -1886,10 +2011,13 @@ fn tt.Env.use(
       ghost let _ = tt.Near.role_is(g, i, s, is);
       tt.Usely.is(tt.stood(tt.Near.role(g, i), at), auto)
     },
-    lam(_, a, b) => match tt.Near.param(g, tt.Role.other, a, s, is) {
+    round(n, _, b) => match tt.Env.use(
+      e, g, b, tt.At.turn(n, tt.At.flags(at)), tt.Tree.done, s, is
+    ) { is(u, ok) => tt.Usely.is(tt.many_times(u), tt.many_as(ok)) },
+    lam(_, a, b) => match tt.Near.param(g, tt.At.role(at), a, s, is) {
       is(i, ok) => match tt.Env.use(
         e, i, b, tt.At.body(at), tt.Tree.done,
-        tt.Around.more(tt.Role.other, tt.of_param(tt.of(a)), s), ok
+        tt.Around.more(tt.At.role(at), tt.of_param(tt.of(a)), s), ok
       ) {
         is(u, ok2) => {
           tt.Near.free(i);
@@ -1898,52 +2026,60 @@ fn tt.Env.use(
       },
     },
     app(f, x) => match tt.Env.place_of(e, g, f, x, lent, s, is) {
-      is(to, ok) => match tt.Env.use(e, g, f, tt.At.called(lent), tt.Tree.done, s, is) {
-        is(u, ok2) => {
-          let of: tt.Usely(tt.use_there(e.l, s, tt.of(x), to)) = if tt.At.is_nowhere(to) {
-            tt.Usely.is(tt.Use.none, auto)
-          } else {
-            match tt.Env.use(e, g, x, to, tt.Tree.done, s, is) {
-              is(v, ok3) => tt.Usely.is(v, auto),
-            }
-          };
-          match of {
-            is(v, ok3) => match tt.Env.passed(e, g, f, x, to, v, s, is) {
-              is(w, ok4) => {
-                ghost let same = tt.passed_as(
-                  e.l, s, tt.of(f), tt.of(x), to,
-                  tt.place_of(e.l, s, tt.of(f), tt.of(x), tt.At.is_lent(at)), v, w, ok, ok3, ok4
-                );
-                match tt.Env.whole(
-                  e, g, t, at, tt.then(u, w), s, tt.Term.app(tt.of(f), tt.of(x)), is, auto
-                ) {
-                  is(z, okz) => tt.Usely.is(
-                    z,
-                    tt.whole_as(
-                      tt.then(u, w),
-                      tt.then(
-                        tt.use(e.l, s, tt.of(f), tt.At.called(lent), tt.Term.done),
-                        tt.passed(
-                          e.l, s, tt.of(f), tt.of(x),
-                          tt.place_of(e.l, s, tt.of(f), tt.of(x), tt.At.is_lent(at)),
-                          tt.use_there(
-                            e.l, s, tt.of(x),
-                            tt.place_of(e.l, s, tt.of(f), tt.of(x), tt.At.is_lent(at))
+      is(to, ok) => match tt.Env.calling(e, g, f, x, at, to, s, is) {
+        is(c, okc) => match tt.Env.use(e, g, f, c, tt.Tree.done, s, is) {
+          is(u, oku) => {
+            ghost let to2 = tt.place_of(e.l, s, tt.of(f), tt.of(x), tt.At.is_lent(at));
+            ghost let c2 = tt.calling(tt.of(f), at, tt.lends_part(e.l, s, tt.of(x), to2));
+            ghost let ok2 = tt.use_as(
+              e.l, s, tt.of(f), c, c2, u,
+              tt.calling_as(e.l, s, tt.of(f), tt.of(x), at, c, to, to2, ok, okc), oku
+            );
+            let of: tt.Usely(tt.use_there(e.l, s, tt.of(x), to)) = if tt.At.is_nowhere(to) {
+              tt.Usely.is(tt.Use.none, auto)
+            } else {
+              match tt.Env.use(e, g, x, to, tt.Tree.done, s, is) {
+                is(v, ok3) => tt.Usely.is(v, auto),
+              }
+            };
+            match of {
+              is(v, ok3) => match tt.Env.passed(e, g, f, x, to, v, s, is) {
+                is(w, ok4) => {
+                  ghost let same = tt.passed_as(
+                    e.l, s, tt.of(f), tt.of(x), to,
+                    tt.place_of(e.l, s, tt.of(f), tt.of(x), tt.At.is_lent(at)), v, w, ok, ok3, ok4
+                  );
+                  match tt.Env.whole(
+                    e, g, t, at, tt.then(u, w), s, tt.Term.app(tt.of(f), tt.of(x)), is, auto
+                  ) {
+                    is(z, okz) => tt.Usely.is(
+                      z,
+                      tt.whole_as(
+                        tt.then(u, w),
+                        tt.then(
+                          tt.use(e.l, s, tt.of(f), c2, tt.Term.done),
+                          tt.passed(
+                            e.l, s, tt.of(f), tt.of(x),
+                            tt.place_of(e.l, s, tt.of(f), tt.of(x), tt.At.is_lent(at)),
+                            tt.use_there(
+                              e.l, s, tt.of(x),
+                              tt.place_of(e.l, s, tt.of(f), tt.of(x), tt.At.is_lent(at))
+                            ),
                           ),
                         ),
+                        tt.then_as(ok2, same), at,
+                        tt.complete(
+                          e.l, s, tt.Term.app(tt.of(f), tt.of(x)),
+                          tt.awaits(e.l, s, tt.Term.app(tt.of(f), tt.of(x)))
+                        ),
+                        z, okz
                       ),
-                      tt.then_as(ok2, same), at,
-                      tt.complete(
-                        e.l, s, tt.Term.app(tt.of(f), tt.of(x)),
-                        tt.awaits(e.l, s, tt.Term.app(tt.of(f), tt.of(x)))
-                      ),
-                      z, okz
                     ),
-                  ),
-                }
+                  }
+                },
               },
-            },
-          }
+            }
+          },
         },
       },
     },
@@ -2464,8 +2600,12 @@ fn tt.Env.comes(
         tt.Surely.is(tt.Sure.yes, auto)
       } else {
         match tt.Env.copied_in(
-          e, g, tt.Env.awaits(e, g, t), t, 0, tt.Tree.front(t), s, tt.awaits(e.l, s, tt.of(t)),
-          tt.front(tt.of(t)), is, tt.Env.awaits_is(e, g, t, s, is), tt.Tree.front_is(t)
+          e, g, tt.Tree.gain(tt.Env.awaits(e, g, t)), t, 0, tt.Tree.front(t), s,
+          tt.gain(tt.awaits(e.l, s, tt.of(t))), tt.front(tt.of(t)), is,
+          tt.Tree.gain_is(
+            tt.Env.awaits(e, g, t), tt.awaits(e.l, s, tt.of(t)), tt.Env.awaits_is(e, g, t, s, is)
+          ),
+          tt.Tree.front_is(t)
         ) { is(w, ok2) => tt.Surely.is(w, auto) }
       }
     } else {
@@ -2487,10 +2627,12 @@ fn tt.Entry.named(ref d: tt.Entry, all: i64) -> i64 {
   match d {
     given(_, b) => match b {
       some(n) => n,
+      acts(n, _) => if n < 0 { all } else { n },
       _ => all,
     },
     fun(_, _, n, _) => n,
     falls(_, _, n, _) => n,
+    acts(_, _, n, _, _) => if n < 0 { all } else { n },
     _ => all,
   }
 }
@@ -2675,10 +2817,7 @@ fn tt.there_as(
 }
 // A call that is no part of a longer one.
 fn tt.whole_well(l: tt.Defs, s: tt.Around, t: tt.Term, at: tt.At) -> tt.Sure {
-  match at {
-    called(_) => tt.Sure.yes,
-    _ => tt.call_well(l, s, t, tt.At.is_lent(at)),
-  }
+  if tt.At.is_call(at) { tt.Sure.yes } else { tt.call_well(l, s, t, tt.At.is_lent(at)) }
 }
 fn tt.Env.whole_well(
   ref e: tt.Env, ref g: tt.Near, ref t: tt.Tree, at: tt.At, ghost s: tt.Around,
@@ -2938,6 +3077,14 @@ fn tt.Env.owns(
       _ => tt.Weighed.is(tt.Sure.no, g, auto, is),
     },
     alien(_) => tt.Weighed.is(tt.Sure.unknown, g, auto, is),
+    round(n, _, b) => match tt.Env.owns(
+      e, g, b, tt.At.params(n +% 2, false), false, tt.Tree.done, s, is
+    ) {
+      is(v, g, ok, is) => tt.Weighed.is(
+        tt.both(tt.if_seen(!lent), tt.both(tt.sure(tt.At.is_call(at)), v)), g,
+        tt.both_first(tt.both_first(ok, tt.sure(tt.At.is_call(at))), tt.if_seen(!lent)), is
+      ),
+    },
     _ => tt.Weighed.is(tt.sure(!lent), g, auto, is),
   }
 }
@@ -2999,8 +3146,9 @@ fn tt.Env.lent_well(ref e: tt.Env, ref ty: tt.Tree, n: i64) -> tt.Surely(
     let g = tt.Tree.params(ty, n, tt.Near.empty);
     ghost let is = tt.Tree.params_is(ty, n, tt.Near.empty);
     match tt.Env.says_own(
-      e, g, tt.Tree.after(ty, n), tt.params(tt.of(ty), n, tt.Around.empty), tt.after(tt.of(ty), n),
-      is, tt.Tree.after_is(ty, n)
+      e, g, tt.Tree.gain(tt.Tree.after(ty, n)), tt.params(tt.of(ty), n, tt.Around.empty),
+      tt.gain(tt.after(tt.of(ty), n)), is,
+      tt.Tree.gain_is(tt.Tree.after(ty, n), tt.after(tt.of(ty), n), tt.Tree.after_is(ty, n))
     ) {
       is(v, ok) => {
         tt.Near.free(g);

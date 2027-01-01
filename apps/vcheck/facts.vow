@@ -311,6 +311,7 @@ fn tt.above(t: tt.Term, k: i64, from: i64) -> Bool {
     def(_, a, v, b) => tt.above(a, k, from) && tt.above(v, k, from) && tt.above(b, k, from + 1),
     eqn(a, x, y) => tt.above(a, k, from) && tt.above(x, k, from) && tt.above(y, k, from),
     refl(a, x) => tt.above(a, k, from) && tt.above(x, k, from),
+    round(z, a, x) => tt.above(a, k, from) && tt.above(x, k, from),
     elim(a, x, y, p, h, d) => tt.above(a, k, from) && tt.above(x, k, from) && tt.above(y, k, from)
       && tt.above(p, k, from) && tt.above(h, k, from) && tt.above(d, k, from),
     case(h, _, s, t, p, arms) => tt.above(s, k, from) && tt.above(t, k, from)
