@@ -33,8 +33,8 @@ const UNPACK_LOW_64: Form = Form(1, 1, 0x6C);
 pub(crate) fn clobbers(op: Lanewise, args: &[Op; 3]) -> Set {
     match op.act {
         Act::Steps => 1 << FTEMP | 1 << RAX | 1 << RDX,
-        Act::Ir(SimdOp::Shl | SimdOp::ShrU | SimdOp::ShrS) if matches!(args[1], Op::I(_)) => 0,
-        Act::Ir(SimdOp::Shl | SimdOp::ShrU | SimdOp::ShrS) => 1 << FTEMP,
+        // The count: `Inst::operands` says that the vector is read after it.
+        _ if op.is_shift() => Set::from(!matches!(args[1], Op::I(_))) << FTEMP,
         Act::Ir(SimdOp::Mul) if op.lanes == Lanes::I32 => 1 << FTEMP | 1 << FTEMP2,
         _ if op.one_instruction() => 0,
         Act::Table | Act::Blend | Act::Repeat | Act::Ir(SimdOp::Low | SimdOp::High | SimdOp::Join | SimdOp::OfInt) => 0,

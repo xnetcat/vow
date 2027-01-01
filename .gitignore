@@ -11,3 +11,6 @@ __pycache__/
 # Made by site/build.vow.
 /site/data/
 /site/play/dist/
+# Of the random programs in ci/random/.
+/work/
+/ci/random/cache/
