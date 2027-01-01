@@ -8,6 +8,8 @@ mod common;
 mod disguise;
 #[path = "vcheck/owned.rs"]
 mod owned;
+#[path = "vcheck/procs.rs"]
+mod procs;
 #[path = "../../recheck/tests/common/mod.rs"]
 mod real;
 
@@ -154,6 +156,13 @@ struct Compared {
     only_third: Vec<String>,
 }
 
+/// A `proc` as a `fn` with the same body, and the other way round, without what a `proc` says of its end.
+fn of_other_kind(d: &Decl) -> Option<Decl> {
+    let Decl::Fn(f) = d else { return None };
+    let kind = if f.kind == FnKind::Proc { FnKind::Total } else { FnKind::Proc };
+    Some(Decl::Fn(FnDecl { kind, ends: Ends::Unsaid, ..f.clone() }))
+}
+
 fn one_program(p: &real::Program, n: usize, seed: u64) -> Compared {
     let e = real::elaborate(p).unwrap_or_else(|| panic!("{} does not parse", p.name));
     assert_eq!(e.kernel_rejected, 0, "{}", p.name);
@@ -169,8 +178,9 @@ fn one_program(p: &real::Program, n: usize, seed: u64) -> Compared {
     let (mut second, mut all, mut made) = (Rechecker::new(), Vec::new(), Vec::new());
     for (i, d) in e.decls.iter().enumerate() {
         for _ in 0..wanted[i] {
-            let op = OPS[rng.below(OPS.len())];
-            let Some(m) = mutate(&mut rng, d, &pools, op) else { continue };
+            let op = if rng.below(12) == 0 { "change-kind" } else { OPS[rng.below(OPS.len())] };
+            let changed = if op == "change-kind" { of_other_kind(d) } else { mutate(&mut rng, d, &pools, op) };
+            let Some(m) = changed else { continue };
             let name = format!("{}~m{}", d.name(), made.len());
             let mut m = rename(&m, &name);
             // And then, in every third, one of its types says the same in another way.
@@ -218,9 +228,10 @@ fn one_program(p: &real::Program, n: usize, seed: u64) -> Compared {
 }
 
 /// Programs without imports whose proofs are mostly inside the fragment.
-const PROGRAMS: [&str; 5] = [
+const PROGRAMS: [&str; 6] = [
     "crates/cli/tests/vcheck/core.vow",
     "crates/cli/tests/vcheck/owned.vow",
+    "crates/cli/tests/vcheck/procs.vow",
     "examples/nat.vow",
     "examples/light.vow",
     "examples/generic.vow",
@@ -675,6 +686,64 @@ fn forged_derivations_fail() {
     assert_eq!(gone, ["bad_mark"]);
 }
 
+/// The conditions of the rules about procs and loops, each left out alone, and the derivations that are right without it.
+#[test]
+fn each_condition_on_a_statement_is_needed() {
+    let text = include_str!("vcheck/forged.txt");
+    let rules = std::fs::read_to_string(repo("apps/vcheck/rules.vow")).expect("rules");
+    let bad: BTreeSet<String> = text.lines().filter_map(|l| Some(format!("bad{}", l.strip_prefix("fn bad")?.split('(').next()?))).collect();
+    let cases: [(&str, &str, &[&str]); 10] = [
+        // No statement in a proof, and none in a `fn`. Then what this rests on: no name of a `proc`, no call that gives a statement, and no value as one.
+        (
+            "!proof && tt.Def.acts_now(d)",
+            "tt.Def.acts_now(d)",
+            &["bad_call_in_proof", "bad_proc_in_proof", "bad_round_in_proof", "bad_statement_in_proof"],
+        ),
+        (
+            "!proof && tt.Def.acts_now(d)",
+            "!proof",
+            &[
+                "bad_call_in_fn",
+                "bad_falls_calls",
+                "bad_falls_gives",
+                "bad_falls_statement",
+                "bad_fn_calls",
+                "bad_fn_gives",
+                "bad_fn_statement",
+                "bad_proc_in_fn",
+            ],
+        ),
+        ("tt.acting(l, proof) && tt.Def.is_proc(", "tt.Def.is_proc(", &["bad_proc_in_fn", "bad_proc_in_proof"]),
+        ("\n          && (!tt.is_effect(a) || tt.acting(l, proof))", "", &["bad_call_in_fn", "bad_call_in_proof"]),
+        (
+            "tt.acting(l, proof) && tt.Term.eq(a, tt.effect(b))",
+            "tt.Term.eq(a, tt.effect(b))",
+            &["bad_falls_gives", "bad_falls_statement", "bad_fn_gives", "bad_fn_statement"],
+        ),
+        ("tt.acting(l, proof) && !(k == tt.Mark.erased)", "tt.acting(l, proof)", &["bad_statement_for_proof"]),
+        ("tt.fine(t, 0) && tt.in_place(t, out) }", "tt.fine(t, 0) }", &["bad_alias"]),
+        (" && tt.turns(c, n)", "", &["bad_round_ends", "bad_round_goes_on"]),
+        ("tt.all_end(l, b, tt.size(l)) && ", "", &["bad_ends_calls"]),
+        (
+            "tt.all_end(l, b, tt.size(l)) && tt.ends(b, tt.size(l), n, on)",
+            "tt.all_end(l, b, tt.size(l))",
+            &["bad_ends_again", "bad_ends_falls"],
+        ),
+    ];
+    let jobs = std::sync::Mutex::new(cases.iter());
+    std::thread::scope(|scope| {
+        for _ in 0..3 {
+            scope.spawn(|| loop {
+                let Some((condition, without, right)) = jobs.lock().expect("jobs").next() else { return };
+                assert_eq!(rules.matches(condition).count(), 1, "{condition}");
+                let weak = refused_with(text, &rules.replace(condition, without));
+                let gone: Vec<&str> = bad.difference(&weak).map(String::as_str).collect();
+                assert_eq!(gone, *right, "{condition}");
+            });
+        }
+    });
+}
+
 /// Nothing that runs needs these files, so nothing else checks them: laws.vow says among others that `true` and `false` are not equal by the rules,
 /// and once.vow that an owned variable is consumed once on each path.
 #[test]
@@ -684,7 +753,7 @@ fn laws_stand() {
             "laws",
             &["each_stands", "only_constructors", "one_conv", "apart", "true_is_not_false", "shift_twice", "open_shift", "shift_inside"][..],
         ),
-        ("once", &["use_fits", "settled_once", "settled_lent", "param_once"]),
+        ("once", &["use_fits", "every_round", "settled_once", "settled_lent", "param_once"]),
     ];
     for (name, laws) in laws {
         let file = repo(&format!("apps/vcheck/{name}.vow"));
@@ -763,11 +832,51 @@ fn names_that_mislead_are_refused() {
     let r = report("twice", &twice);
     assert_eq!(r.status, Some(2), "{}", r.stdout);
     assert!(!r.stdout.contains("proved bad"), "{}", r.stdout);
-    for bad in ["bad\nproved x", "bad: uses axioms", "a b", "a\r", "a\u{7f}", "a\u{85}", "\u{202e}a"] {
+    for bad in ["bad\nproved x", "bad: uses axioms", "a\r", "a\u{7f}", "a\u{85}", "\u{202e}a"] {
         let (bytes, _) = vow_core::written::write(&[data(bad, vec![], Sort::Type(0), vec![])], &Reasons::new());
         let r = report("name", &bytes);
         assert_eq!(r.status, Some(2), "{bad:?}: {}", r.stdout);
         assert!(!r.stdout.contains("proved x") && !r.stdout.contains("proved bad"), "{bad:?}: {}", r.stdout);
+        assert!(r.stderr.contains("a name in it has a colon or a byte that is no printable ASCII"), "{bad:?}: {}", r.stderr);
+    }
+    // That of a benchmark has spaces in it.
+    let (bytes, _) = vow_core::written::write(&[data("bench \"fill 1000\"", vec![], Sort::Type(0), vec![])], &Reasons::new());
+    let r = report("bench", &bytes);
+    assert!(
+        r.status == Some(0) && r.stdout.contains("\nproved bench \"fill 1000\"\n") || r.stdout.starts_with("proved bench \"fill 1000\"\n"),
+        "{}",
+        r.stdout
+    );
+}
+
+/// What a declaration rests on is named, also if others stand between them, and whether that was refused.
+#[test]
+fn what_was_refused_is_named() {
+    let f = |name: &str, body: TermRef| function(name, vec![], gl("i64"), body);
+    let decls = [f("bad", gl("Bool.true")), f("user", gl("bad")), f("main", gl("user")), f("free", int(1))];
+    let said = judge("rests", &decls);
+    let of = |name: &str| said.iter().find(|v| v.1 == name).map(|v| (v.0.as_str(), v.2.as_str()));
+    assert_eq!(of("bad"), Some(("refused", "")), "{said:?}");
+    assert_eq!(of("user"), Some(("proved", "uses bad, which was refused")), "{said:?}");
+    assert_eq!(of("main"), Some(("proved", "uses bad, which was refused")), "{said:?}");
+    assert_eq!(of("free"), Some(("proved", "")), "{said:?}");
+}
+
+/// A `proc` that says of its end what no version of the format has.
+#[test]
+fn an_unknown_claim_is_not_read() {
+    let Decl::Fn(f) = function("loops", vec![], gl("i64"), int(1)) else { unreachable!() };
+    let proc = Decl::Fn(FnDecl { kind: FnKind::Proc, ..f });
+    let (bytes, _) = vow_core::written::write(&[proc], &Reasons::new());
+    // Behind the kind of the declaration, its name, and its bits: 1, it is a `proc`.
+    let at = place(&bytes, b"\x01\0\0\0\0\x01\0") + 6;
+    for (says, want) in
+        [(0, "proved loops"), (1, "proved loops"), (3, "refused loops: cannot be read"), (255, "refused loops: cannot be read")]
+    {
+        let mut b = bytes.clone();
+        b[at] = says;
+        let r = report("claim", &b);
+        assert!(r.stdout.lines().any(|l| l == want), "{says}: {}", r.stdout);
     }
 }
 

@@ -25,7 +25,7 @@ fn tt.Tree.is_unsaid_is(ref t: tt.Tree) -> Eq(tt.Term, tt.of(t), tt.Term.unsaid)
 fn tt.Tree.place(ref t: tt.Tree) -> tt.Place {
   match t {
     unsaid(at) => at,
-    _ => tt.Place.place(-1, 0, 0),
+    _ => tt.Place.of(-1),
   }
 }
 fn tt.Tree.level(ref s: tt.Tree) -> i64 {
@@ -334,6 +334,7 @@ fn tt.Tree.mentions(ref t: tt.Tree, n: i64) -> Bool {
     def(_, a, v, b) => tt.Tree.mentions(a, n) || tt.Tree.mentions(v, n) || tt.Tree.mentions(b, n),
     eqn(a, x, y) => tt.Tree.mentions(a, n) || tt.Tree.mentions(x, n) || tt.Tree.mentions(y, n),
     refl(a, x) => tt.Tree.mentions(a, n) || tt.Tree.mentions(x, n),
+    round(z, a, x) => tt.Tree.mentions(a, n) || tt.Tree.mentions(x, n),
     elim(a, x, y, p, h, d) => tt.Tree.mentions(a, n) || tt.Tree.mentions(x, n)
       || tt.Tree.mentions(y, n) || tt.Tree.mentions(p, n) || tt.Tree.mentions(h, n)
       || tt.Tree.mentions(d, n),
@@ -376,6 +377,11 @@ fn tt.Tree.mentions_is(ref t: tt.Tree, n: i64) -> Eq(
       auto
     },
     refl(a, x) => {
+      ghost let _ = tt.Tree.mentions_is(a, n);
+      ghost let _ = tt.Tree.mentions_is(x, n);
+      auto
+    },
+    round(z, a, x) => {
       ghost let _ = tt.Tree.mentions_is(a, n);
       ghost let _ = tt.Tree.mentions_is(x, n);
       auto

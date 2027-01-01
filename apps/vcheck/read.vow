@@ -7,11 +7,17 @@ import "std/vec.vow";
 
 // ----- Names -----
 
-// The names of the text, and for each the number of the declaration that has it, or -1.
-type tt.Names : Own { names(texts: vec.Vec(Str), number: vec.Vec(i64)) }
+// The names of the text, and for each the number of the declaration that has it, or -1. `bare`: a loop that says that it ends is read like
+// one that does not.
+type tt.Names : Own { names(texts: vec.Vec(Str), number: vec.Vec(i64), bare: Bool) }
+fn tt.Names.bare(n: tt.Names, bare: Bool) -> tt.Names {
+  let names(texts, number, _) = n;
+  tt.Names.names(texts, number, bare)
+}
+fn tt.Names.is_bare(ref n: tt.Names) -> Bool { match n { names(_, _, bare) => bare } }
 fn tt.Names.free(n: tt.Names) -> Unit {
   match n {
-    names(a, b) => {
+    names(a, b, _) => {
       vec.drop(b);
       vec.free_all(a, Str.drop)
     },
@@ -75,6 +81,96 @@ fn tt.behind_reason(ref s: Str, at: i64) -> i64 {
     if length < 0 { -1 } else { tt.move(plan, 4 +% length) }
   } else {
     -1
+  }
+}
+
+// ----- Loops -----
+
+// `continue` and `break` are calls of 17 and 18 until the loop around them is complete. Then they are calls of the variables of `tt.rounds`: in `t`,
+// which stands `d` binders behind these two, `break` is the variable `d` and `continue` the next one.
+fn tt.Tree.land(t: tt.Tree, d: i64) -> tt.Tree {
+  match t {
+    alien(what) => if what == 17 {
+      tt.Tree.var(d +% 1)
+    } else if what == 18 {
+      tt.Tree.var(d)
+    } else {
+      tt.Tree.alien(what)
+    },
+    pi(k, a, b) => tt.Tree.pi(k, tt.Tree.land(a, d), tt.Tree.land(b, d +% 1)),
+    lam(k, a, b) => tt.Tree.lam(k, tt.Tree.land(a, d), tt.Tree.land(b, d +% 1)),
+    app(f, x) => tt.Tree.app(tt.Tree.land(f, d), tt.Tree.land(x, d)),
+    def(k, a, v, b) => tt.Tree.def(
+      k, tt.Tree.land(a, d), tt.Tree.land(v, d), tt.Tree.land(b, d +% 1)
+    ),
+    case(h, l, s, a, p, arms) => tt.Tree.case(
+      h, l, tt.Tree.land(s, d), tt.Tree.land(a, d), tt.Tree.land(p, d +% 1),
+      tt.Tree.land(arms, d +% tt.extra(h))
+    ),
+    arm(c, n, w, b, rest) => tt.Tree.arm(c, n, w, tt.Tree.land(b, d +% n), tt.Tree.land(rest, d)),
+    elim(a, x, y, p, h, e) => tt.Tree.elim(
+      tt.Tree.land(a, d), tt.Tree.land(x, d), tt.Tree.land(y, d), tt.Tree.land(p, d),
+      tt.Tree.land(h, d), tt.Tree.land(e, d)
+    ),
+    eqn(a, x, y) => tt.Tree.eqn(tt.Tree.land(a, d), tt.Tree.land(x, d), tt.Tree.land(y, d)),
+    refl(a, x) => tt.Tree.refl(tt.Tree.land(a, d), tt.Tree.land(x, d)),
+    round(n, a, b) => tt.Tree.round(n, tt.Tree.land(a, d), tt.Tree.land(b, d)),
+    whole => whole,
+  }
+}
+// The arguments of `t`, a call, for `f`.
+fn tt.Tree.give_to(t: tt.Tree, f: tt.Tree) -> tt.Tree {
+  match t {
+    app(g, x) => tt.Tree.app(tt.Tree.give_to(g, f), x),
+    whole => {
+      tt.Tree.free(whole);
+      f
+    },
+  }
+}
+// Whether something in `t` was left out for the reason `k`.
+fn tt.Tree.lacks(ref t: tt.Tree, k: i64) -> Bool {
+  match t {
+    alien(what) => what == k,
+    pi(_, a, b) => tt.Tree.lacks(a, k) || tt.Tree.lacks(b, k),
+    lam(_, a, b) => tt.Tree.lacks(a, k) || tt.Tree.lacks(b, k),
+    app(f, x) => tt.Tree.lacks(f, k) || tt.Tree.lacks(x, k),
+    def(_, a, v, b) => tt.Tree.lacks(a, k) || tt.Tree.lacks(v, k) || tt.Tree.lacks(b, k),
+    eqn(a, x, y) => tt.Tree.lacks(a, k) || tt.Tree.lacks(x, k) || tt.Tree.lacks(y, k),
+    refl(a, x) => tt.Tree.lacks(a, k) || tt.Tree.lacks(x, k),
+    round(_, a, b) => tt.Tree.lacks(a, k) || tt.Tree.lacks(b, k),
+    elim(a, x, y, p, h, d) => tt.Tree.lacks(a, k) || tt.Tree.lacks(x, k) || tt.Tree.lacks(y, k)
+      || tt.Tree.lacks(p, k) || tt.Tree.lacks(h, k) || tt.Tree.lacks(d, k),
+    case(_, _, s, a, p, arms) => tt.Tree.lacks(s, k) || tt.Tree.lacks(a, k) || tt.Tree.lacks(p, k)
+      || tt.Tree.lacks(arms, k),
+    arm(_, _, _, b, rest) => tt.Tree.lacks(b, k) || tt.Tree.lacks(rest, k),
+    _ => false,
+  }
+}
+// What is read of a loop. `a`: its type `(variables) -> proc(r)`. `b`: its body as a function of the variables. `args`: a call with their first values.
+type tt.Loop : Own { loop_(a: tt.Tree, b: tt.Tree, r: tt.Tree, args: tt.Tree, ends: i64, at: i64) }
+fn tt.Loop.bad(args: tt.Tree) -> tt.Loop {
+  tt.Loop.loop_(tt.Tree.done, tt.Tree.done, tt.Tree.done, args, 0, -1)
+}
+// The loop with `n` variables as a term: see `round` in term.vow.
+fn tt.Loop.term(l: tt.Loop, n: i64, bare: Bool) -> tt.Got {
+  let loop_(a, b, r, args, ends, at) = l;
+  // One that says it ends says more than the rules here ask for. Nothing in the file tells why it does.
+  if at < 0 || (ends == 1 || ends == 2) && !bare {
+    tt.Tree.free(a);
+    tt.Tree.free(b);
+    tt.Tree.free(r);
+    tt.Tree.free(args);
+    tt.Got.alien(16, at)
+  } else {
+    let c = tt.Tree.shift(b, 2, 0);
+    tt.Tree.free(b);
+    let c = tt.Tree.lam(
+      tt.Mark.many, tt.Tree.clone(a),
+      tt.Tree.lam(tt.Mark.many, tt.Tree.break_type(r), tt.Tree.land(c, 0))
+    );
+    tt.Tree.free(r);
+    tt.Got.got(tt.Tree.give_to(args, tt.Tree.round(n, a, c)), at)
   }
 }
 
@@ -165,22 +261,95 @@ rec {
       } else if tag == 14 {
         tt.Got.alien(14, tt.move(a, 8))
       } else if tag == 15 {
-        tt.Got.got(tt.Tree.unsaid(tt.Place.place(a, 0, 0)), tt.behind_reason(s, a))
+        tt.Got.got(tt.Tree.unsaid(tt.Place.of(a)), tt.behind_reason(s, a))
       } else if tag == 16 {
-        let b = tt.Names.pass(depth - 1, s, n, tt.move(a, 4), tt.u32(s, a), 5, 2);
-        let b = tt.Names.pass(depth - 1, s, n, b, 1, 0, 1);
-        let by = tt.u8(s, b);
-        tt.Got.alien(
-          16, tt.Names.pass(depth - 1, s, n, tt.move(b, 1), if by == 1 { 2 } else { 1 }, 0, 1)
-        )
+        let count = tt.u32(s, a);
+        if count == 0 {
+          // One without variables gets one of the type `Unit`.
+          match tt.Names.loop_(
+            depth - 1, s, n, tt.move(a, 4), 0, 0, tt.Tree.app(tt.Tree.own, tt.Tree.glob(5))
+          ) {
+            loop_(x, y, r, args, ends, at) => {
+              let z = tt.Tree.shift(x, 1, 0);
+              let w = tt.Tree.shift(y, 1, 0);
+              tt.Tree.free(x);
+              tt.Tree.free(y);
+              tt.Loop.term(
+                tt.Loop.loop_(
+                  tt.Tree.pi(tt.Mark.many, tt.Tree.glob(4), z),
+                  tt.Tree.lam(tt.Mark.many, tt.Tree.glob(4), w), r, args, ends, at
+                ),
+                1, tt.Names.is_bare(n)
+              )
+            },
+          }
+        } else {
+          tt.Loop.term(
+            tt.Names.loop_(depth - 1, s, n, tt.move(a, 4), count, count, tt.Tree.own), count,
+            tt.Names.is_bare(n)
+          )
+        }
       } else if tag == 17 {
-        tt.Got.alien(17, tt.Names.pass(depth - 1, s, n, tt.move(a, 4), tt.u32(s, a), 0, 1))
+        let count = tt.u32(s, a);
+        let f = tt.Tree.alien(17);
+        let f = if count == 0 { tt.Tree.app(f, tt.Tree.glob(5)) } else { f };
+        tt.Names.args(depth - 1, s, n, tt.move(a, 4), count, f)
       } else if tag == 18 {
-        tt.Got.alien(18, tt.Names.pass(depth - 1, s, n, a, 1, 0, 1))
+        let got(x, a) = tt.Names.term(depth - 1, s, n, a);
+        tt.Got.got(tt.Tree.app(tt.Tree.alien(18), x), a)
       } else if tag == 19 {
-        tt.Got.alien(19, tt.Names.pass(depth - 1, s, n, a, 1, 4, 1))
+        tt.Got.alien(19, tt.Names.pass(depth - 1, s, n, tt.move(a, 4)))
       } else {
         tt.Got.alien(tag, a)
+      }
+    }
+  }
+
+  // `f` with `left` arguments.
+  fn tt.Names.args(
+    depth: i64, ref s: Str, ref n: tt.Names, at: i64, left: i64, f: tt.Tree
+  ) -> tt.Got decreases depth {
+    if depth <= 0 || at < 0 || left < 0 {
+      tt.Tree.free(f);
+      tt.Got.bad()
+    } else if left == 0 {
+      tt.Got.got(f, at)
+    } else {
+      let got(x, a) = tt.Names.term(depth - 1, s, n, at);
+      tt.Names.args(depth - 1, s, n, a, left - 1, tt.Tree.app(f, x))
+    }
+  }
+  // A loop from one of its variables on, of which `left` are left. It has `n` in all. `args`: the values of those before.
+  fn tt.Names.loop_(
+    depth: i64, ref s: Str, ref n: tt.Names, at: i64, left: i64, all: i64, args: tt.Tree
+  ) -> tt.Loop decreases depth {
+    if depth <= 0 || at < 0 || left < 0 {
+      tt.Loop.bad(args)
+    } else if left == 0 {
+      let got(r, a) = tt.Names.term(depth - 1, s, n, at);
+      let ends = tt.u8(s, a);
+      let a = tt.move(a, 1);
+      let a = if ends == 1 { tt.Names.pass(depth - 1, s, n, a) } else { a };
+      let got(b, a) = tt.Names.term(depth - 1, s, n, a);
+      tt.Loop.loop_(
+        tt.Tree.effect(tt.Tree.shift(r, all, 0)), b, r, args, ends,
+        if ends < 0 || 3 < ends { -1 } else { a }
+      )
+    } else {
+      let k = tt.mark(tt.u8(s, at));
+      let member = tt.Names.member(n, tt.u32(s, tt.move(at, 1)));
+      let got(x, a) = tt.Names.term(depth - 1, s, n, tt.move(at, 5));
+      let x = if member {
+        tt.Tree.free(x);
+        tt.Tree.alien(31)
+      } else {
+        x
+      };
+      let got(v, a) = tt.Names.term(depth - 1, s, n, a);
+      match tt.Names.loop_(depth - 1, s, n, a, left - 1, all, tt.Tree.app(args, v)) {
+        loop_(a, b, r, args, ends, at) => tt.Loop.loop_(
+          tt.Tree.pi(k, tt.Tree.clone(x), a), tt.Tree.lam(k, x, b), r, args, ends, at
+        ),
       }
     }
   }
@@ -205,25 +374,14 @@ rec {
     }
   }
 
-  // The place behind `left` times `lead` bytes and `terms` terms.
-  fn tt.Names.pass(
-    depth: i64, ref s: Str, ref n: tt.Names, at: i64, left: i64, lead: i64, terms: i64
-  ) -> i64 decreases depth {
-    if depth <= 0 || at < 0 || left < 0 {
+  // The place behind a term.
+  fn tt.Names.pass(depth: i64, ref s: Str, ref n: tt.Names, at: i64) -> i64 decreases depth {
+    if depth <= 0 || at < 0 {
       -1
-    } else if left == 0 {
-      at
     } else {
-      let got(t, a) = tt.Names.term(depth - 1, s, n, tt.move(at, lead));
+      let got(t, a) = tt.Names.term(depth - 1, s, n, at);
       tt.Tree.free(t);
-      let a = if terms < 2 {
-        a
-      } else {
-        let got(t, a) = tt.Names.term(depth - 1, s, n, a);
-        tt.Tree.free(t);
-        a
-      };
-      tt.Names.pass(depth - 1, s, n, a, left - 1, lead, terms)
+      a
     }
   }
 }
@@ -293,14 +451,14 @@ type tt.Items : Own { items(n: tt.Names, v: vec.Vec(tt.Item), at: i64) }
 type tt.Named : Own { named(n: tt.Names, k: i64) }
 fn tt.Names.give(n: tt.Names, k: i64, number: i64) -> tt.Named {
   match n {
-    names(texts, v) => if 0 <= k && k < vec.len(v) {
+    names(texts, v, bare) => if 0 <= k && k < vec.len(v) {
       if v[k] < 0 {
-        tt.Named.named(tt.Names.names(texts, vec.set(v, k, number)), k)
+        tt.Named.named(tt.Names.names(texts, vec.set(v, k, number), bare), k)
       } else {
-        tt.Named.named(tt.Names.names(texts, v), -1)
+        tt.Named.named(tt.Names.names(texts, v, bare), -1)
       }
     } else {
-      tt.Named.named(tt.Names.names(texts, v), -1)
+      tt.Named.named(tt.Names.names(texts, v, bare), -1)
     },
   }
 }
@@ -332,6 +490,18 @@ fn tt.find_name(ref v: vec.Vec(Str), ref s: Str, i: i64) -> i64
   if i < vec.len(v) { if Str.eq(v[i], s) { i } else { tt.find_name(v, s, i + 1) } } else { -1 }
 }
 
+// Whether the name `k` is that of a builtin that runs a function which was stored. Nobody knows whether that ends (5.12).
+fn tt.Names.stored(ref n: tt.Names, k: i64) -> Bool {
+  match n {
+    names(texts, _, _) => if 0 <= k && k < vec.len(texts) {
+      Str.eq(texts[k], "fun.call") || Str.eq(texts[k], "fun.run") || Str.eq(texts[k], "fun.drop")
+        || Str.eq(texts[k], "fun.drop_once")
+    } else {
+      true
+    },
+  }
+}
+
 // A function. `group`: it is one of several that call each other.
 fn tt.Names.function(
   ref s: Str, n: tt.Names, v: vec.Vec(tt.Item), at: i64, next: i64, group: Bool
@@ -350,15 +520,28 @@ fn tt.Names.function(
   } else {
     tt.Got.got(tt.Tree.done, tt.move(a, 1))
   };
-  let got(b, a) = tt.Names.term(tt.deep(), s, n, a);
+  let acts = i64.and(bits, 1) == 1;
+  let got(b, end) = tt.Names.term(tt.deep(), s, n, a);
+  // Of a `proc` with a loop that says it ends, all but that is judged.
+  let timed = acts && tt.Tree.lacks(b, 16);
+  let n = tt.Names.bare(n, timed);
+  let got(b, a) = if timed {
+    tt.Tree.free(b);
+    tt.Names.term(tt.deep(), s, n, a)
+  } else {
+    tt.Got.got(b, end)
+  };
+  let n = tt.Names.bare(n, false);
   let np = vec.len(ps);
-  let how = if i64.and(bits, 1) == 1 {
-    40
-  } else if i64.and(bits, 2) == 2 && (i64.and(bits, 16) == 16 || !tt.any_kept(ps, np)) {
+  let ends = tt.u8(s, tt.move(at, 5));
+  let a = if ends < 0 || 2 < ends || 2 < measured { -1 } else { a };
+  let how = if i64.and(bits, 2) == 2 && (i64.and(bits, 16) == 16 || !tt.any_kept(ps, np)) {
     // It lends from nothing, or to C.
     41
+  } else if acts && measured == 2 {
+    33
   } else if measured == 1 {
-    42
+    if acts { 49 } else { 42 }
   } else if i64.and(bits, 8) == 8 {
     43
   } else if i64.and(bits, 4) == 4 {
@@ -367,18 +550,25 @@ fn tt.Names.function(
     45
   } else if i64.and(bits, 32) == 32 {
     48
+  } else if timed {
+    49
+  } else if acts && ends == 2 {
+    32
   } else {
     0
   };
-  let ty = tt.wrap(ps, np, false, tt.Tree.clone(ret));
-  let d = if measured == 2 {
+  let gives = tt.Tree.clone(ret);
+  let ty = tt.wrap(ps, np, false, if acts { tt.Tree.effect(gives) } else { gives });
+  let d = if acts {
+    tt.Entry.acts(ty, tt.Tree.clone(b), np, -1, ends == 1)
+  } else if measured == 2 {
     tt.Entry.falls(ty, tt.Tree.clone(b), np, tt.Tree.clone(m))
   } else {
     tt.Entry.fun(ty, tt.Tree.clone(b), np, -1)
   };
-  let v = vec.push(v, tt.Item.item(k, d, how, how == 40 || how == 41));
+  let v = vec.push(v, tt.Item.item(k, d, how, how == 41));
   // The library may say of a function with a measure that it is equal to its body: `f.unfold`.
-  if (measured == 1 || measured == 2) && 0 <= k0 && k0 < vec.len(n.texts) {
+  if !acts && (measured == 1 || measured == 2) && 0 <= k0 && k0 < vec.len(n.texts) {
     let name = Str.concat(Str.clone(n.texts[k0]), ".unfold");
     let u = tt.find_name(n.texts, name, 0);
     Str.drop(name);
@@ -473,20 +663,22 @@ fn tt.Names.declaration(ref s: Str, n: tt.Names, at: i64, next: i64) -> tt.Items
   } else if tag == 4 {
     let named(n, k) = tt.Names.give(n, tt.u32(s, a), next);
     let effects = tt.u8(s, tt.move(a, 4)) != 0;
+    // A function of C or of the host may run one that it has kept.
+    let ends = tt.u8(s, tt.move(a, 5)) == 0 && !tt.Names.stored(n, tt.u32(s, a));
     let params(ps, a) = tt.Names.params(
       s, n, vec.new(tt.Param), tt.move(a, 10), tt.u32(s, tt.move(a, 6))
     );
     let got(ret, a) = tt.Names.term(tt.deep(), s, n, a);
     let lends = tt.u8(s, a) != 0 && !tt.any_kept(ps, vec.len(ps));
-    let ty = tt.wrap(ps, vec.len(ps), false, ret);
+    let ty = tt.wrap(ps, vec.len(ps), false, if effects { tt.Tree.effect(ret) } else { ret });
     tt.Params.free(ps);
+    let b = if effects { tt.Body.acts(-1, ends, false) } else { tt.Body.none };
     tt.Items.items(
       n,
       vec.push(
         v,
         tt.Item.item(
-          k, tt.Entry.given(ty, tt.Body.none), if effects { 40 } else if lends { 41 } else { 51 },
-          effects || lends
+          k, tt.Entry.given(ty, b), if lends { 41 } else if effects { 53 } else { 51 }, lends
         ),
       ),
       tt.move(a, 1)
@@ -572,6 +764,8 @@ fn tt.first_number(ref s: Str) -> i64 {
     28
   } else if s == "i64.mul_exact" {
     29
+  } else if s == "proc" {
+    30
   } else {
     -1
   }
@@ -592,11 +786,12 @@ fn tt.unseen(seen: map.Map(Bool)) -> Unit { map.free(seen, fn(_: Bool) => Unit.u
 
 // The names, and the place behind them.
 type tt.Header : Own { header(n: tt.Names, at: i64) }
-// Whether `t` can be a name: a line of the report has it, so it must not look like the end of the line or like a reason.
+// Whether `t` can be a name: a line of the report has it, so it must not look like the end of the line or like a reason. That of a benchmark has
+// spaces in it.
 fn tt.is_name(ref t: Str, i: i64) -> Bool where 0 <= i decreases Str.len(t) - i {
   if i < Str.len(t) {
     let b = Str.byte(t, i);
-    32 < b && b < 127 && b != 58 && tt.is_name(t, i + 1)
+    32 <= b && b < 127 && b != 58 && tt.is_name(t, i + 1)
   } else {
     true
   }
@@ -623,8 +818,8 @@ fn tt.read_names(ref s: Str, n: tt.Names, seen: map.Map(Bool), at: i64, left: i6
         let g = tt.first_number(t);
         let seen = map.set(seen, t, true);
         match n {
-          names(texts, number) => tt.read_names(
-            s, tt.Names.names(vec.push(texts, t), vec.push(number, g)), seen, end, left - 1
+          names(texts, number, bare) => tt.read_names(
+            s, tt.Names.names(vec.push(texts, t), vec.push(number, g), bare), seen, end, left - 1
           ),
         }
       }
@@ -639,7 +834,7 @@ fn tt.starts(ref s: Str, ref with_: Str, i: i64) -> Bool where 0 <= i decreases 
   }
 }
 fn tt.header(ref s: Str) -> tt.Header {
-  let n = tt.Names.names(vec.new(Str), vec.new(i64));
+  let n = tt.Names.names(vec.new(Str), vec.new(i64), false);
   if tt.starts(s, "vow-core 4\n", 0) {
     tt.read_names(s, n, map.new(), 15, tt.u32(s, 11))
   } else {

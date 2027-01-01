@@ -2,14 +2,30 @@
 import "obey.vow";
 import "same.vow";
 import "owner.vow";
+import "acts.vow";
 
 // Why there is no answer. `wrong`: the rules do not allow it. The others say what this program does not judge.
-type tt.No { wrong, alien(what: i64), missing(n: i64), linear, tired, motive, nested }
+type tt.No { wrong, alien(what: i64), missing(n: i64), linear, tired, motive, nested, goes_on }
 fn tt.No.is_wrong(why: tt.No) -> Bool {
   match why {
     wrong => true,
     _ => false,
   }
+}
+// Whether only what a `proc` says of its end does not hold.
+fn tt.No.is_claim(why: tt.No) -> Bool {
+  match why {
+    goes_on => true,
+    _ => false,
+  }
+}
+// Why `tt.Tree.neat` is false for `t`.
+fn tt.Tree.untidy(ref t: tt.Tree) -> tt.No {
+  if tt.Tree.fine(t, 0) { tt.No.wrong } else { tt.No.tired }
+}
+// `what` is one that the reader left. A `continue` or `break` that no loop took is in none.
+fn tt.No.unknown(what: i64) -> tt.No {
+  if what == 17 || what == 18 { tt.No.wrong } else { tt.No.alien(what) }
 }
 // The reason of an `auto` is a hint. That it does not fit says nothing of the program.
 fn tt.No.of_hint(why: tt.No) -> tt.No { if tt.No.is_wrong(why) { tt.No.alien(15) } else { why } }
@@ -105,6 +121,49 @@ fn tt.arm_holds(
       l, wb, proof, tt.arm_scope(g, h, s, ty, f, tt.fill(tt.instead(ty, c), f)),
       tt.Claim.has(b, tt.arm_type(h, p, f, tt.fill(tt.instead(ty, c), f)))
     ), tt.holds(l, wr, proof, g, tt.Claim.arms(rest, c + 1, h, s, ty, p)) {
+  auto
+}
+
+// A `let` whose value is no statement.
+fn tt.def_holds(
+  l: tt.Defs, proof: Bool, g: tt.Scope, k: tt.Mark, x: tt.Term, v: tt.Term, y: tt.Term, a: tt.Term,
+  s: tt.Term, c: tt.Term, p: tt.Why, q: tt.Why, r: tt.Why
+) -> tt.holds(l, tt.Why.def(s, c, p, q, r), proof, g, tt.Claim.has(tt.Term.def(k, x, v, y), a))
+  where tt.is_sort(s), tt.fits_let(k, s), !tt.is_effect(x),
+    tt.holds(l, p, true, g, tt.Claim.has(x, s)),
+    tt.holds(l, q, tt.within(proof, k), g, tt.Claim.has(v, x)),
+    tt.holds(l, r, proof, tt.Scope.set(k, x, v, g), tt.Claim.has(y, c)),
+    tt.Term.eq(a, tt.put(c, v)), tt.fine(a, tt.wide(g)) {
+  auto
+}
+
+// A loop.
+fn tt.round_holds(
+  l: tt.Defs, proof: Bool, g: tt.Scope, n: i64, b: tt.Term, c: tt.Term, a: tt.Term, s: tt.Term,
+  r: tt.Term, p: tt.Why, q: tt.Why
+) -> tt.holds(l, tt.Why.round(s, r, p, q), proof, g, tt.Claim.has(tt.Term.round(n, b, c), a))
+  where tt.acting(l, proof), tt.is_sort(s), 0 < n, n == tt.pis(b),
+    tt.Term.eq(tt.after(b, n), tt.effect(tt.up(r, n))), tt.turns(c, n),
+    tt.holds(l, p, true, g, tt.Claim.has(b, s)),
+    tt.holds(l, q, proof, g, tt.Claim.has(c, tt.rounds(b, r))), tt.Term.eq(a, b) {
+  auto
+}
+
+// A `match`, whose arms are statements or not.
+fn tt.case_holds(
+  l: tt.Defs, proof: Bool, g: tt.Scope, h: Bool, look: Bool, s: tt.Term, ty: tt.Term, p: tt.Term,
+  arms: tt.Term, a: tt.Term, acts: Bool, r: tt.Term, wt: tt.Why, wp: tt.Why, wa: tt.Why,
+  dty: tt.Term, m: i64,
+  ghost is: Eq(tt.Def, tt.find(l, tt.called(ty)), tt.Def.data(dty, tt.count(ty), m))
+) -> tt.holds(
+  l, tt.Why.case(acts, r, wt, wp, wa), proof, g,
+  tt.Claim.has(tt.Term.case(h, look, s, ty, p, arms), a)
+)
+  where tt.is_sort(r), proof || tt.look_well(l, g, look, s, false),
+    !acts || tt.acting(l, proof) && tt.is_low(r), tt.holds(l, wt, proof, g, tt.Claim.has(s, ty)),
+    tt.holds(l, wp, true, tt.Scope.bind(tt.Mark.erased, ty, g), tt.Claim.has(p, r)),
+    tt.holds(l, wa, proof, g, tt.Claim.arms(arms, tt.called(ty) + 1, h, s, ty, tt.goal(acts, p))),
+    tt.Term.eq(a, tt.put(tt.goal(acts, p), s)), tt.fine(a, tt.wide(g)) {
   auto
 }
 
@@ -219,15 +278,33 @@ type tt.Said(l: tt.Defs, n: i64) : Own {
     a: tt.Tree, ghost known: tt.Def.known(tt.find(l, n)),
     ghost ok: Eq(tt.Term, tt.of(a), tt.Def.says(tt.find(l, n)))
   ),
+  // A `proc`, whose name is a term only where something runs.
+  acts(
+    a: tt.Tree, ghost known: tt.Def.is_proc(tt.find(l, n)),
+    ghost ok: Eq(tt.Term, tt.of(a), tt.Def.says(tt.find(l, n)))
+  ),
+}
+fn tt.Body.is_acts(b: tt.Body) -> Bool {
+  match b {
+    acts(_, _, _) => true,
+    _ => false,
+  }
 }
 fn tt.Env.says(ref e: tt.Env, n: i64) -> tt.Said(e.l, n) {
   if 0 <= n && n < vec.len(e.v) {
     ghost let _ = e.same(n, auto, auto);
     match ref e.v[n] {
       missing => tt.Said.none(),
-      given(ty, _) => {
+      given(ty, b) => {
         ghost let _ = tt.Tree.clone_is(ty);
-        tt.Said.some(tt.Tree.clone(ty), auto, auto)
+        match b {
+          acts(_, _, _) => tt.Said.acts(tt.Tree.clone(ty), auto, auto),
+          _ => tt.Said.some(tt.Tree.clone(ty), auto, auto),
+        }
+      },
+      acts(ty, _, _, _, _) => {
+        ghost let _ = tt.Tree.clone_is(ty);
+        tt.Said.acts(tt.Tree.clone(ty), auto, auto)
       },
       prim(_, ty) => {
         ghost let _ = tt.Tree.clone_is(ty);
@@ -256,6 +333,72 @@ fn tt.Env.says(ref e: tt.Env, n: i64) -> tt.Said(e.l, n) {
     }
   } else {
     tt.Said.none()
+  }
+}
+
+fn tt.Entry.acts_now(ref d: tt.Entry) -> Bool {
+  match d {
+    given(_, b) => match b {
+      acts(_, _, now) => now,
+      _ => false,
+    },
+    _ => false,
+  }
+}
+fn tt.Entry.acts_now_is(ref d: tt.Entry) -> Eq(
+  Bool, tt.Entry.acts_now(d), tt.Def.acts_now(tt.def_of(d))
+) {
+  match d {
+    given(_, b) => match b { _ => auto },
+    _ => auto,
+  }
+}
+fn tt.acting_last(
+  l: tt.Defs, ws: tt.Proofs, d: tt.Def, n: i64, ghost is: Eq(tt.Def, d, tt.find(l, n))
+) -> Eq(Bool, tt.acting(l, false), tt.Def.acts_now(d))
+  where tt.right(l, ws), n == tt.size(l) - 1 {
+  match l {
+    none => auto,
+    more(_, _) => auto,
+  }
+}
+fn tt.acting_none(l: tt.Defs, ws: tt.Proofs) -> !tt.acting(l, false)
+  where tt.right(l, ws), tt.size(l) <= 0 {
+  match l {
+    none => auto,
+    more(_, rest) => match ws {
+      none => auto,
+      more(_, others) => {
+        ghost let _ = tt.size_right(rest, others);
+        auto
+      },
+    },
+  }
+}
+fn tt.acting_proof(l: tt.Defs) -> !tt.acting(l, true) { match l { _ => auto } }
+// Whether what is judged is the body of a `proc` (`tt.acting`).
+fn tt.Env.acting(ref e: tt.Env, proof: Bool) -> Bool {
+  let n = vec.len(e.v);
+  !proof && 0 < n && tt.Entry.acts_now(e.v[n - 1])
+}
+fn tt.Env.acting_is(ref e: tt.Env, proof: Bool) -> Eq(
+  Bool, tt.Env.acting(e, proof), tt.acting(e.l, proof)
+) {
+  let n = vec.len(e.v);
+  ghost let size = e.size;
+  ghost let right = e.right;
+  if proof {
+    ghost let _ = tt.acting_proof(e.l);
+    auto
+  } else if n <= 0 {
+    ghost let _ = tt.acting_none(e.l, e.ws);
+    auto
+  } else {
+    ghost let _ = tt.Entry.acts_now_is(e.v[n - 1]);
+    ghost let _ = tt.acting_last(
+      e.l, e.ws, tt.def_of(e.v[n - 1]), n - 1, e.same(n - 1, auto, auto)
+    );
+    auto
   }
 }
 
@@ -453,6 +596,14 @@ rec {
             ghost let _ = tt.Term.eq_refl(tt.of(a));
             tt.Found.yes(g, a, tt.Why.glob, auto, auto)
           },
+          acts(a, known, ok) => if !tt.Env.acting(e, proof) {
+            tt.Tree.free(a);
+            tt.Found.no(g, tt.No.wrong, auto)
+          } else {
+            ghost let _ = tt.Env.acting_is(e, proof);
+            ghost let _ = tt.Term.eq_refl(tt.of(a));
+            tt.Found.yes(g, a, tt.Why.glob, auto, auto)
+          },
           none => tt.Found.no(g, tt.No.missing(n), auto),
         },
         int(_) => tt.Found.yes(g, tt.Tree.glob(0), tt.Why.int, auto, auto),
@@ -464,8 +615,9 @@ rec {
         own => tt.Found.yes(g, tt.Tree.sort(1), tt.Why.own, auto, auto),
         pi(k, x, y) => match tt.Env.kind(depth - 1, e, g, x) {
           no(g, why, at) => tt.Found.no(g, why, auto),
-          yes(g, r1, w1, at, is1, ok1) => if tt.Tree.fits(k, r1) {
+          yes(g, r1, w1, at, is1, ok1) => if tt.Tree.fits(k, r1) && !tt.Tree.is_effect(x) {
             ghost let _ = tt.Tree.fits_is(k, r1);
+            ghost let _ = tt.Tree.is_effect_is(x);
             ghost let _ = tt.Tree.clone_is(x);
             match tt.Env.kind(depth - 1, e, tt.Vars.bind(k, tt.Tree.clone(x), g), y) {
               no(g, why, at) => {
@@ -494,14 +646,12 @@ rec {
         lam(k, x, y) => {
           match tt.Env.kind(depth - 1, e, g, x) {
             no(g, why, at) => tt.Found.no(g, why, auto),
-            yes(g, r1, w1, at, is1, ok1) => if tt.Tree.fits(k, r1) {
+            yes(g, r1, w1, at, is1, ok1) => if tt.Tree.fits(k, r1) && !tt.Tree.is_effect(x) {
               ghost let _ = tt.Tree.fits_is(k, r1);
+              ghost let _ = tt.Tree.is_effect_is(x);
               ghost let _ = tt.Tree.clone_is(x);
-              let inner = match want {
-                pi(_, _, b) => tt.Tree.clone(b),
-                _ => tt.Tree.done,
-              };
-              let body = tt.Env.infer_for(
+              let inner = tt.Env.body_for(depth - 1, e, g, want);
+              let body = tt.Env.statement(
                 depth - 1, e, proof, tt.Vars.bind(k, tt.Tree.clone(x), g), y, inner
               );
               tt.Tree.free(inner);
@@ -530,12 +680,28 @@ rec {
         },
         app(f, x) => match tt.Env.arrow(depth - 1, e, proof, g, f) {
           no(g, why, at) => tt.Found.no(g, why, auto),
-          yes(g, k, a, b, w1, at, ok1) => {
+          yes(g, k, a, b, w1, at, ok1) => if tt.Tree.is_effect(x) {
+            tt.Tree.free(a);
+            tt.Tree.free(b);
+            tt.Found.no(g, tt.No.wrong, auto)
+          } else {
+            ghost let _ = tt.Tree.is_effect_is(x);
             match tt.Env.check(depth - 1, e, tt.within(proof, k), g, x, a) {
               no(g, why, at) => {
                 tt.Tree.free(a);
                 tt.Tree.free(b);
-                tt.Found.no(g, why, auto)
+                // `proc(Type)` is right in the language. The rules here have `proc(A)` only for an `A` that has values which are no types.
+                if tt.No.is_wrong(why) && tt.Tree.called(f) == 30 {
+                  match tt.Env.kind(depth - 1, e, g, x) {
+                    no(g, _, at) => tt.Found.no(g, why, auto),
+                    yes(g, r1, _, at, _, _) => {
+                      tt.Tree.free(r1);
+                      tt.Found.no(g, tt.No.alien(55), auto)
+                    },
+                  }
+                } else {
+                  tt.Found.no(g, why, auto)
+                }
               },
               yes(g, w2, at, ok2) => if tt.Tree.bursts(b, x) {
                 tt.Tree.free(a);
@@ -550,8 +716,13 @@ rec {
                 ghost let w = tt.Why.app(k, tt.of(a), tt.of(b), w1, w2);
                 tt.Tree.free(a);
                 tt.Tree.free(b);
-                if tt.Vars.fits(g, c) {
+                if tt.Tree.is_effect(c) && !tt.Env.acting(e, proof) {
+                  tt.Tree.free(c);
+                  tt.Found.no(g, tt.No.wrong, auto)
+                } else if tt.Vars.fits(g, c) {
                   ghost let _ = tt.Vars.fits_is(g, c);
+                  ghost let _ = tt.Tree.is_effect_is(c);
+                  ghost let _ = tt.Env.acting_is(e, proof);
                   tt.Found.yes(g, c, w, auto, auto)
                 } else {
                   tt.Tree.free(c);
@@ -561,17 +732,22 @@ rec {
             }
           },
         },
-        def(k, x, v, y) => {
+        def(k, x, v, y) => if tt.Env.acting(e, proof) && k != tt.Mark.erased
+          && tt.Env.acts(e, g, v, 0, 0) {
+          tt.Env.infer_then(depth - 1, e, proof, g, k, x, v, y, want)
+        } else {
           match tt.Env.kind(depth - 1, e, g, x) {
             no(g, why, at) => tt.Found.no(g, why, auto),
-            yes(g, r1, w1, at, is1, ok1) => if tt.Tree.fits_let(k, r1) {
+            yes(g, r1, w1, at, is1, ok1) => if tt.Tree.fits_let(k, r1) && !tt.Tree.is_effect(x) {
               ghost let _ = tt.Tree.fits_let_is(k, r1);
+              ghost let _ = tt.Tree.is_effect_is(x);
               ghost let _ = tt.Tree.clone_is(x);
               ghost let _ = tt.Tree.clone_is(v);
               match tt.Env.check(depth - 1, e, tt.within(proof, k), g, v, x) {
                 no(g, why, at) => {
                   tt.Tree.free(r1);
-                  tt.Found.no(g, why, auto)
+                  let hides = tt.No.is_wrong(why) && !proof && tt.Env.hides(e, g, v, 0, 0);
+                  tt.Found.no(g, if hides { tt.No.alien(54) } else { why }, auto)
                 },
                 yes(g, w2, at, ok2) => {
                   let inner = if tt.Tree.is_done(want) {
@@ -598,6 +774,8 @@ rec {
                         left(g, at) => tt.Found.no(g, tt.No.tired, auto),
                       }
                     } else {
+                      ghost let rs = tt.of(r1);
+                      ghost let bs = tt.of(b);
                       ghost let w = tt.Why.def(tt.of(r1), tt.of(b), w1, w2, w3);
                       tt.Tree.free(r1);
                       ghost let _ = tt.Tree.put_is(b, tt.Tree.clone(v));
@@ -607,7 +785,11 @@ rec {
                       match tt.Vars.leave_set(g, k, tt.of(x), tt.of(v), s, auto) {
                         left(g, at) => if tt.Vars.fits(g, a) {
                           ghost let _ = tt.Vars.fits_is(g, a);
-                          tt.Found.yes(g, a, w, auto, auto)
+                          ghost let h = tt.def_holds(
+                            l, proof, s, k, tt.of(x), tt.of(v), tt.of(y), tt.of(a), rs, bs, w1, w2,
+                            w3
+                          );
+                          tt.Found.yes(g, a, w, auto, h)
                         } else {
                           tt.Tree.free(a);
                           tt.Found.no(g, tt.No.tired, auto)
@@ -667,9 +849,14 @@ rec {
         case(h, look, x, ty, p, arms) => if tt.Tree.room(p, x, 1) < 0 {
           tt.Found.no(g, tt.No.tired, auto)
         } else {
-          tt.Env.infer_case(depth - 1, e, proof, g, h, look, x, ty, p, arms)
+          tt.Env.infer_case(depth - 1, e, proof, g, h, look, x, ty, p, arms, want)
         },
-        alien(what) => tt.Found.no(g, tt.No.alien(what), auto),
+        round(n, a, b) => if !tt.Env.acting(e, proof) || n <= 0 {
+          tt.Found.no(g, tt.No.wrong, auto)
+        } else {
+          tt.Env.infer_round(depth - 1, e, proof, g, n, a, b)
+        },
+        alien(what) => tt.Found.no(g, tt.No.unknown(what), auto),
         unsaid(_) => if tt.Tree.is_done(want) {
           tt.Found.no(g, tt.No.alien(15), auto)
         } else {
@@ -687,6 +874,174 @@ rec {
     }
   }
 
+  // What a function gives that should have the type `want`, or `done` if nothing is known of it. The type may stand behind a name, and a function
+  // may be what a statement gives. This is a guess: it says only what the body is checked for.
+  fn tt.Env.body_for(depth: i64, ref e: tt.Env, ref g: tt.Vars, ref want: tt.Tree) -> tt.Tree
+    decreases depth {
+    match tt.Tree.gain(want) {
+      pi(_, _, b) => tt.Tree.clone(b),
+      done => tt.Tree.done,
+      _ => if depth <= 0 {
+        tt.Tree.done
+      } else {
+        match tt.Env.head(depth - 1, tt.steps_most(), e, g, 0, tt.Tree.clone(tt.Tree.gain(want))) {
+          red(r, _, _, _) => match r {
+            pi(_, a, b) => {
+              tt.Tree.free(a);
+              b
+            },
+            whole => {
+              tt.Tree.free(whole);
+              tt.Tree.done
+            },
+          },
+        }
+      },
+    }
+  }
+  // The same of what a function gives: if it should be a statement, it is checked to be one.
+  fn tt.Env.statement(
+    depth: i64, ref e: tt.Env, proof: Bool, g: tt.Vars, ref t: tt.Tree, ref want: tt.Tree
+  ) -> tt.Found(e.l, proof, tt.scope_of(g), tt.of(t)) decreases depth {
+    if depth <= 0 {
+      tt.Found.no(g, tt.No.tired, auto)
+    } else if tt.Env.acting(e, proof) && tt.Tree.is_effect(want) {
+      match tt.Env.check(depth - 1, e, proof, g, t, want) {
+        no(g, why, at) => tt.Found.no(g, why, auto),
+        yes(g, w, at, ok) => {
+          ghost let _ = tt.Tree.clone_is(want);
+          tt.Found.yes(g, tt.Tree.clone(want), w, auto, auto)
+        },
+      }
+    } else {
+      tt.Env.infer_for(depth - 1, e, proof, g, t, want)
+    }
+  }
+  // `let x: A = v; y` where `v` is a statement (6.2).
+  fn tt.Env.infer_then(
+    depth: i64, ref e: tt.Env, proof: Bool, g: tt.Vars, k: tt.Mark, ref x: tt.Tree, ref v: tt.Tree,
+    ref y: tt.Tree, ref want: tt.Tree
+  ) -> tt.Found(e.l, proof, tt.scope_of(g), tt.Term.def(k, tt.of(x), tt.of(v), tt.of(y)))
+    where tt.Env.acting(e, proof), k != tt.Mark.erased decreases depth {
+    ghost let _ = tt.Env.acting_is(e, proof);
+    ghost let s = tt.scope_of(g);
+    if depth <= 0 {
+      tt.Found.no(g, tt.No.tired, auto)
+    } else if !tt.Tree.is_effect(want) || tt.Tree.is_effect(x) {
+      tt.Found.no(g, tt.No.wrong, auto)
+    } else {
+      ghost let _ = tt.Tree.is_effect_is(want);
+      ghost let _ = tt.Tree.is_effect_is(x);
+      ghost let c = tt.gain(tt.of(want));
+      ghost let isc: Eq(tt.Term, tt.of(want), tt.effect(c)) = tt.effect_gain(tt.of(want));
+      match tt.Env.kind(depth - 1, e, g, x) {
+        no(g, why, at) => tt.Found.no(g, why, auto),
+        yes(g, r1, w1, at, is1, ok1) => if !tt.Tree.fits_let(k, r1) {
+          tt.Tree.free(r1);
+          tt.Found.no(g, tt.No.wrong, auto)
+        } else {
+          ghost let _ = tt.Tree.fits_let_is(k, r1);
+          ghost let s1 = tt.of(r1);
+          tt.Tree.free(r1);
+          ghost let _ = tt.Tree.clone_is(x);
+          let vx = tt.Tree.effect(tt.Tree.clone(x));
+          match tt.Env.check(depth - 1, e, proof, g, v, vx) {
+            no(g, why, at) => {
+              tt.Tree.free(vx);
+              tt.Found.no(g, why, auto)
+            },
+            yes(g, w2, at, ok2) => {
+              tt.Tree.free(vx);
+              let inner = tt.Tree.shift(want, 1, 0);
+              ghost let _ = tt.Tree.shift_is(want, 1, 0);
+              ghost let isi: Eq(tt.Term, tt.of(inner), tt.effect(tt.up(c, 1))) = auto;
+              match tt.Env.check(
+                depth - 1, e, proof, tt.Vars.bind(k, tt.Tree.clone(x), g), y, inner
+              ) {
+                no(g, why, at) => {
+                  tt.Tree.free(inner);
+                  match tt.Vars.leave(g, k, tt.of(x), s, auto) {
+                    left(g, at) => tt.Found.no(g, why, auto),
+                  }
+                },
+                yes(g, w3, at, ok3) => {
+                  tt.Tree.free(inner);
+                  ghost let _ = tt.Tree.clone_is(want);
+                  ghost let _ = tt.Term.eq_refl(tt.of(want));
+                  match tt.Vars.leave(g, k, tt.of(x), s, auto) {
+                    left(g, at) => tt.Found.yes(
+                      g, tt.Tree.clone(want), tt.Why.then(s1, c, w1, w2, w3), auto, auto
+                    ),
+                  }
+                },
+              }
+            },
+          }
+        },
+      }
+    }
+  }
+  // A loop with `n` variables, before its arguments (6.6).
+  fn tt.Env.infer_round(
+    depth: i64, ref e: tt.Env, proof: Bool, g: tt.Vars, n: i64, ref a: tt.Tree, ref b: tt.Tree
+  ) -> tt.Found(e.l, proof, tt.scope_of(g), tt.Term.round(n, tt.of(a), tt.of(b)))
+    where tt.Env.acting(e, proof) decreases depth {
+    ghost let _ = tt.Env.acting_is(e, proof);
+    ghost let s = tt.scope_of(g);
+    if depth <= 0 {
+      tt.Found.no(g, tt.No.tired, auto)
+    } else if n <= 0 || n != tt.Tree.pis(a) || !tt.Tree.is_effect(tt.Tree.after(a, n))
+      || !tt.Tree.turns(b, n) {
+      tt.Found.no(g, tt.No.wrong, auto)
+    } else {
+      ghost let _ = tt.Tree.pis_is(a);
+      ghost let _ = tt.Tree.turns_is(b, n);
+      ghost let _ = tt.Tree.after_is(a, n);
+      let r = tt.Tree.lower(tt.Tree.gain(tt.Tree.after(a, n)), n);
+      let back = tt.Tree.effect(tt.Tree.shift(r, n, 0));
+      ghost let _ = tt.Tree.shift_is(r, n, 0);
+      if !tt.Tree.eq(tt.Tree.after(a, n), back) {
+        tt.Tree.free(r);
+        tt.Tree.free(back);
+        tt.Found.no(g, tt.No.wrong, auto)
+      } else {
+        ghost let _ = tt.Tree.eq_is(tt.Tree.after(a, n), back);
+        ghost let _ = tt.Term.eq_refl(tt.of(back));
+        ghost let r1 = tt.of(r);
+        ghost let end: tt.Term.eq(tt.after(tt.of(a), n), tt.effect(tt.up(r1, n))) = auto;
+        tt.Tree.free(back);
+        match tt.Env.kind(depth - 1, e, g, a) {
+          no(g, why, at) => {
+            tt.Tree.free(r);
+            tt.Found.no(g, why, auto)
+          },
+          yes(g, z, w1, at, is1, ok1) => {
+            ghost let s1 = tt.of(z);
+            tt.Tree.free(z);
+            let c = tt.Tree.rounds(a, r);
+            ghost let _ = tt.Tree.rounds_is(a, r);
+            tt.Tree.free(r);
+            match tt.Env.check(depth - 1, e, proof, g, b, c) {
+              no(g, why, at) => {
+                tt.Tree.free(c);
+                tt.Found.no(g, why, auto)
+              },
+              yes(g, w2, at, ok2) => {
+                tt.Tree.free(c);
+                ghost let _ = tt.Tree.clone_is(a);
+                ghost let _ = tt.Term.eq_refl(tt.of(a));
+                ghost let ok3 = tt.round_holds(
+                  e.l, proof, s, n, tt.of(a), tt.of(b), tt.of(tt.Tree.clone(a)), s1, r1, w1, w2
+                );
+                tt.Found.yes(g, tt.Tree.clone(a), tt.Why.round(s1, r1, w1, w2), auto, ok3)
+              },
+            }
+          },
+        }
+      }
+    }
+  }
+
   // Whether `t` has the type `a`.
   fn tt.Env.check(
     depth: i64, ref e: tt.Env, proof: Bool, g: tt.Vars, ref t: tt.Tree, ref a: tt.Tree
@@ -695,13 +1050,43 @@ rec {
       tt.Shown.no(g, tt.No.tired, auto)
     } else if tt.Tree.is_unsaid(t) {
       ghost let _ = tt.Tree.is_unsaid_is(t);
-      tt.Env.said(depth - 1, e, proof, g, t, a, auto)
+      if tt.Env.acting(e, proof) && tt.Tree.is_effect(a) {
+        match tt.Env.said(depth - 1, e, proof, g, t, tt.Tree.gain(a), auto) {
+          no(g, why, at) => tt.Shown.no(g, why, auto),
+          yes(g, w, at, ok) => {
+            ghost let _ = tt.Env.acting_is(e, proof);
+            ghost let _ = tt.Tree.is_effect_is(a);
+            ghost let _ = tt.Tree.gain_is(a, tt.of(a), auto);
+            ghost let _ = tt.effect_gain(tt.of(a));
+            ghost let _ = tt.Term.eq_refl(tt.of(a));
+            tt.Shown.yes(g, tt.Why.give(tt.gain(tt.of(a)), w), auto, auto)
+          },
+        }
+      } else {
+        tt.Env.said(depth - 1, e, proof, g, t, a, auto)
+      }
     } else {
       match tt.Env.infer_for(depth - 1, e, proof, g, t, a) {
         no(g, why, at) => tt.Shown.no(g, why, auto),
-        yes(g, b, w, at, ok) => match tt.Env.convert(depth - 1, e, proof, g, t, b, a, w) {
-          no(g, why, at) => tt.Shown.no(g, why, auto),
-          yes(g, w, at, ok) => tt.Shown.yes(g, w, auto, auto),
+        // A value where a statement is wanted.
+        yes(g, b, w, at, ok) => if tt.Env.acting(e, proof) && tt.Tree.is_effect(a)
+          && !tt.Tree.is_effect(b) {
+          match tt.Env.convert(depth - 1, e, proof, g, t, b, tt.Tree.gain(a), w) {
+            no(g, why, at) => tt.Shown.no(g, why, auto),
+            yes(g, w, at, ok) => {
+              ghost let _ = tt.Env.acting_is(e, proof);
+              ghost let _ = tt.Tree.is_effect_is(a);
+              ghost let _ = tt.Tree.gain_is(a, tt.of(a), auto);
+              ghost let _ = tt.effect_gain(tt.of(a));
+              ghost let _ = tt.Term.eq_refl(tt.of(a));
+              tt.Shown.yes(g, tt.Why.give(tt.gain(tt.of(a)), w), auto, auto)
+            },
+          }
+        } else {
+          match tt.Env.convert(depth - 1, e, proof, g, t, b, a, w) {
+            no(g, why, at) => tt.Shown.no(g, why, auto),
+            yes(g, w, at, ok) => tt.Shown.yes(g, w, auto, auto),
+          }
         },
       }
     }
@@ -825,8 +1210,8 @@ rec {
       }
     }
   }
-  // The same where the two are no equal types. Function types that differ in marks alone are brought to the same parts first: `b` to `a` with
-  // the marks of `b`, then that to `a`.
+  // The same where the two are no equal types. `b` may compute to `Type` where `Own` is asked for. Function types that differ in marks alone are
+  // brought to the same parts first: `b` to `a` with the marks of `b`, then that to `a`.
   fn tt.Env.convert_marks(
     depth: i64, ref e: tt.Env, proof: Bool, g: tt.Vars, ref t: tt.Tree, b: tt.Tree, ref a: tt.Tree,
     ghost w: tt.Why,
@@ -839,9 +1224,24 @@ rec {
       let red(a1, _, _, _) = tt.Env.head(depth - 1, tt.steps_most(), e, g, 0, tt.Tree.clone(a));
       let red(b1, _, _, _) = tt.Env.head(depth - 1, tt.steps_most(), e, g, 0, tt.Tree.clone(b));
       let other = tt.Tree.marks_differ(a1, b1);
-      let c = tt.Tree.remark(a1, b1);
+      let low = tt.Tree.is_own(a) && tt.Tree.is_type(b1);
+      let c = if low { tt.Tree.clone(b1) } else { tt.Tree.remark(a1, b1) };
+      ghost let _ = tt.Tree.is_own_is(a);
       tt.Tree.free(b1);
-      let r: tt.Shown(e.l, proof, tt.scope_of(g), tt.Claim.has(tt.of(t), tt.of(a))) = if !other {
+      let r: tt.Shown(e.l, proof, tt.scope_of(g), tt.Claim.has(tt.of(t), tt.of(a))) = if low
+        && tt.Tree.is_type(c) {
+        ghost let _ = tt.Tree.is_type_is(c);
+        match tt.Env.convert(depth - 1, e, proof, g, t, b, c, w, ok) {
+          no(g, why, at) => {
+            tt.Tree.free(c);
+            tt.Shown.no(g, why, auto)
+          },
+          yes(g, w2, at, ok2) => {
+            tt.Tree.free(c);
+            tt.Shown.yes(g, tt.Why.low(w2), auto, auto)
+          },
+        }
+      } else if !other {
         tt.Tree.free(b);
         tt.Tree.free(c);
         tt.Shown.no(g, tt.No.wrong, auto)
@@ -1077,7 +1477,7 @@ rec {
 
   fn tt.Env.infer_case(
     depth: i64, ref e: tt.Env, proof: Bool, g: tt.Vars, h: Bool, look: Bool, ref x: tt.Tree,
-    ref ty: tt.Tree, ref p: tt.Tree, ref arms: tt.Tree
+    ref ty: tt.Tree, ref p: tt.Tree, ref arms: tt.Tree, ref want: tt.Tree
   ) -> tt.Found(
     e.l, proof, tt.scope_of(g), tt.Term.case(h, look, tt.of(x), tt.of(ty), tt.of(p), tt.of(arms))
   ) decreases depth {
@@ -1094,7 +1494,7 @@ rec {
         if 0 <= n && n < vec.len(e.v) {
           ghost let _ = e.same(n, auto, auto);
           match ref e.v[n] {
-            data(dty, k, _) => {
+            data(dty, k, ends) => {
               if tt.Tree.count(ty) != k {
                 tt.Found.no(g, tt.No.wrong, auto)
               } else {
@@ -1113,24 +1513,53 @@ rec {
                       ) {
                         left(g, at) => {
                           ghost let r1 = tt.of(r);
+                          let acts = tt.Env.acting(e, proof) && tt.Tree.is_effect(want);
+                          ghost let _ = tt.Env.acting_is(e, proof);
+                          let good = !acts || tt.Tree.is_low(r);
+                          ghost let _ = tt.Tree.is_low_is(r);
                           tt.Tree.free(r);
-                          match tt.Env.check_arms(
-                            depth - 1, e, proof, g, arms, n + 1, h, look, x, ty, p
-                          ) {
-                            no(g, why, at) => tt.Found.no(g, why, auto),
-                            yes(g, wa, at, oka) => {
-                              ghost let _ = tt.Tree.clone_is(x);
-                              ghost let _ = tt.Tree.put_is(p, tt.Tree.clone(x));
-                              let a = tt.Tree.put(p, tt.Tree.clone(x));
-                              ghost let _ = tt.Term.eq_refl(tt.of(a));
-                              if tt.Vars.fits(g, a) {
-                                ghost let _ = tt.Vars.fits_is(g, a);
-                                tt.Found.yes(g, a, tt.Why.case(r1, wt, wp, wa), auto, auto)
-                              } else {
-                                tt.Tree.free(a);
-                                tt.Found.no(g, tt.No.tired, auto)
-                              }
-                            },
+                          ghost let _ = tt.Tree.clone_is(p);
+                          let q = if acts {
+                            tt.Tree.effect(tt.Tree.clone(p))
+                          } else {
+                            tt.Tree.clone(p)
+                          };
+                          ghost let isq: Eq(tt.Term, tt.of(q), tt.goal(acts, tt.of(p))) = if acts {
+                            auto
+                          } else {
+                            auto
+                          };
+                          if !good {
+                            tt.Tree.free(q);
+                            tt.Found.no(g, tt.No.alien(55), auto)
+                          } else {
+                            match tt.Env.check_arms(
+                              depth - 1, e, proof, g, arms, n + 1, h, look, x, ty, q
+                            ) {
+                              no(g, why, at) => {
+                                tt.Tree.free(q);
+                                tt.Found.no(g, why, auto)
+                              },
+                              yes(g, wa, at, oka) => {
+                                ghost let _ = tt.Tree.clone_is(x);
+                                ghost let _ = tt.Tree.put_is(q, tt.Tree.clone(x));
+                                let a = tt.Tree.put(q, tt.Tree.clone(x));
+                                ghost let _ = tt.Term.eq_refl(tt.of(a));
+                                tt.Tree.free(q);
+                                if tt.Vars.fits(g, a) {
+                                  ghost let _ = tt.Vars.fits_is(g, a);
+                                  ghost let ok3 = tt.case_holds(
+                                    e.l, proof, s, h, look, tt.of(x), tt.of(ty), tt.of(p),
+                                    tt.of(arms), tt.of(a), acts, r1, wt, wp, wa, tt.of(dty), ends,
+                                    auto
+                                  );
+                                  tt.Found.yes(g, a, tt.Why.case(acts, r1, wt, wp, wa), auto, ok3)
+                                } else {
+                                  tt.Tree.free(a);
+                                  tt.Found.no(g, tt.No.tired, auto)
+                                }
+                              },
+                            }
                           }
                         },
                       },

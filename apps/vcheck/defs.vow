@@ -4,8 +4,9 @@ import "term.vow";
 // ----- What is declared -----
 
 // What is known of a declaration that is only believed: that it makes types, that it is no function with a body, or that it is one with `n`
-// parameters.
-type tt.Body { type_, none, some(n: i64) } derive (eq)
+// parameters. `acts`: that it is a `proc`, with `n` parameters, or -1 if it has no body, and whether it says that it ends; `now`:
+// that its body is being judged.
+type tt.Body { type_, none, some(n: i64), acts(n: i64, ends: Bool, now: Bool) } derive (eq)
 
 type tt.Def {
   missing, // nothing is known, and nothing may mention it
@@ -18,6 +19,9 @@ type tt.Def {
   unfold(ty: tt.Term, of: i64), // that the function number `of`, which has a measure, is equal to its body
   data(ty: tt.Term, n: i64, m: i64), // a type with `n` parameters; the next `m` declarations are its constructors
   ctor(ty: tt.Term, of: i64, n: i64, m: i64), // of the type number `of`, with `n` parameters and `m` fields
+  // A `proc` with the body `b` in the scope of its `n` parameters. `ends`: it says that it ends, and recurses on the parameter `on`, or
+  // not at all if that is -1.
+  acts(ty: tt.Term, b: tt.Term, n: i64, on: i64, ends: Bool),
 } derive (eq)
 
 // The last one first. The first one has the number 0.
@@ -35,9 +39,33 @@ fn tt.find(l: tt.Defs, n: i64) -> tt.Def {
     more(d, rest) => if tt.size(rest) == n { d } else { tt.find(rest, n) },
   }
 }
+// Whether a declaration is a `proc`.
+fn tt.Def.is_proc(d: tt.Def) -> Bool {
+  match d {
+    given(_, b) => match b {
+      acts(_, _, _) => true,
+      _ => false,
+    },
+    acts(_, _, _, _, _) => true,
+    _ => false,
+  }
+}
+// Whether its name is a term that has a type. That of a `proc` has none: no type, no proof and no `fn` may have it in it (6.2).
 fn tt.Def.known(d: tt.Def) -> Bool {
   match d {
     missing => false,
+    _ => !tt.Def.is_proc(d),
+  }
+}
+// Whether a call of it ends, and a call of what it gives. A `fn` always does, since no statement is in it (`tt.acting`); of a `proc` that says
+// nothing it is not known. What is believed without a body is believed to.
+fn tt.Def.ends(d: tt.Def) -> Bool {
+  match d {
+    given(_, b) => match b {
+      acts(_, ends, _) => ends,
+      _ => true,
+    },
+    acts(_, _, _, _, ends) => ends,
     _ => true,
   }
 }
@@ -51,6 +79,7 @@ fn tt.Def.says(d: tt.Def) -> tt.Term {
     unfold(ty, _) => ty,
     data(ty, _, _) => ty,
     ctor(ty, _, _, _) => ty,
+    acts(ty, _, _, _, _) => ty,
   }
 }
 
@@ -61,6 +90,7 @@ fn tt.Def.body(d: tt.Def) -> tt.Body {
     fun(_, _, n, _) => tt.Body.some(n),
     falls(_, _, n, _) => tt.Body.some(n),
     data(_, _, _) => tt.Body.type_,
+    acts(_, _, n, _, ends) => tt.Body.acts(n, ends, false),
     _ => tt.Body.none,
   }
 }
@@ -69,3 +99,24 @@ fn tt.Def.body(d: tt.Def) -> tt.Body {
 fn tt.i64() -> tt.Term { tt.Term.glob(0) }
 fn tt.bool() -> tt.Term { tt.Term.glob(1) }
 fn tt.truth(b: Bool) -> tt.Term { if b { tt.Term.glob(2) } else { tt.Term.glob(3) } }
+// `proc(a)`, the type of a call that has effects and gives an `a` (5.5).
+fn tt.effect(a: tt.Term) -> tt.Term { tt.Term.app(tt.Term.glob(30), a) }
+fn tt.is_effect(t: tt.Term) -> Bool {
+  match t {
+    app(f, _) => match f {
+      glob(n) => n == 30,
+      _ => false,
+    },
+    _ => false,
+  }
+}
+// What a call of this type gives: `a` for `proc(a)`, and for any other type the type itself.
+fn tt.gain(t: tt.Term) -> tt.Term {
+  match t {
+    app(f, a) => match f {
+      glob(n) => if n == 30 { a } else { t },
+      _ => t,
+    },
+    _ => t,
+  }
+}

@@ -8,13 +8,13 @@ use vow_syntax::{parse_file, Globals, ParseOptions};
 
 /// A part of the library, and the kernel after it, where a broken rule of ownership stops nothing.
 #[derive(Clone)]
-struct Base {
-    globals: Globals,
-    env: Env,
-    decls: Vec<Decl>,
+pub(super) struct Base {
+    pub(super) globals: Globals,
+    pub(super) env: Env,
+    pub(super) decls: Vec<Decl>,
 }
 
-fn base(parts: &[&str]) -> Base {
+pub(super) fn base(parts: &[&str]) -> Base {
     let mut b = Base { globals: Globals::with_builtins(), env: Env::new().with_ownership_aside(), decls: Vec::new() };
     for (i, name) in ["builtins", "std"].iter().chain(parts).enumerate() {
         let text = real::read(&repo(&format!("std/{name}.vow")));
@@ -35,7 +35,7 @@ fn after(b: &Base, text: &str) -> Option<Vec<Decl>> {
 }
 
 /// `decls` with `tag` before each of their names, so that many programs fit into one file.
-fn tagged(decls: &[Decl], tag: &str) -> Vec<Decl> {
+pub(super) fn tagged(decls: &[Decl], tag: &str) -> Vec<Decl> {
     let new = |n: &str| -> vow_core::Name { format!("{tag}{n}").into() };
     let mine: HashSet<_> = decls.iter().flat_map(decl_group).map(|(n, _)| n).collect();
     let one = |d: &Decl| {
@@ -679,7 +679,18 @@ fn a_type_in_disguise_changes_nothing() {
         fn part_bad(ref a: Str, ref b: Str) -> ref(a) Str { b }
         fn part_good(ref a: Str, ref b: Str) -> ref(a) Str { a }
         ";
-    let run = move || {
+    nothing_changes("disguised", text, (200, 60));
+}
+
+/// The same of procs and loops: their parameters, what they give, the variables of a loop, what it gives, and each `let`.
+#[test]
+fn a_type_in_disguise_changes_no_proc() {
+    nothing_changes("disguised-procs", include_str!("procs.vow"), (200, 0));
+}
+
+/// More types than `most.0` are hidden in `text`, and at least `most.1` in a function whose name ends with `_bad`.
+fn nothing_changes(title: &str, text: &str, most: (usize, usize)) {
+    let run = || {
         let b = base(&[]);
         let decls = after(&b, text).expect("parses");
         let mut second = Rechecker::new();
@@ -718,9 +729,9 @@ fn a_type_in_disguise_changes_nothing() {
                 }
             }
         }
-        assert!(hidden > 200 && bad > 60, "{hidden} types are hidden, {bad} of them in what is wrong");
+        assert!(hidden > most.0 && bad >= most.1, "{hidden} types are hidden, {bad} of them in what is wrong");
         let (mut wrong, mut counts) = (Vec::new(), BTreeMap::new());
-        for (name, ok, kind, why) in both("disguised", &b, all) {
+        for (name, ok, kind, why) in both(title, &b, all) {
             *counts.entry((ok, kind.clone())).or_insert(0) += 1;
             if !ok && kind == "proved" || ok && kind == "refused" {
                 wrong.push(format!("{name}: second {ok}, third {kind} {why}"));
@@ -729,7 +740,9 @@ fn a_type_in_disguise_changes_nothing() {
         println!("{counts:?}");
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     };
-    std::thread::Builder::new().stack_size(1 << 30).spawn(run).expect("thread").join().expect("no panic");
+    std::thread::scope(|s| {
+        std::thread::Builder::new().stack_size(1 << 30).spawn_scoped(s, run).expect("thread").join().expect("no panic");
+    });
 }
 
 /// The mark at a `match` that says whether it only looks is compared with what it is a `match` on (7.3), as the second checker does (`E2651`).
@@ -823,9 +836,15 @@ fn a_function_that_takes_too_long_is_not_judged() {
             all(&|i| format!("Str.drop(a{i});"), " ")
         )
     };
+    // The same in a loop.
+    let rounds = |n: usize| {
+        let lines: String = (0..n).map(|i| format!("let s{} = s{i}; ", i + 1)).collect();
+        format!("proc rounds{n}(k: i64) -> i64 {{ loop (s0: Str = Str.from_i64(k)) -> i64 {{ {lines} Str.drop(s{n}); break(0) }} }} ")
+    };
     let text = format!(
-        "fn short{} fn long{} fn numbers{} {} {}",
+        "fn short{} {} fn long{} fn numbers{} {} {}",
         moves(200, "Str", drop),
+        rounds(200) + &rounds(1000),
         moves(1000, "Str", drop),
         moves(1000, "i64", "$"),
         fields(60),
@@ -854,7 +873,9 @@ fn a_function_that_takes_too_long_is_not_judged() {
         for name in ["short", "numbers", "Wide60", "wide60", "deep"] {
             assert_eq!(all[name].0, "proved", "{name}: {}", all[name].1);
         }
-        for name in ["long", "wide400"] {
+        // All of it is judged but its end.
+        assert_eq!(all["rounds200"], ("not judged", "that it ends"));
+        for name in ["long", "rounds1000", "wide400"] {
             assert_eq!(all[name], ("not judged", "too many steps"), "{name}");
         }
         assert!(took < Duration::from_secs(20), "it took {took:?}");

@@ -105,6 +105,7 @@ fn tt.Way.second(w: tt.Way) -> tt.Way {
 fn tt.event(r: tt.Role, at: tt.At) -> tt.Events {
   match r {
     other => tt.Events.none,
+    again => tt.Events.none,
     holds => tt.one(
       match at {
         called(_) => tt.Event.held,
@@ -136,6 +137,7 @@ fn tt.given_to(l: tt.Defs, g: tt.Around, x: tt.Term, at: tt.At, a: tt.Events) ->
 fn tt.when_called(at: tt.At, a: tt.Events) -> tt.Events {
   match at {
     called(_) => a,
+    rounds(_, _) => a,
     _ => tt.runs(a),
   }
 }
@@ -145,19 +147,22 @@ fn tt.when_looked(part: Bool, a: tt.Events) -> tt.Events {
 }
 
 // What happens to the variable on the way `w` through `t`, from left to right. The scopes are those of `tt.use`. What a function does stands
-// where the function does.
+// where the function does, and what a loop does is what one round of it does: `tt.every_round` has the others.
 fn tt.trace(l: tt.Defs, g: tt.Around, t: tt.Term, at: tt.At, ty: tt.Term, w: tt.Way) -> tt.Events {
   match t {
     var(i) => tt.event(tt.role(g, i), at),
     lam(_, a, b) => tt.trace(
-      l, tt.Around.more(tt.Role.other, tt.of_param(a), g), b, tt.At.body(at), tt.Term.done, w
+      l, tt.Around.more(tt.At.role(at), tt.of_param(a), g), b, tt.At.body(at), tt.Term.done, w
     ),
+    round(n, _, b) => tt.trace(l, g, b, tt.At.turn(n, tt.At.flags(at)), tt.Term.done, w),
     app(f, x) => {
       let to = tt.place_of(l, g, f, x, tt.At.is_lent(at));
       tt.when_called(
         at,
         tt.join(
-          tt.trace(l, g, f, tt.At.called(tt.At.is_lent(at)), tt.Term.done, tt.Way.first(w)),
+          tt.trace(
+            l, g, f, tt.calling(f, at, tt.lends_part(l, g, x, to)), tt.Term.done, tt.Way.first(w)
+          ),
           tt.given_to(
             l, g, x, to,
             if tt.At.is_nowhere(to) {
@@ -462,6 +467,7 @@ fn tt.runs_fits(u: tt.Use, a: tt.Events) -> tt.fits_use(tt.let_go(u), tt.runs(a)
 fn tt.event_fits(r: tt.Role, at: tt.At) -> tt.fits_use(tt.stood(r, at), tt.event(r, at)) {
   match r {
     other => auto,
+    again => auto,
     _ => match at {
       params(_, lent) => if lent { auto } else { auto },
       _ => auto,
@@ -570,6 +576,25 @@ fn tt.given_fits(
   }
 }
 
+fn tt.many_fits(u: tt.Use, a: tt.Events) -> tt.fits_use(tt.many_times(u), a)
+  where tt.fits_use(u, a) {
+  if tt.stops(a) {
+    auto
+  } else {
+    match u {
+      lent => {
+        ghost let _ = tt.more_lent(a);
+        auto
+      },
+      _ => auto,
+    }
+  }
+}
+fn tt.rounds_fits(lent: Bool, u: tt.Use, a: tt.Events) -> tt.fits_use(tt.rounds_use(lent, u), a)
+  where tt.fits_use(u, a) {
+  if lent { auto } else { tt.many_fits(u, a) }
+}
+
 // What `tt.use` says of a term is so on every way through it.
 fn tt.use_fits(
   l: tt.Defs, g: tt.Around, t: tt.Term, at: tt.At, ty: tt.Term, w: tt.Way
@@ -577,16 +602,24 @@ fn tt.use_fits(
   match t {
     var(i) => tt.event_fits(tt.role(g, i), at),
     lam(_, a, b) => {
-      let h = tt.Around.more(tt.Role.other, tt.of_param(a), g);
+      let h = tt.Around.more(tt.At.role(at), tt.of_param(a), g);
       ghost let ih = tt.use_fits(l, h, b, tt.At.body(at), tt.Term.done, w);
       tt.closure_fits(
         at, tt.use(l, h, b, tt.At.body(at), tt.Term.done),
         tt.trace(l, h, b, tt.At.body(at), tt.Term.done, w)
       )
     },
+    round(n, _, b) => {
+      let to = tt.At.turn(n, tt.At.flags(at));
+      ghost let ih = tt.use_fits(l, g, b, to, tt.Term.done, w);
+      tt.rounds_fits(
+        tt.At.unclear(at, n), tt.use(l, g, b, to, tt.Term.done),
+        tt.trace(l, g, b, to, tt.Term.done, w)
+      )
+    },
     app(f, x) => {
       let to = tt.place_of(l, g, f, x, tt.At.is_lent(at));
-      let c = tt.At.called(tt.At.is_lent(at));
+      let c = tt.calling(f, at, tt.lends_part(l, g, x, to));
       let u = tt.use(l, g, f, c, tt.Term.done);
       let a = tt.trace(l, g, f, c, tt.Term.done, tt.Way.first(w));
       let v = if tt.At.is_nowhere(to) { tt.Use.none } else { tt.use(l, g, x, to, tt.Term.done) };
@@ -696,6 +729,83 @@ fn tt.use_fits(
 }
 
 // ----- What is promised -----
+
+// The ways of the rounds of a loop, and what happens in all of them.
+type tt.Ways { last(w: tt.Way), more(w: tt.Way, rest: tt.Ways) }
+fn tt.trace_all(l: tt.Defs, g: tt.Around, b: tt.Term, at: tt.At, ws: tt.Ways) -> tt.Events {
+  match ws {
+    last(w) => tt.trace(l, g, b, at, tt.Term.done, w),
+    more(w, rest) => tt.join(
+      tt.trace(l, g, b, at, tt.Term.done, w), tt.trace_all(l, g, b, at, rest)
+    ),
+  }
+}
+fn tt.again_fits(
+  u: tt.Use, a: tt.Events, b: tt.Events
+) -> tt.fits_use(tt.many_times(u), tt.join(a, b))
+  where tt.fits_use(tt.many_times(u), a), tt.fits_use(tt.many_times(u), b) {
+  if tt.stops(a) {
+    ghost let _ = tt.join_stops(a, b);
+    auto
+  } else {
+    match u {
+      none => if tt.stops(b) {
+        ghost let _ = tt.join_stops(a, b);
+        auto
+      } else {
+        match a { _ => auto }
+      },
+      lent => if tt.stops(b) {
+        ghost let _ = tt.join_stops(a, b);
+        auto
+      } else {
+        ghost let _ = tt.join_lent(a, b, true, true);
+        auto
+      },
+      held => if tt.stops(b) {
+        ghost let _ = tt.join_stops(a, b);
+        auto
+      } else {
+        ghost let _ = tt.join_lent(a, b, true, true);
+        auto
+      },
+      _ => auto,
+    }
+  }
+}
+fn tt.rounds_again(
+  lent: Bool, u: tt.Use, a: tt.Events, b: tt.Events
+) -> tt.fits_use(tt.rounds_use(lent, u), tt.join(a, b))
+  where tt.fits_use(tt.rounds_use(lent, u), a), tt.fits_use(tt.rounds_use(lent, u), b) {
+  if lent { auto } else { tt.again_fits(u, a, b) }
+}
+// What `tt.use` says of a loop is so for any number of rounds, whatever way each of them takes. So a loop consumes nothing from outside of it.
+fn tt.every_round(
+  l: tt.Defs, g: tt.Around, n: i64, a: tt.Term, b: tt.Term, at: tt.At, ty: tt.Term, ws: tt.Ways
+) -> tt.fits_use(
+  tt.use(l, g, tt.Term.round(n, a, b), at, ty),
+  tt.trace_all(l, g, b, tt.At.turn(n, tt.At.flags(at)), ws)
+) {
+  let to = tt.At.turn(n, tt.At.flags(at));
+  let u = tt.use(l, g, b, to, tt.Term.done);
+  match ws {
+    last(w) => {
+      ghost let i = tt.use_fits(l, g, b, to, tt.Term.done, w);
+      tt.rounds_fits(tt.At.unclear(at, n), u, tt.trace(l, g, b, to, tt.Term.done, w))
+    },
+    more(w, rest) => {
+      ghost let i = tt.use_fits(l, g, b, to, tt.Term.done, w);
+      ghost let i2 = tt.rounds_fits(
+        tt.At.unclear(at, n), u, tt.trace(l, g, b, to, tt.Term.done, w)
+      );
+      ghost let i3 = tt.every_round(l, g, n, a, b, at, ty, rest);
+      tt.rounds_again(
+        tt.At.unclear(at, n), u, tt.trace(l, g, b, to, tt.Term.done, w),
+        tt.trace_all(l, g, b, to, rest)
+      )
+    },
+  }
+}
 
 // On every way through `b` that does not stop, an owned variable that `tt.owns` lets pass is consumed exactly once, and nothing looks at it
 // after that. `h` is the scope in which it is the variable that is looked at.
