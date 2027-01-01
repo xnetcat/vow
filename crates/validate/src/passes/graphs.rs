@@ -666,8 +666,8 @@ impl Run<'_> {
                 match i.meaning.gives(&x, i.stops.is_some()) {
                     Gives::Value(x) => Some(vec![x]),
                     Gives::End => self.stop(Seen::Stop(i.stops.as_ref().map_or(1, |s| s.text))),
-                    // Of 0 any number of zeros is right. A division stops the machine.
-                    Gives::Anything if matches!(i.meaning, Meaning::ZerosBelow { .. }) => one(self.some(&x)),
+                    // Of 0 any number of zeros is right, and it is the same one each time. A division stops the machine.
+                    Gives::Anything if matches!(i.meaning, Meaning::ZerosBelow { .. }) => one(0x1234_5678_9abc_def1),
                     Gives::Anything => self.stop(Seen::Fault(format!("{:?} of {x:x?}", i.meaning))),
                 }
             }
