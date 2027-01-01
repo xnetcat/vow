@@ -13,6 +13,11 @@ const THINGS: &str = "
     type Row { end, more(n: i64, rest: Row) }
     type Is(n: i64) { is }
     type Low { low(n: i64, ghost h: 0 <= n) }
+    fn Kind() -> Type(1) { Type }
+    fn Num() -> Kind() { i64 }
+    fn Truth() -> Kind() { Bool }
+    fn Act() -> Type { proc(n: i64) -> i64 }
+    type Keep { keep(f: Act()) }
     builtin fn any(ghost A: Type, ghost B: Type, x: A) -> B;
     builtin fn because(ghost A: Type, ghost B: Type, ghost h: A) -> B;
     fn len(ref s: Str) -> i64 { Str.len(s) }
@@ -241,6 +246,18 @@ const TYPES: &[Case] = &[
         "proc g(n: i64, b: Bool) -> i64 { n } proc f(n: i64, b: Bool) -> i64 { g(n, b) }",
     ),
     ("another result", "E2602", "proc f(n: i64) -> Bool { any(i64, Bool, say(n)) }", "proc f(n: i64) -> i64 { say(n) }"),
+    (
+        "another result behind a name whose type is computed",
+        "E2602",
+        "proc f(n: i64) -> Truth() { any(i64, Bool, say(n)) }",
+        "proc f(n: i64) -> Num() { say(n) }",
+    ),
+    (
+        "`break` of another type behind such a name",
+        "E2602",
+        "proc f(n: i64) -> Truth() { loop (i: Num() = 0) -> Bool { if i == n { break(any(i64, Bool, i)) } else { continue(i +% 1) } } }",
+        "proc f(n: i64) -> Num() { loop (i: Num() = 0) -> i64 { if i == n { break(i) } else { continue(i +% 1) } } }",
+    ),
     ("a `let` of another type", "E2602", "proc f(n: i64) -> Bool { let b: Bool = any(i64, Bool, say(n)); b }", "proc f(n: i64) -> Bool { let k: i64 = say(n); k == 0 }"),
     (
         "one branch of another type",
@@ -710,6 +727,10 @@ fn claims_that_are_not_judged_are_named() {
             "proc f(n: i64) -> i64 forever { loop (i: i64 = 0) -> i64 forever { if i == n { break(i) } else { continue(i +% 1) } } }",
             "that it goes on only in a loop that says `forever`",
         ),
+        (
+            "proc f(x: Keep, n: i64) -> i64 { match x { keep(g) => { let a = g(n); a } } }",
+            "a call of something whose type has to be computed",
+        ),
     ];
     let run = || {
         let b = base(&[]);
@@ -731,7 +752,8 @@ fn claims_that_are_not_judged_are_named() {
             let of = |name: String| said.iter().find(|v| v.1 == name).map(|v| (v.0.as_str(), v.2.as_str())).expect("said");
             assert_eq!(of(format!("right{i}.f")), ("not judged", *reason), "{text}");
             let wrong = of(format!("wrong{i}.f"));
-            assert!(wrong.0 == "refused" || *reason == "a proc with a measure", "{text}: {wrong:?}");
+            let of_type_alone = ["a proc with a measure", "a call of something whose type has to be computed"].contains(reason);
+            assert!(wrong.0 == "refused" || wrong.0 == "not judged" && of_type_alone, "{text}: {wrong:?}");
         }
     };
     std::thread::scope(|s| {

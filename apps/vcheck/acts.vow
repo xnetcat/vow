@@ -265,6 +265,27 @@ fn tt.Env.acts(ref e: tt.Env, ref g: tt.Vars, ref t: tt.Tree, up: i64, n: i64) -
   }
 }
 
+fn tt.Vars.hides(ref g: tt.Vars, i: i64, n: i64) -> Bool {
+  match g {
+    empty => false,
+    bind(_, a, rest) => if i == 0 { tt.Tree.pis(a) < n } else { tt.Vars.hides(rest, i - 1, n) },
+    set(_, a, _, rest) => if i == 0 { tt.Tree.pis(a) < n } else { tt.Vars.hides(rest, i - 1, n) },
+  }
+}
+// Whether `t` is a call of something whose type has to be computed before one sees what the call gives, or has such a call at its end. Then the
+// guess above says no and may be wrong, so that the rules do not take `t` says nothing.
+fn tt.Env.hides(ref e: tt.Env, ref g: tt.Vars, ref t: tt.Tree, up: i64, n: i64) -> Bool {
+  match t {
+    var(i) => if up <= i { tt.Vars.hides(g, i - up, n) } else { 0 < n },
+    glob(k) => tt.Tree.pis(tt.Entry.says(tt.Env.at(e, k))) < n,
+    app(f, _) => tt.Env.hides(e, g, f, up, n + 1),
+    def(_, _, v, b) => tt.Env.hides(e, g, v, up, 0) || tt.Env.hides(e, g, b, up + 1, 0),
+    case(h, _, _, _, _, arms) => tt.Env.hides(e, g, arms, up + tt.extra(h), 0),
+    arm(_, m, _, b, rest) => tt.Env.hides(e, g, b, up + m, 0) || tt.Env.hides(e, g, rest, up, 0),
+    _ => false,
+  }
+}
+
 // ----- Where `proc(a)` stands -----
 
 fn tt.Tree.in_place(ref t: tt.Tree, out: Bool) -> Bool {

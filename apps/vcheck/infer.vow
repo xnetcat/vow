@@ -653,7 +653,8 @@ rec {
               match tt.Env.check(depth - 1, e, tt.within(proof, k), g, v, x) {
                 no(g, why, at) => {
                   tt.Tree.free(r1);
-                  tt.Found.no(g, why, auto)
+                  let hides = tt.No.is_wrong(why) && !proof && tt.Env.hides(e, g, v, 0, 0);
+                  tt.Found.no(g, if hides { tt.No.alien(54) } else { why }, auto)
                 },
                 yes(g, w2, at, ok2) => {
                   let inner = if tt.Tree.is_done(want) {
@@ -1083,8 +1084,8 @@ rec {
       }
     }
   }
-  // The same where the two are no equal types. Function types that differ in marks alone are brought to the same parts first: `b` to `a` with
-  // the marks of `b`, then that to `a`.
+  // The same where the two are no equal types. `b` may compute to `Type` where `Own` is asked for. Function types that differ in marks alone are
+  // brought to the same parts first: `b` to `a` with the marks of `b`, then that to `a`.
   fn tt.Env.convert_marks(
     depth: i64, ref e: tt.Env, proof: Bool, g: tt.Vars, ref t: tt.Tree, b: tt.Tree, ref a: tt.Tree,
     ghost w: tt.Why,
@@ -1097,9 +1098,24 @@ rec {
       let red(a1, _, _, _) = tt.Env.head(depth - 1, tt.steps_most(), e, g, 0, tt.Tree.clone(a));
       let red(b1, _, _, _) = tt.Env.head(depth - 1, tt.steps_most(), e, g, 0, tt.Tree.clone(b));
       let other = tt.Tree.marks_differ(a1, b1);
-      let c = tt.Tree.remark(a1, b1);
+      let low = tt.Tree.is_own(a) && tt.Tree.is_type(b1);
+      let c = if low { tt.Tree.clone(b1) } else { tt.Tree.remark(a1, b1) };
+      ghost let _ = tt.Tree.is_own_is(a);
       tt.Tree.free(b1);
-      let r: tt.Shown(e.l, proof, tt.scope_of(g), tt.Claim.has(tt.of(t), tt.of(a))) = if !other {
+      let r: tt.Shown(e.l, proof, tt.scope_of(g), tt.Claim.has(tt.of(t), tt.of(a))) = if low
+        && tt.Tree.is_type(c) {
+        ghost let _ = tt.Tree.is_type_is(c);
+        match tt.Env.convert(depth - 1, e, proof, g, t, b, c, w, ok) {
+          no(g, why, at) => {
+            tt.Tree.free(c);
+            tt.Shown.no(g, why, auto)
+          },
+          yes(g, w2, at, ok2) => {
+            tt.Tree.free(c);
+            tt.Shown.yes(g, tt.Why.low(w2), auto, auto)
+          },
+        }
+      } else if !other {
         tt.Tree.free(b);
         tt.Tree.free(c);
         tt.Shown.no(g, tt.No.wrong, auto)

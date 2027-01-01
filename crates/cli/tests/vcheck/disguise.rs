@@ -27,12 +27,19 @@ fn places(t: &Term) -> Vec<Option<(Around, bool)>> {
             v.extend(arms.iter().map(|a| Some((vec![None; a.binders.len() + usize::from(eq_name.is_some())], false))));
             v
         }
-        Term::Loop { .. } => children(t).iter().map(|_| None).collect(),
+        Term::Loop { vars, ends, .. } => {
+            let front = |n: usize| -> Around { vars[..n].iter().map(|v| Some(v.ty.clone())).collect() };
+            let mut v: Vec<_> = (0..vars.len()).flat_map(|i| [Some((front(i), true)), here()]).collect();
+            v.push(a_type());
+            v.extend(ends.measure().map(|_| Some((front(vars.len()), false))));
+            v.push(Some((front(vars.len()), false)));
+            v
+        }
         _ => children(t).iter().map(|_| here()).collect(),
     }
 }
 
-/// `t` with each variable from outside of it changed by `f`. `None` where a loop stands.
+/// `t` with each variable from outside of it changed by `f`.
 fn with_vars(t: &TermRef, depth: u32, f: &mut dyn FnMut(u32) -> u32) -> Option<TermRef> {
     if let Term::Var { idx, .. } = **t {
         return Some(if idx < depth { t.clone() } else { var(f(idx - depth) + depth) });
@@ -114,7 +121,9 @@ fn hidden(t: &TermRef, around: &Around, way: &str, name: &str, takes: &mut dyn F
 
 /// Calls `f` for each type in `t`, and puts there what it gives.
 fn each_type(t: &TermRef, around: &mut Around, is_type: bool, f: &mut dyn FnMut(&TermRef, &Around) -> Option<TermRef>) -> TermRef {
-    if is_type {
+    // `proc(a)` is what the kernel makes of `proc(..) -> a`, and no type that a program can name.
+    let of_a_proc = matches!(&**t, Term::App { fun, .. } if matches!(&**fun, Term::Global { name, .. } if &**name == "proc"));
+    if is_type && !of_a_proc {
         if let Some(new) = f(t, around) {
             return new;
         }

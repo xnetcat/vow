@@ -13,15 +13,15 @@ vow run apps/vcheck/run.vow -- nat.core
 proved add_zero
 proved add_succ
 proved three
-out triangle: a proc
+proved triangle
 proved gauss
-out main: a proc
-58 proved
-34 proved, using axioms and functions without a body
+not judged main: uses io.print_i64
+59 proved
+36 proved, using axioms and functions without a body
 10 proved, using what was not judged
-82 believed: axioms, and functions and types without a body
-36 not judged beyond their types
-8 not judged at all
+86 believed: axioms, and functions and types without a body
+37 not judged beyond their types
+0 not judged at all
 0 refused
 ```
 
@@ -32,7 +32,7 @@ No part of `vow check` or `vow build` uses this checker. It is a first step, and
 ## What it knows
 
 Universes, `Pi`, `fn`, calls, `let`, variables, declarations, numbers and the arithmetic of `i64` on them, `Eq`, `refl`, `Eq.elim`, data
-types, `match` with and without `with h`, [linear values, `ref` and views](#ownership), `fn`s that recurse on parts of a parameter or have [a measure that falls](#recursion-on-a-measure), equality by evaluation, and `auto` where both sides of the goal are
+types, `match` with and without `with h`, [linear values, `ref` and views](#ownership), `fn`s that recurse on parts of a parameter or have [a measure that falls](#recursion-on-a-measure), [`proc`s and loops](#procs-and-loops), equality by evaluation, and `auto` where both sides of the goal are
 equal by definition or the file has a [plan](#plans) for it.
 
 The language also has [`f` equal to `fn(x) => f(x)`](../LANGUAGE.md#54-equality). The rules here have it for the name of a function that does not recurse, which is equal to its body with its parameters as `fn`s (`tt.spelled`). They do not have it for
@@ -48,32 +48,48 @@ It says of each declaration one of five things:
 | `out` | it is not judged at all, and what mentions it is not either |
 | `refused` | it breaks a rule, or cannot be read. What mentions it is `out` |
 
-Not judged are an `auto` with neither equal sides nor a plan, functions that call each other and have a measure, procs, loops, texts, floating-point numbers, and data types
+Not judged are an `auto` with neither equal sides nor a plan, functions that call each other and have a measure, texts, floating-point numbers, threads, and data types
 that have themselves inside another type, such as a tree with a list of trees. The reason stands behind the name.
+
+A `proc` is `proved` only if all that it says is judged. If its body follows the rules of typing and ownership, and it says that it ends, and why it ends is not in the file, then it is `not judged`: `that it ends`. If the body breaks a rule, it is `refused` all the same.
 
 On the 61 programs of `examples/`, each with all that it imports, together:
 
-| | Declarations |
+| | Before procs | Now | Of these procs |
+|---|---:|---:|---:|
+| proved | 16,639 | 16,978 | 339 |
+| proved, using axioms and functions without a body | 11,646 | 13,537 | 1,891 |
+| proved, using what was not judged | 2,950 | 7,110 | 4,160 |
+| believed | 9,418 | 10,735 | 1,317 |
+| not judged beyond their types | 5,424 | 10,881 | 5,457 |
+| not judged at all | 13,363 | 199 | 70 |
+| refused | 0 | 0 | 0 |
+
+Of the 13,234 procs, 1,317 have no body. Of the other 11,917 the checker proves 6,390. 5,457 have a body that is not judged:
+
+| Why not | Procs |
 |---|---:|
-| proved | 16,625 |
-| proved, using axioms and functions without a body | 11,646 |
-| proved, using what was not judged | 2,950 |
-| believed | 9,418 |
-| not judged beyond their types | 5,424 |
-| not judged at all | 13,363 |
-| refused | 0 |
+| that it ends: a loop with `ends by`, or a call of a proc whose end is not judged | 2,661 |
+| texts | 2,023 |
+| an `auto` without a plan | 455 |
+| a measure of the proc itself | 116 |
+| it uses something that is not judged at all | 84 |
+| linear values, nearly all a loop that gives a view | 69 |
+| threads | 25 |
+| `forever` | 10 |
+| a group | 9 |
+| floating-point numbers | 5 |
 
-Of the 5,424 there are 1,900 that use something which was not judged, 1,761 with `auto`, 1,320 with texts, 210 members of instances, 123 with linear values, 83 with floating-point numbers, 25 types inside another type and 2 functions that run at compile time.
-The library counts once for each program that imports it.
+The library counts once for each program that imports it. Of the 10,881 in the table above there are 3,343 with texts, 2,661 whose end is not judged, 2,216 with `auto` and 1,984 that use something which was not judged.
+Over `examples/`, 233 files of `std/` and 94 of `apps/` there are 84,709 procs: 37,740 are proved, 8,830 have no body, 37,687 are not judged beyond their types, 17,721 of these for their end, and 452 are not judged at all. None is refused, and nothing that was proved before is lost.
 
-Before the checker knew linear values it proved 16,059, 3,771 and 1,034 of the same declarations, and did not judge 14,539: 10,946 for linear values, 2,795 that used something, 306 with `auto` and 190 with texts. Functions that own something mostly use
-functions of the library without a body, such as `std.mem.load`, so most of what is new uses axioms. More wait for `auto` and texts now because linear values were the first reason that was found before. The 123 are `std.mem.load` and `std.mem.store`, once for each
-program, and one more: they have a type under `ref` that has to be computed first.
+`std.mem.load` and `std.mem.store` are not judged, once for each program: they have a type under `ref` that has to be computed first.
+`io.print_i64` is a builtin that the compiler knows and no file declares, so the 14 declarations that use it are not judged.
 
 A function that is not judged has its `f.unfold` left out, and what uses that is not judged either.
 
-The file with the checker itself has 2,456 declarations, which are 2,951 with each constructor and each `f.unfold` counted. It proves 2,390 of them: 1,805 outright, 329 with axioms and 256 with something that was not judged. 116 are believed,
-250 are not judged beyond their types, 113 of these for `auto` and 56 for texts, and 195 are not judged at all, 191 of them procs.
+The file with the checker itself has 2,543 declarations, which are 3,059 with each constructor and each `f.unfold` counted. It proves 2,573 of them: 1,900 outright, 371 with axioms and 302 with something that was not judged. 156 are believed,
+324 are not judged beyond their types, 121 of these for `auto`, 79 for texts and 36 for their end, and 6 are not judged at all.
 
 ## What is proved
 
@@ -81,6 +97,7 @@ The file with the checker itself has 2,456 declarations, which are 2,951 with ea
 |---|---|
 | `term.vow` | terms, with numbers for variables; shifting and substitution |
 | `rules.vow` | the rules: `tt.steps`, `tt.equal` (equality by definition), `tt.holds` (typing), `tt.ends` (recursion), `tt.makes` (constructors), `tt.stands` (a declaration), `tt.right` (a program). None of it runs |
+| `acts.vow` | what the program asks of [statements](#procs-and-loops), with its proof |
 | `uses.vow` | the rules of [ownership](#ownership): `tt.use` (what a term does with a variable) and `tt.owns` (whether it may). None of it runs |
 | `once.vow` | what these rules promise. None of it runs |
 | `owner.vow` | the program that decides them, with its proof |
@@ -122,7 +139,7 @@ Proved, without an axiom of its own:
 - **Evaluation follows the rules**, and so does the test that a function ends and that a data type may exist.
 - **Equality by definition keeps constructors apart**: `tt.apart` in `laws.vow`. If `tt.equal` relates two terms, and both are calls of constructors, numbers, universes, function types, calls of
   data types, equations or `refl`, then they are of the same kind, with the same constructor or number. This holds in every scope and for all terms, also those without a type.
-  `tt.true_is_not_false` says it for a right program that has the first 30 declarations: no derivation of `tt.equal` relates `true` and `false`.
+  `tt.true_is_not_false` says it for a right program that has the first 31 declarations: no derivation of `tt.equal` relates `true` and `false`.
 - **One use of `conv` does not lead to `Eq(Bool, true, false)`** from `Eq(Bool, true, true)`: `tt.one_conv`, for such a program and in every scope. It does not cover several uses with other types in between.
 - **Nothing with a body stands between a data type and its last constructor**, and no other data type: `tt.only_constructors`. There are constructors, and declarations of which only the type is known, or nothing.
 - **Laws of shifting and substitution**: shifting by nothing changes nothing, two shifts are one, a substitution undoes a shift, and a
@@ -152,6 +169,45 @@ A function with a measure never unfolds by evaluation, as in the language. Inste
 Why this is right: the numbers that are at least 0 have no chain that falls for ever, so the body gives one value for each `x`, by induction on `m(x)`, and this value satisfies the equation. If `m(x)` is not above 0 there is no `y` to call `rec` with. The body cannot
 see which proof it hands over, because proofs are `ghost`. This is an argument in words; the rules are written, and not proved consistent.
 
+### Procs and loops
+
+The file has no statements. `a; b` is a `let`, a test is a `match`, and a call of a `proc` is a call ([5.5](../LANGUAGE.md#55-function-types-and-functions-as-arguments)). So a statement is a term here too, and the question is which type it has.
+
+`proc(A)` is the type of a statement that gives an `A`. `proc` is the number 30 of the 31 declarations that are there before a program. The type of `proc f(x: A) -> R` is `(x: A) -> proc(R)`. Rules in `tt.holds`:
+
+| Rule | What it says |
+|---|---|
+| `glob` | the name of a `proc` has its type only where the program runs, and none in a proof or in a type |
+| `give` | if `b : A`, then `b : proc(A)`: a statement that does nothing. Not in a proof |
+| `then` | if `v : proc(A)`, and `y : proc(C)` in the scope with `x : A`, then `let x: A = v; y` has the type `proc(C)`. `y` knows of `x` its type and not its value, `C` may not name `x`, and `x` is not `ghost` |
+| `case` with `acts` | a `match` with a motive `P`, whose arms are statements that give a `P`, has the type `proc(P)`. So the facts of a test are the ones that an `fn` has: `with h`, and a `match` on a `Bool` for `if` |
+| `round` | a loop, below. Not in a proof |
+
+No other rule has a premise or a parameter with such a type: `tt.holds` refuses it for the variable of a `Pi`, an `fn` and a `let`, and for an argument. And `proc(A)` may stand only as what a function gives (`tt.in_place`). So no declaration can give it another name, such as `fn P() -> Type { proc(Str) }`.
+
+There is no rule that takes an `A` out of a `proc(A)` but `then`, and that gives a `proc` again. So no value of a type without `proc`, no type and no proof depends on what a statement gives. Evaluation has no step for a `proc`. This is read off the rules, and no theorem.
+
+A loop is the term `round(n, T, b)` with its first values as arguments. `T` is `(x1: A1) -> .. -> (xn: An) -> proc(R)`, the variables of the loop with their types, and conditions as `ghost` ones. `b` is the body as a function of `continue`, `break` and the variables ([6.6](../LANGUAGE.md#66-loops)):
+
+```text
+continue : T
+break    : (r: R) -> proc(R)
+b        : T -> ((r: R) -> proc(R)) -> T
+```
+
+So `continue(v1, .., vn)` is a call with arguments of the types of the variables, and a condition that does not hold again in the next round has no proof there. `tt.turns` asks that each path through the body ends with one of the two and that neither is anywhere else: not in an argument, a type, or an `fn`.
+`R` stands outside of the variables. A loop without variables is written with one of the type `Unit`.
+
+Each variable of a loop is settled like a parameter: an owned one is consumed on each path, by `continue` too, or the proc is refused. The rules of ownership have one new case for what a loop takes from outside. The body runs any number of times, so `taken` is `wrong` and `lent` is `held` until the loop is over (`tt.many_times`). A `ref` variable is a part of what its first value is a part of,
+and `continue` may not give it a part of something else (`tt.strays`, `E2553`). A loop that gives a view is not judged: these rules do not say what its `break` lends.
+
+**`ends`.** A proc that says `ends` stands if everything that its body names ends, if there is no loop in it, and if it does not call itself or does so on parts of one parameter (`tt.all_end`, `tt.ends`). `fn`s end, procs that say `ends` do, and so do builtins other than `fun.call`, `fun.run`, `fun.drop` and `fun.drop_once`.
+What is called without a name is a variable, and who gave it a value named it there, as in [5.12](../LANGUAGE.md#512-procs-that-end). A proc that says it and has a loop without `ends by` is refused.
+
+A loop with `ends by m` and a proc with `ends by m` are right if `m` falls. The file says that it does and not why: for a `fn` it has two proofs at each call, and for these it has none. So the checker reads such a proc as one without a claim, judges the types and the ownership of its body, and then says `not judged`: `that it ends`. For a proc with a measure of its own it judges the type alone.
+
+`par let` and `spawn` are not judged: `threads`.
+
 ### Ownership
 
 The rules of [chapter 7](../LANGUAGE.md#7-ownership) stand in `uses.vow`, beside the rules of typing. Those only ask whether a variable is there when the program runs. A type stays what it is, and nothing splits a scope between the parts of a term.
@@ -170,8 +226,8 @@ What it says of a type without computing it is `yes`, `no` or `unknown`: whether
 | 7.2, 5: what is borrowed is never consumed | `tt.stood` for the role `part`, `tt.settled` |
 | 7.2, 6: the fields of an owned value are owned, those of a borrowed one borrowed | `tt.fields_well`, `tt.among` |
 | 7.2, 7: all arms consume the same | `tt.either` |
-| 7.2, 8: loops | left out, with loops |
-| 7.2, 9: what a function value borrows | `tt.closure` and the role `holds`: only where it is named or passed on. `tt.whole`: a call without all its arguments holds nothing. `tt.may_lend`, `tt.gives_bare`, `tt.stays`: what comes back has no function in it. `tt.arg_well`, `tt.arm_well`, `tt.elim_well`: no function type for a type variable that could hide one. `tt.arrow_in`, `tt.simple` and `tt.complete` say of a type that it is no function type only if they see what it is: a data type, a builtin type, a parameter, a name of a data type. `par let` and `spawn` are left out, with procs |
+| 7.2, 8: loops | `tt.many_times`. Each variable of a loop is settled like a parameter |
+| 7.2, 9: what a function value borrows | `tt.closure` and the role `holds`: only where it is named or passed on. `tt.whole`: a call without all its arguments holds nothing. `tt.may_lend`, `tt.gives_bare`, `tt.stays`: what comes back has no function in it. `tt.arg_well`, `tt.arm_well`, `tt.elim_well`: no function type for a type variable that could hide one. `tt.arrow_in`, `tt.simple` and `tt.complete` say of a type that it is no function type only if they see what it is: a data type, a builtin type, a parameter, a name of a data type. `par let` and `spawn` are left out |
 | 7.3, 1: the root is borrowed for the whole call | `tt.passed` at a `view` |
 | 7.3, 2: no part of a value after its owner is gone | `tt.is_part_of`, `tt.looked`, `tt.among`, and rule 7.2, 3 for the parts |
 | 7.3, 3: a copy is nobody's | `tt.may_copy`, `tt.part_if` |
@@ -179,7 +235,7 @@ What it says of a type without computing it is `yes`, `no` or `unknown`: whether
 | 7.5, 1: `-> ref(a)` | the mark `kept` of a parameter. `tt.lent_well`: the result has an owner |
 | 7.5, 2: what a view is | `tt.comes`, `tt.assembles` |
 | 7.5, 3: its anchors | `tt.shows` |
-| 7.5, 4: a view with a name | `tt.part_if`, `tt.then`. That of a loop is left out |
+| 7.5, 4: a view with a name | `tt.part_if`, `tt.then`. That of a loop: `tt.At.role` at `vars`, `tt.strays` |
 | 7.5, 5: no anchor leaves its scope | `out` in `tt.kept_well` and `tt.fields_well` |
 | 7.5, 6: where a view may stand | `tt.stood`, `tt.comes` |
 
@@ -189,6 +245,7 @@ as in the second checker. Behind a `match` it may not: that has the type that is
 `once.vow` says what the rules promise, without an axiom. `tt.trace` lists what happens to a variable on one path through a term, from left to right.
 
 - `tt.settled_once`: if `tt.owns` lets an owned variable pass, then on every path that does not end in a `match` without arms the variable is consumed exactly once, and nothing looks at it after that. `tt.param_once` says it of a parameter.
+- `tt.every_round`: what `tt.use` says of a loop is so for any number of rounds one after the other, whatever path each of them takes. So a loop that `tt.owns` lets pass consumes nothing from outside of it.
 - `tt.settled_lent`: if `tt.owns` lets a borrowed variable pass, then on every path that does not end in a `match` without arms it is only looked at, and never consumed.
 
 Both say nothing of a path that ends in a `match` without arms, not even of what comes before its end. The rules refuse `Str.drop(s); match x {}` for a borrowed `s`; the theorems do not.
@@ -226,6 +283,8 @@ An evaluation for types and proofs does not know who owns what, so none of this 
 - **That the paths of `tt.trace` are those of the machine.** It is written beside `tt.use`, with the order of evaluation of 7.3, and has to be read.
 - **That a call lets go of what it borrowed.** In `tt.trace` every borrow ends with its call. A call that gives a function keeps what it was given, and so does one without all its arguments. That there is none of these is a rule (`tt.whole`, `tt.complete`, `tt.stays`), and no theorem:
   a version of it that was wrong had the same proofs, as [below](#what-the-rules-of-ownership-had-wrong).
+- **That a proc that says `ends` does end.** The rule is written, and that it is enough is an argument: a body that names only what ends, has no loop and calls itself only on parts of a finite value takes finitely many steps. `tt.trace` has only finite paths and says nothing of it.
+- **What a proc does.** The rules say which type a statement has and who owns what. They say nothing of the order of effects, or of what is printed or written. That `round` is run as a loop is for the compiler.
 - **What happens on a path that stops**, as said [above](#ownership).
 
 ### What the first version had wrong
@@ -251,7 +310,7 @@ A second review found that the rules took a type that is not positive, which the
 for `D` in the fields as they are written, and `F` does not show it. Nothing false is known to follow: a `match` on `D` had no right arms, because one of its constructors was missing. Now, as long as a data type lacks constructors, the next declaration
 has to be one, or one of which only the type is known, or nothing (`tt.due`, `tt.Def.fills`).
 
-These derivations are in `crates/cli/tests/vcheck/forged.txt`, written for the rules of today, with others. A test asks that `vow check` refuses each of the 38. It also takes the condition on steps out of the rules, and then four of them are accepted,
+These derivations are in `crates/cli/tests/vcheck/forged.txt`, written for the rules of today, with others. A test asks that `vow check` refuses each of the 59. It also takes the condition on steps out of the rules, and then four of them are accepted,
 the condition on what follows a data type, and then two others are, the condition that an `auto` whose sides are not equal has a plan, and then eight others are, the condition that `f.unfold` says what the body is, and then one other is,
 the condition on ownership, and then six others are, and the one on types that differ in marks, and then one other is.
 
@@ -277,6 +336,15 @@ A review of these rules then found six more, which random damage had not reached
 - **`-> ref` with a result that has no owner**, as `i64`, was taken: `tt.lent_well`.
 
 The damaged declarations of the test have such types now, too: in every third of them one type is an applied lambda, a name, or a name with a computed kind.
+
+### What was wrong with procs and loops
+
+- **A name for the type of a statement.** The first version took `fn P() -> Type { proc(Str) }`. Then `P()` is a type like any other for the rules that look for `proc(..)` as it is written, and a parameter or a field could have it. No proof of something false came of it, and the parser makes no such declaration. `tt.in_place` refuses it.
+- **A loop that gives a view** was refused, also if it was right. The programs of the second checker about ownership showed it. It is not judged now.
+- **A type whose own type has to be computed.** After `fn K() -> Type(1) { Type }` and `fn T() -> K() { i64 }` a proc with the result `T()` was refused, and a `fn` with a parameter `Box(T())` before there were procs here. The program did not compute `K()` to see that `T()` is a type that may be copied. It does now. The rules were right.
+- **A proc in a field of a named type.** `let a = f(k)` was refused if `f` came out of a field of the type `F()`, with `fn F() -> Type { proc(n: i64) -> i64 }`. The program guesses from the written type of `f` whether the rule `then` or the one for a plain `let` is meant. Where that does not show, a wrong guess is `not judged` now.
+
+The last two came out when each type of the procs in the tests was hidden in three ways. Nothing in `examples/`, `std/` or `apps/` has them.
 
 ### Why evaluation should be confluent
 
@@ -319,14 +387,18 @@ program, with written rules, looks at the same declarations.
 `crates/cli/tests/vcheck.rs` compares the two:
 
 - all programs in `examples/` and parts of `std/`: nothing is refused;
-- declarations of five programs, one of them about ownership, damaged at random as in `crates/recheck/tests/fuzz.rs`. What the third proves, the second has to accept;
+- declarations of six programs, one of them about ownership and one about procs and loops, damaged at random as in `crates/recheck/tests/fuzz.rs`. What the third proves, the second has to accept;
 - 9 functions with measures, damaged at random. Each keeps the reasons of the calls that it had, so it lies about why it ends. Of 1,164, 222 were accepted by both, 814 by neither and 128 only by the second;
 - 16 functions with a measure and without an end: it stays, grows, falls below 0, wraps at the smallest number, is no number, or the call is in a function value, a proof, a type or the function's own type. Each is tried with every reason that a call in the test has.
   The second checker refuses them and the third proves none;
-- the programs in the tests of the second checker about ownership (`crates/recheck/tests/own.rs`), which keep and break each rule of 7.2 to 7.5: of 483, 376 can be read in the test. The second refuses 196 of their declarations. The third refuses 104 of these, leaves 92 open and proves none.
+- the programs in the tests of the second checker about ownership (`crates/recheck/tests/own.rs`), which keep and break each rule of 7.2 to 7.5: of 564, 381 can be read in the test. The second refuses 198 of their declarations. The third refuses 129 of these, leaves 69 open and proves none.
   Of what the second takes it refuses none;
 - 34 pairs of programs, one that breaks a rule of ownership and one next to it that keeps it: a value used twice, never, in one arm, after it was moved, while it is borrowed, given away though it is borrowed, returned though it is borrowed, a part that outlives the whole, a function that is called twice or
   dropped with an owned value in it, a `ghost` place taken for a use, a field left behind by `_`, and types behind computed types and type parameters. The first is refused by both, the second accepted by both;
+- 98 pairs of procs and loops, made in the same way: a value from outside that a loop consumes, an owned variable that `continue` or `break` leaves behind, a `ref` variable that gets a part of something else, `continue` with an argument of another type, one too few or a condition that does not hold, `break` in an argument or an `fn`, a proc in a proof, a type or a `ghost` place,
+  and `ends` on what does not end. Some of them are damaged core terms that the parser cannot make. The first of each pair is refused by both, the second accepted by both;
+- each type in 24 procs, hidden in the same three ways as in the `fn`s below: none is refused that the second takes, and none is proved that it refuses;
+- procs whose claim to end is not judged, each once as it is and once with a result of another type: the first is `not judged` with its reason, the second refused;
 - nine pairs with [a type that hides a function](#what-the-rules-of-ownership-had-wrong), and each type in a program of 20 declarations hidden in three ways, one at a time. Of the 771 declarations that this gives the second refuses 299, and the third proves none of these. It refuses none that the second takes;
 - each mark that a variable of an arm can have, on ten kinds of fields: only the right one is accepted, by both;
 - the other mark at each `match` of 13 functions, each on a value of another kind, and `-> ref` at three results without an owner: both refuse the same ones;
@@ -334,11 +406,11 @@ program, with written rules, looks at the same declarations.
 - 45 attacks made by hand: universes, wrong motives, recursion without an end, types that contain functions from themselves, a proof that uses itself, names twice;
 - small programs with one kind of step in each plan, and copies of their plans, most with changed bytes and 3,540 of them for the opposite of the goal: none of these is proved;
 - bounds of `&`, shifts, quotients and remainders by 16 numbers, with the ends of `i64` among them. The plan for each true bound is tried on all six operations and on a bound that is wrong by one: 709 of these are false for some number, and none is proved;
-- 38 derivations made by hand that the rules must not allow, and `laws.vow` and `once.vow`, which the program does not need;
+- 59 derivations made by hand that the rules must not allow, and `laws.vow` and `once.vow`, which the program does not need;
 - a declaration that cannot be read among others, and files with a name twice or a line feed in a name;
 - damaged files, files with a depth of 40,000, and terms of 2^60 nodes in a small file.
 
-Of 1,913 damaged declarations of the test in the CI 254 were accepted by both, 826 refused by both, and 833 not judged. In a long run (20 seeds, 329,093 damaged declarations: 45,608, 143,148 and 140,303) the third accepted none that the second refuses. The other 34 only the second accepted.
+Of 2,261 damaged declarations of the test in the CI 344 were accepted by both, 917 refused by both, 998 not judged, and 2 accepted only by the second. In a long run before procs (20 seeds, 329,093 damaged declarations: 45,608, 143,148 and 140,303) the third accepted none that the second refuses. The other 34 only the second accepted.
 
 Differences that remain:
 
@@ -350,7 +422,9 @@ They make the third checker refuse what the second takes: 34 of the damaged decl
 
 The comparison found one mistake in the rules of typing: they allowed `let ref` for a value that is copied, and `ref` parameters of data types, which are `E2625` in the language. Nothing false followed from it. The rules say so now.
 
-The 61 programs of `examples/` take the third checker 7.3 s together, from the file to the verdicts, and 2.1 s before it knew ownership, one after the other on the same machine with nothing else running. That is 3.5 times as much. Of the 7.3 s, 1.0 s go into the declarations that it proved before, and 4.7 s into
+With procs and loops the 61 programs of `examples/` take 1.5 times as long as before: 15.7 s against 10.6 s, one after the other, on a machine that was doing other work too. On the quiet machine of the measurement below that would be about 11 s. The time goes into 12,000 bodies that were skipped before.
+
+Before procs they took the third checker 7.3 s together, from the file to the verdicts, and 2.1 s before it knew ownership, one after the other on the same machine with nothing else running. That is 3.5 times as much. Of the 7.3 s, 1.0 s go into the declarations that it proved before, and 4.7 s into
 the 10,254 that it proves now and did not judge then, which are larger. Typing takes 43 % of the time, following plans 32 %, ownership 12 %, reading 8 % and comparing types 4 %. The second checker takes about 15 s for the same programs, and judges all: that is how much longer
 `vow check --no-cache` takes than with `--no-recheck`, on one thread. That was measured earlier, on the same machine while it was busy. The repairs after the review of the rules of ownership
 changed neither the counts above nor the time: 8.0 s against 8.1 s for the version before, one after the other.
@@ -395,7 +469,7 @@ Terms are a byte and their parts. Variables are numbers: 0 is the innermost.
 | 12 | `match` | bits (1 `with h`, 2 borrows), name of `h`, value, its type, name and type of the motive, `u32 n`, and for each constructor in order: its name, `u32 n` marks and names, body |
 | 13, 14 | text, floating-point number | `u32 n` and bytes; `u64` |
 | 15 | `auto` | its reason |
-| 16 to 20 | a loop, `continue`, `break`, a field, an argument that was left out | see `crates/core/src/written.rs`; the reader in Vow skips such a declaration by its length |
+| 16 to 20 | a loop, `continue`, `break`, a field, an argument that was left out | see `crates/core/src/written.rs`. The reader in Vow makes [`round`](#procs-and-loops) of a loop, and calls of its first two variables of `continue` and `break`. It skips a declaration with one of the other two by its length |
 | 21 | not finished by the kernel | nothing |
 
 The reason of an `auto` is what the second checker found (`crates/recheck/src/decide.rs`):
@@ -503,28 +577,30 @@ The sizes of today's parts are lines of Rust without comments and tests. The siz
 | arithmetic | 4,872 | 10,097 lines are here, for most of it | checked afterwards: the solver writes down why, and a program in Vow, with a proof, follows it |
 | groups with a measure, types inside types | in `recheck` | 1,000 | proved, in this checker |
 | linear values, `ref` | 1,331 | 5,050 lines are here, but for loops and threads | proved, in this checker |
-| procs, loops, `ends` | in `recheck` | 2,500 | proved, in this checker |
+| procs, loops, `ends` | in `recheck` | 2,000 lines are here, but for measures and threads | proved, in this checker |
 | parser and elaboration | 17,128, and `kernel` 13,090 | 25,000 | checked afterwards: the core terms are checked, and statements and bodies are compared with the text |
 | lowering | 13,921 | 20,000 | a proof would gain most here: a mistake changes what a program does, and only tests look for it |
 | optimiser passes, code generators | 58,405 | not all | checked afterwards, as [`crates/validate`](validate.md) does with registers: one checker for many passes, which may stay in Rust |
 
 Most to gain from Vow have the parts that decide: checkers, and the program that follows a certificate. Parts that only search or make things faster can stay as they are if something small checks what they make.
 
-Arithmetic, `decreases` and ownership are there for nearly all `fn`s that `examples/` and `std/` ask for. By count, these come next in `examples/`: 13,234 procs, which are not judged at all, 1,761 declarations with an `auto` that has no plan, and 1,320 with texts. 1,900 use
+Arithmetic, `decreases`, ownership, procs and loops are there for most of what `examples/` and `std/` ask for. By count, these come next in `examples/`: 3,343 declarations with texts, 2,661 procs whose end is not judged, 2,216 with an `auto` that has no plan. 1,984 use
 one of these.
 
 - **Texts** need a term for the bytes in the file and rules that say what `Str.len` and `Str.byte` of one are. A text is static data, so it is a view with no anchor (7.5), and `tt.comes` has to say so.
-- **`auto` without a plan**: 254 different declarations, most of `vec`, `text` and `table`, about places in a part of a vector or in a hash table. Most of them were left for linear values before.
+- **Why the measure of a loop falls** has to be in the file, as it is for a `fn`: two proofs at each `continue`, each an `auto` with its plan, and the same for a proc with a measure. That is version 5 of the format. In the rules `continue` then has the type of `rec` [above](#recursion-on-a-measure), with the measure of the round that it stands in, and `tt.all_end` lets such a loop pass.
+- **`auto` without a plan**: mostly declarations of `vec`, `text` and `table`, about places in a part of a vector or in a hash table.
+- **`par let` and `spawn`** are marks on a `let`: two branches are joined like the arguments of one call, with `held` for all that they borrow.
+- **A loop that gives a view** needs a rule for what its `break` lends: what `tt.comes` says of each `break`, with the `ref` variables standing for their first values.
+- **`io.print_i64`** can be one more of the first declarations.
 
-What was learned for procs and loops:
+What was learned with procs and loops:
 
-- A judgement beside `tt.holds`, for one variable at a time, does not change the types or the derivations. `tt.use` gets a new case for each new form, and `tt.owns` one for each place where a variable begins.
-- A loop is a scope of its own: its variables are settled like parameters, in the body as in a function. What it uses from outside goes through `tt.use` once, and `taken` has to become `wrong` there (7.2, 8), because the body runs more than once.
-- `continue` and `break` consume like the arguments of a call, and no path leaves them. So they give `never` after what their arguments do, and `tt.either` needs nothing new. Where they stand is a new `tt.At`, which knows whether a loop variable is a `ref`.
-- A `ref` loop variable needs its anchors as a set that `continue` may not enlarge (`E2553`). `tt.shows` can be asked for each anchor on its own, as it is for a function `-> ref(a)`.
-- `par let` and `spawn` are marks on a `let`: two branches are joined like the arguments of one call, with `held` for all that they borrow.
-- That a proc ends is no part of ownership. `tt.trace` has only finite paths, and needs a way to say how many rounds a loop makes before `once.vow` can speak of one.
+- `continue` as a variable with the type of the loop needs no rule of its own for its arguments, the conditions and the mark of each: the rule for calls has them.
+- `continue` and `break` do not give `never` in the rules of ownership. They end the round, and an owned value of the body that is left at a `continue` is lost. So both are calls whose result is the result, and a path through them has to consume all that a path of a function has to.
+- The kernel makes a variable of the loop from an owned value that only a `break` consumes, so `break(eat(s))` is right for an `s` from outside, and comes here as `continue(.., s)` on the other paths.
+- A condition that a claim needs, such as that a proc ends, is best kept apart from the typing: a proc can then be judged for all but this, and a mistake in it still be found.
 - The frames of `infer.vow` have no room for more parameters in the group that infers types. New forms belong into functions of their own.
 
-A group with a measure needs one variable for each member in the body of each, with the measure of the member that is called against the measure of the one that calls. No declaration of `examples/` or `std/` waits for that alone; 5 functions of
+A group with a measure needs one variable for each member in the body of each, with the measure of the member that is called against the measure of the one that calls. No `fn` of `examples/` or `std/` waits for that alone; 5 functions of
 `apps/vcheck` do.

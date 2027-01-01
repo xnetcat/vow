@@ -1997,8 +1997,10 @@ fn tt.rounds_as(
 ) -> Eq(tt.Use, tt.rounds_use(lent, u), tt.rounds_use(lent, u2)) {
   Eq.elim(
     tt.Use, u, u2,
-    fn(z: tt.Use, ghost _: Eq(tt.Use, u, z)) => Eq(tt.Use, tt.rounds_use(lent, u), tt.rounds_use(lent, z)), a,
-    auto
+    fn(z: tt.Use, ghost _: Eq(tt.Use, u, z)) => Eq(
+      tt.Use, tt.rounds_use(lent, u), tt.rounds_use(lent, z)
+    ),
+    a, auto
   )
 }
 fn tt.Env.use(
@@ -2849,8 +2851,10 @@ fn tt.rounds_owned(
 ) -> Eq(tt.Sure, tt.rounds_own(lent, u), tt.rounds_own(lent, u2)) {
   Eq.elim(
     tt.Sure, u, u2,
-    fn(z: tt.Sure, ghost _: Eq(tt.Sure, u, z)) =>
-      Eq(tt.Sure, tt.rounds_own(lent, u), tt.rounds_own(lent, z)), a, auto
+    fn(z: tt.Sure, ghost _: Eq(tt.Sure, u, z)) => Eq(
+      tt.Sure, tt.rounds_own(lent, u), tt.rounds_own(lent, z)
+    ),
+    a, auto
   )
 }
 fn tt.Env.elim_well(

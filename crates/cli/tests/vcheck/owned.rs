@@ -679,7 +679,18 @@ fn a_type_in_disguise_changes_nothing() {
         fn part_bad(ref a: Str, ref b: Str) -> ref(a) Str { b }
         fn part_good(ref a: Str, ref b: Str) -> ref(a) Str { a }
         ";
-    let run = move || {
+    nothing_changes("disguised", text, (200, 60));
+}
+
+/// The same of procs and loops: their parameters, what they give, the variables of a loop, what it gives, and each `let`.
+#[test]
+fn a_type_in_disguise_changes_no_proc() {
+    nothing_changes("disguised-procs", include_str!("procs.vow"), (200, 0));
+}
+
+/// More types than `most.0` are hidden in `text`, and at least `most.1` in a function whose name ends with `_bad`.
+fn nothing_changes(title: &str, text: &str, most: (usize, usize)) {
+    let run = || {
         let b = base(&[]);
         let decls = after(&b, text).expect("parses");
         let mut second = Rechecker::new();
@@ -718,9 +729,9 @@ fn a_type_in_disguise_changes_nothing() {
                 }
             }
         }
-        assert!(hidden > 200 && bad > 60, "{hidden} types are hidden, {bad} of them in what is wrong");
+        assert!(hidden > most.0 && bad >= most.1, "{hidden} types are hidden, {bad} of them in what is wrong");
         let (mut wrong, mut counts) = (Vec::new(), BTreeMap::new());
-        for (name, ok, kind, why) in both("disguised", &b, all) {
+        for (name, ok, kind, why) in both(title, &b, all) {
             *counts.entry((ok, kind.clone())).or_insert(0) += 1;
             if !ok && kind == "proved" || ok && kind == "refused" {
                 wrong.push(format!("{name}: second {ok}, third {kind} {why}"));
@@ -729,7 +740,9 @@ fn a_type_in_disguise_changes_nothing() {
         println!("{counts:?}");
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     };
-    std::thread::Builder::new().stack_size(1 << 30).spawn(run).expect("thread").join().expect("no panic");
+    std::thread::scope(|s| {
+        std::thread::Builder::new().stack_size(1 << 30).spawn_scoped(s, run).expect("thread").join().expect("no panic");
+    });
 }
 
 /// The mark at a `match` that says whether it only looks is compared with what it is a `match` on (7.3), as the second checker does (`E2651`).

@@ -883,7 +883,9 @@ fn tt.many_times(u: tt.Use) -> tt.Use {
   }
 }
 // The same of a loop that stands where a view is asked for. These rules do not say what its `break` lends.
-fn tt.rounds_use(lent: Bool, u: tt.Use) -> tt.Use { if lent { tt.Use.open } else { tt.many_times(u) } }
+fn tt.rounds_use(lent: Bool, u: tt.Use) -> tt.Use {
+  if lent { tt.Use.open } else { tt.many_times(u) }
+}
 fn tt.rounds_own(lent: Bool, v: tt.Sure) -> tt.Sure { if lent { tt.Sure.unknown } else { v } }
 
 // What `t` does with the variable. `ty`: of arms, the type of what is matched.

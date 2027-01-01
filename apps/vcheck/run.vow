@@ -139,6 +139,8 @@ fn tt.how(k: i64) -> Str {
     "a type without constructors"
   } else if k == 53 {
     "a proc without a body"
+  } else if k == 54 {
+    "a call of something whose type has to be computed"
   } else {
     "unknown"
   }
