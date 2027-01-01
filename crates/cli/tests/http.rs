@@ -1076,6 +1076,39 @@ fn gets_the_last_answer(s: &Running, last: &str, status: &str, what: &str) -> bo
     true
 }
 
+/// A client that goes on sending behind its last answer holds the server for five seconds and no longer, also when the last of
+/// what it sends comes just before that.
+#[test]
+fn who_goes_on_sending_holds_a_server_for_five_seconds() {
+    let held = |target| {
+        let mut s = Running::start(server(), target, &["1"]);
+        let mut c = s.connect();
+        let from = Instant::now();
+        c.write_all(b"GET /a HTTP/1.0\r\n\r\n").expect("write");
+        // The last one after 4.8 seconds. An error only says that the server has closed, and when it did is measured below.
+        for _ in 0..8 {
+            std::thread::sleep(Duration::from_millis(600));
+            let _ = c.write_all(b"more");
+        }
+        assert_eq!(s.line(), "0");
+        let held = from.elapsed();
+        assert_eq!(s.end(), Some(0));
+        held
+    };
+    std::thread::scope(|scope| {
+        for target in sockets() {
+            scope.spawn(move || {
+                // A machine that stands still makes one of them longer or shorter, but not three.
+                let mut times = Vec::new();
+                while !times.last().is_some_and(|t: &Duration| (4900..5500).contains(&t.as_millis())) {
+                    assert!(times.len() < 3, "{target:?}: {times:?}");
+                    times.push(held(target));
+                }
+            });
+        }
+    });
+}
+
 /// A client that goes on sending after the last request that is answered still gets the
 /// answer: a server that closes with something unread makes the system throw it away. So it
 /// reads on until it has heard nothing for a second.

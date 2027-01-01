@@ -2789,20 +2789,26 @@ const tls.LONGEST_END: i64 = 5000000000;
 proc tls.linger(r: io.Reader) -> io.Done {
   let mk(h, b, at, end, ended) = r;
   net.finish_writing(h);
-  net.set_timeouts(h, tls.QUIET_END, 0);
   let until = time.monotonic() + tls.LONGEST_END;
   loop (h: io.Handle = h, b: Bytes(65536) = b) -> io.Done {
-    match io.read(h, b, 0, 65536) {
-      error(b, code) => {
-        Bytes.drop(b);
-        break(io.close(h))
-      },
-      ok(b, count) => if (if count == 0 { true } else { until < time.monotonic() }) {
-        Bytes.drop(b);
-        break(io.close(h))
-      } else {
-        continue(h, b)
-      },
+    let left = until - time.monotonic();
+    if left <= 0 {
+      Bytes.drop(b);
+      break(io.close(h))
+    } else {
+      net.set_timeout(h, 20, std.min(left, tls.QUIET_END));
+      match io.read(h, b, 0, 65536) {
+        error(b, code) => {
+          Bytes.drop(b);
+          break(io.close(h))
+        },
+        ok(b, count) => if count == 0 {
+          Bytes.drop(b);
+          break(io.close(h))
+        } else {
+          continue(h, b)
+        },
+      }
     }
   }
 }
