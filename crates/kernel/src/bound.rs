@@ -24,7 +24,7 @@ use vow_core::{Decl, FnDecl, Mult, Name, Span, Term, TermRef};
 
 use crate::check::{Checker, Ctx};
 use crate::globals::Kind;
-use crate::term_util::walk;
+use crate::term_util::for_children;
 use crate::value::{vglobal, Budget, Head, Val, STEP_LIMIT, V};
 use crate::{check_params, stack, Attempt, Env};
 
@@ -83,28 +83,35 @@ impl Deep {
 /// The places of the calls of `f` in `body` that are the last thing it does. One place may stand for several calls, if the
 /// text was copied; then it has to be true of all.
 fn last_calls(f: &str, body: &Term) -> HashSet<Span> {
-    fn last(t: &Term, out: &mut Vec<*const Term>) {
-        match t {
-            Term::Let { body, .. } => last(body, out),
-            Term::Match { arms, .. } => arms.iter().for_each(|a| last(&a.body, out)),
-            Term::App { .. } => out.push(t),
-            _ => {}
-        }
-    }
-    let mut nodes = Vec::new();
-    last(body, &mut nodes);
-    let nodes: HashSet<*const Term> = nodes.into_iter().collect();
     let (mut found, mut others) = (HashSet::new(), HashSet::new());
-    walk(body, 0, &mut |t, _| {
-        if matches!(t, Term::App { .. }) && matches!(spine_head(t), Term::Global { name, .. } if **name == *f) {
-            let is_last = nodes.contains(&(t as *const Term));
-            // The parts of a call are calls with fewer arguments.
-            (if is_last { &mut found } else { &mut others }).insert((t.span(), args(t)));
-        }
+    sort_calls(f, body, true, &mut |t, is_last| {
+        // The parts of a call are calls with fewer arguments.
+        (if is_last { &mut found } else { &mut others }).insert((t.span(), args(t)));
     });
     let most = found.iter().map(|(_, n)| *n).max().unwrap_or(0);
     let is_other = |s: &Span| others.contains(&(*s, most));
     found.iter().map(|(s, _)| *s).filter(|s| *s != Span::NONE && !is_other(s)).collect()
+}
+
+/// Tells `found` each call of `f` in `t`, and whether it is the last thing that happens; `is_last` says so of `t`. That goes by where the
+/// call stands: one term can stand in several places.
+fn sort_calls(f: &str, t: &Term, is_last: bool, found: &mut dyn FnMut(&Term, bool)) {
+    if matches!(t, Term::App { .. }) && matches!(spine_head(t), Term::Global { name, .. } if **name == *f) {
+        found(t, is_last);
+    }
+    let mut inside = |t: &Term, is_last: bool| sort_calls(f, t, is_last, found);
+    match t {
+        Term::Let { ty, val, body, .. } => {
+            ty.iter().chain([val]).for_each(|t| inside(t, false));
+            inside(body, is_last);
+        }
+        Term::Match { scrut, scrut_ty, motive, arms, .. } => {
+            let types = scrut_ty.iter().chain(motive.iter().map(|m| &m.body));
+            [scrut].into_iter().chain(types).for_each(|t| inside(t, false));
+            arms.iter().for_each(|a| inside(&a.body, is_last));
+        }
+        t => for_children(t, &mut |t| inside(t, false)),
+    }
 }
 
 fn spine_head(t: &Term) -> &Term {
@@ -228,5 +235,37 @@ impl Checker<'_> {
         let less = op(I64_SUB, now, next.clone());
         let thirds = thirds && self.proved_shortly(&ctx, &holds(I64_LE, op(I64_SUB, next, less.clone()), less));
         Known { largest, thirds }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::term_util::{app, global, mk, var};
+
+    /// A call that stands at the end and in the value of a `let` is one term, and it is not only the last thing that happens. By the
+    /// address of the term it would be.
+    #[test]
+    fn one_term_can_be_the_last_call_and_another_one() {
+        let at = |n: u32| Span::new(0, n, n + 1);
+        let call = |n: u32| mk(Term::App { fun: global("f"), arg: var(0), span: at(n) });
+        let after = |val: &TermRef, body: &TermRef| {
+            let (name, val, body) = ("x".into(), val.clone(), body.clone());
+            mk(Term::Let { mult: Mult::Many, name, ty: None, val, body, span: Span::NONE, run: Default::default() })
+        };
+        let last = |t: &TermRef| {
+            let mut places: Vec<Span> = last_calls("f", t).into_iter().collect();
+            places.sort_by_key(|s| s.start);
+            places
+        };
+        let (one, two) = (call(1), call(2));
+        assert_eq!(last(&one), [at(1)]);
+        assert_eq!(last(&after(&one, &two)), [at(2)]);
+        assert_eq!(last(&after(&one, &one)), []);
+        // Written twice it is the same.
+        assert_eq!(last(&after(&one, &call(1))), []);
+        // An argument of a call is not the last thing, also if the same term is.
+        assert_eq!(last(&after(&app(global("g"), one.clone()), &one)), []);
+        assert_eq!(last(&after(&global("g"), &after(&global("g"), &one))), [at(1)]);
     }
 }

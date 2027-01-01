@@ -371,7 +371,7 @@ impl<'b> W<'b> {
     /// `P.p(x, x)` has that of `x` twice, and written as a tree it would double with each such call.
     pub fn term(&mut self, t: &TermRef) {
         let long = self.out.len() > self.short;
-        if let (true, Some(twice), Term::App { .. }, 2..) = (long, &mut self.twice, &**t, Rc::strong_count(t)) {
+        if let (true, Some(twice), 2..) = (long, &mut self.twice, Rc::strong_count(t)) {
             match twice.seen.entry(Rc::as_ptr(t)) {
                 Entry::Occupied(n) => {
                     let n = *n.get();
@@ -1223,7 +1223,7 @@ fn each<'d>(d: &'d Decl, f: &mut dyn FnMut(&'d Term) -> bool) {
     let mut visited = 0;
     while let Some(t) = todo.pop() {
         visited += 1;
-        let again = visited > SHORT && matches!(&**t, Term::App { .. }) && Rc::strong_count(t) > 1 && !seen.insert(Rc::as_ptr(t));
+        let again = visited > SHORT && Rc::strong_count(t) > 1 && !seen.insert(Rc::as_ptr(t));
         if !again {
             if f(t) {
                 return;

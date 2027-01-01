@@ -265,3 +265,42 @@ fn a_variable_that_states_nothing_costs_a_sum_nothing() {
     assert!(few.codes.is_empty() && many.codes.is_empty(), "{few:?} {many:?}");
     assert!(many.blocks <= few.blocks + 100, "{few:?} {many:?}");
 }
+
+/// What `auto` writes for an arm has both sides of the goal in every step, and in them the functions with all of their arms. Written out in
+/// each place that was most of what a check held.
+#[test]
+fn what_proofs_have_in_common_is_kept_once() {
+    let n = 14;
+    let arms = |f: &dyn Fn(usize) -> String| (0..n).map(f).collect::<Vec<_>>().join(", ");
+    let text = format!(
+        "type T {{ {} }}
+         fn of(t: T) -> T {{ match t {{ {} }} }}
+         fn says(a: T, b: T) -> i64 {{ match a {{ c0(_, _) => 1, c1(_, _) => 2, _ => match b {{ c2(_, _) => 3, c3(_, _) => 4, _ => 5 }} }} }}
+         fn same(t: T, a: T, u: T, q: T, is: Eq(T, of(t), u), too: Eq(T, of(a), q)) -> Eq(i64, says(t, a), says(u, q)) {{
+           match t {{ c0(_, _) => auto, c1(_, _) => auto, _ => match a {{ c2(_, _) => auto, c3(_, _) => auto, _ => auto }} }}
+         }}",
+        arms(&|i| if i == 5 { "c5(n: i64, m: i64)".into() } else { format!("c{i}(a: T, b: T)") }),
+        arms(&|i| if i == 5 { "c5(n, m) => T.c5(n, m)".into() } else { format!("c{i}(a, b) => T.c{i}(of(a), of(b))") }),
+    );
+    within("equal proofs", &text, None, 20, 20_000);
+}
+
+/// A function that looks at two values of a type with many constructors has an arm for each pair. To compute one call takes the arms that are
+/// chosen, and not a copy of all.
+#[test]
+fn arms_that_are_not_taken_are_not_written() {
+    let n = 20;
+    let arms = |f: &dyn Fn(usize) -> String| (0..n).map(f).collect::<Vec<_>>().join(", ");
+    let inner = |i: usize| arms(&|j| format!("c{j}(m, v) => both(u, v, x, k + m * {})", i * j));
+    let value = |by: usize| (0..60).fold("T.end".to_string(), |t, i| format!("T.c{}(y, {t})", (i * by) % n));
+    let text = format!(
+        "type T {{ end, {} }}
+         fn both(a: T, b: T, x: i64, k: i64) -> i64 {{ let z = x + k; match a {{ end => z, {} }} }}
+         fn t(x: i64, y: i64, ok: y == 0) -> Eq(i64, both({}, {}, x, 0), x) {{ auto }}",
+        arms(&|i| format!("c{i}(n{i}: i64, t{i}: T)")),
+        arms(&|i| format!("c{i}(n, u) => match b {{ end => z, {} }}", inner(i))),
+        value(3),
+        value(7)
+    );
+    within("many arms", &text, None, 20, 3_000);
+}

@@ -67,19 +67,20 @@ impl Run<'_> {
     fn frees_too_early(mut self) -> bool {
         let mut said = self.named(&"run".into(), Vec::new()).err();
         while let (None, Some((f, with))) = (&said, self.kept.pop()) {
+            let mut lent = None;
             let with = match with {
                 Kept::Number => Value::Int(1),
                 Kept::Lent => {
+                    lent = Some(self.texts.len());
                     self.texts.push(true);
                     Value::Named("view".into(), vec![Value::Text(self.texts.len() - 1)])
                 }
                 Kept::Value(v) => v,
             };
-            let text = self.texts.len();
             said = self.apply(f, with).err();
             // One that was lent is gone after the call.
-            if text > 0 {
-                self.texts[text - 1] = false;
+            if let Some(text) = lent {
+                self.texts[text] = false;
             }
         }
         said == Some(Stop::Freed)
@@ -1549,5 +1550,5 @@ fn what_could_meet_is_not_gone_through_in_pairs() {
         })
     });
     println!("{steps:?}");
-    assert!(steps.iter().flatten().all(|s| *s < 3_000_000), "{steps:?}");
+    assert!(steps.iter().all(|[kernel, second]| *kernel < 3_000_000 && *second < 5_000_000), "{steps:?}");
 }

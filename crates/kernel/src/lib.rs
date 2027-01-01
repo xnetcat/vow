@@ -53,6 +53,7 @@ mod said;
 mod same;
 mod scope;
 mod search;
+mod shared;
 mod short;
 mod signature;
 mod single;

@@ -11,6 +11,7 @@ use vow_core::{Arith, DataDecl, Decl, Name, NoFunction, TermRef};
 use crate::ends::Group;
 use crate::sought::Sought;
 use crate::structural::Former;
+use crate::suggest::Mentioned;
 use crate::value::V;
 
 /// A builtin `i64` operation (LANGUAGE.md section 5.2).
@@ -170,6 +171,8 @@ pub(crate) struct Globals {
     constants: Constants,
     /// What was looked for by name since [`crate::Env::check_decl`] began. The copies that it makes ask for the same declaration.
     pub sought: Rc<Sought>,
+    /// What the bodies of functions mention. All copies have the same.
+    pub mentioned: Rc<Mentioned>,
 }
 
 /// See [`Globals`].

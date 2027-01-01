@@ -24,8 +24,9 @@ struct Uses<'a> {
     f: &'a FnDecl,
     /// `(a, b)`: when the parameter `a` is needed, `b` is; `None` stands for the function itself.
     uses: Vec<(Option<usize>, usize)>,
-    /// The types and members that were looked at for a parameter.
-    seen: Vec<(Option<usize>, *const Term, String)>,
+    /// The types and members that were looked at for a parameter, and below how many binders: a variable that stands in two places is one
+    /// term and can be two variables.
+    seen: Vec<(Option<usize>, TermRef, usize, String)>,
     /// There is a type that is no variable and no type with a name: everything could be needed.
     unclear: bool,
 }
@@ -107,11 +108,10 @@ impl Uses<'_> {
 
     /// The member `member` of the type `of`.
     fn member(&mut self, of: &TermRef, member: &str, depth: usize, by: Option<usize>) {
-        let at = (by, Rc::as_ptr(of), member.to_string());
-        if self.seen.contains(&at) {
+        if self.seen.iter().any(|(b, t, d, m)| *b == by && Rc::ptr_eq(t, of) && *d == depth && m == member) {
             return;
         }
-        self.seen.push(at);
+        self.seen.push((by, of.clone(), depth, member.to_string()));
         match spine(of) {
             (Term::Var { idx, .. }, args) if args.is_empty() => {
                 let params = &self.f.params;
@@ -301,5 +301,42 @@ impl Env {
             done = self.check_fn(&last);
         }
         done
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::term_util::{global, var};
+    use vow_core::{Ends, FnKind, Mult, Param, Span};
+
+    /// One variable below three binders and below four is two parameters, also if it is one term. Both members are used.
+    #[test]
+    fn one_term_in_two_places_is_two_variables() {
+        let param = |name: &str| Param { name: name.into(), ty: global("T"), mult: Mult::Many, span: Span::NONE };
+        let f = FnDecl {
+            kind: FnKind::Total,
+            name: "f".into(),
+            params: ["A", "B", "A.size", "B.size"].map(param).into(),
+            ret: global("T"),
+            lends: Default::default(),
+            body: global("T"),
+            export: false,
+            compile: false,
+            constant: false,
+            decreases: None,
+            ends: Ends::Unsaid,
+            member: None,
+            assumes: Vec::new(),
+            limits: Vec::new(),
+            span: Span::NONE,
+        };
+        let g = Globals::default();
+        let mut u = Uses { g: &g, f: &f, uses: Vec::new(), seen: Vec::new(), unclear: false };
+        let of = var(3);
+        for depth in [4, 5, 4, 5] {
+            u.member(&of, "size", depth, None);
+        }
+        assert_eq!((u.uses, u.unclear), (vec![(None, 2), (None, 3)], false));
     }
 }

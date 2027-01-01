@@ -398,11 +398,13 @@ pub(crate) fn says_as_much(said: &Limit, need: &Limit) -> bool {
 ///
 /// The types of parameters are first taken as they are written, which is enough for nearly all. Such a type may be another name of `i64`,
 /// or a call that gives `i64`, and then more is asked than has to be: what falls short is judged once more with these types computed.
-pub(crate) fn check(globals: &Globals, f: &FnDecl) -> R<()> {
+///
+/// Says how many steps it took.
+pub(crate) fn check(globals: &Globals, f: &FnDecl) -> R<u64> {
     judge(globals, f, false).or_else(|e| judge(globals, f, true).map_err(|_| e))
 }
 
-fn judge(globals: &Globals, f: &FnDecl, computes: bool) -> R<()> {
+fn judge(globals: &Globals, f: &FnDecl, computes: bool) -> R<u64> {
     let mut j = Judge {
         computes,
         globals,
@@ -434,7 +436,7 @@ fn judge(globals: &Globals, f: &FnDecl, computes: bool) -> R<()> {
             return Err(Diag::new(E_OWN_FUNCTION, f.body.span(), msg));
         }
     }
-    Ok(())
+    Ok(FUEL - j.m.left())
 }
 
 impl<'g, 'a> Judge<'g, 'a> {
