@@ -714,27 +714,32 @@ fn a_mistake_of_the_compiler_is_an_error_and_not_a_program() {
     stack(at, false).expect("a program that nobody has compared");
 }
 
-/// A function that the check cannot follow is made with fewer passes, and is slower. None of these is: a pass that does something new, or a
-/// check that knows less, shows here before somebody measures it.
+/// A function that the check cannot follow is made with fewer passes, and is slower. None is in the programs that `bench/run.py` compares with
+/// C, as they are and tuned: a pass that does something new, or a check that knows less, shows here before somebody measures it.
 #[test]
 fn hot_programs_keep_all_their_passes() {
     let dir = TempDir::new("fewer");
-    let all: Vec<(&str, &str)> = ["linux-x86_64", "linux-arm64"]
-        .into_iter()
-        .flat_map(|target| {
-            ["matmul/matmul", "matmul/matmul.tuned", "wordcount/wordcount", "sorting/sorting", "editdist/editdist", "nbody/nbody", "vm/vm"]
-                .map(|p| (target, p))
-        })
-        .collect();
-    in_parallel(&all, |(target, program)| {
-        let out = dir.path(&format!("{target}{}", program.replace('/', ".")));
-        let file = root().join(format!("bench/apps/{program}.vow"));
-        let made = vow(&["build", s(&file), "--target", target, "--counts", "-o", s(&out)]);
+    let script = std::fs::read_to_string(root().join("bench/run.py")).expect("the benchmarks");
+    let names = script.split_once("\nAPPS = [").and_then(|(_, s)| s.split_once(']')).expect("the list of the programs").0;
+    let names: Vec<&str> = names.split('"').skip(1).step_by(2).collect();
+    let mut files = Vec::new();
+    for name in &names {
+        for entry in std::fs::read_dir(root().join("bench/apps").join(name)).expect("a program") {
+            files.extend(Some(entry.expect("a file").path()).filter(|p| p.extension().is_some_and(|e| e == "vow")));
+        }
+    }
+    assert!(names.len() >= 17 && files.len() >= 2 * names.len() - 3, "{names:?}: {files:?}");
+    let targets: [&[&str]; 3] = [&["linux-x86_64"], &["linux-x86_64", "--cpu", "avx2"], &["linux-arm64"]];
+    let all: Vec<_> = targets.iter().flat_map(|t| files.iter().map(move |f| (*t, f))).enumerate().collect();
+    in_parallel(&all, |(k, (target, file))| {
+        let out = dir.path(&k.to_string());
+        let made = vow(&[&["build", s(file), "--counts", "-o", s(&out), "--target"], *target].concat());
         assert_eq!(made.status, Some(0), "{}", made.stderr);
         let said = made.stdout.lines().find(|l| l.starts_with("the passes made ")).unwrap_or_else(|| panic!("{}", made.stdout));
         // `the passes made N instructions of N in N functions, and N of these have fewer passes`
         let numbers: Vec<usize> = said.split_whitespace().filter_map(|w| w.parse().ok()).collect();
-        assert!(numbers[2] > 0 && numbers[3] == 0, "{program} for {target}: {said}");
+        assert!(numbers[2] > 0 && numbers[3] == 0, "{} for {target:?}: {}", file.display(), made.stdout);
+        assert!(!made.stderr.contains("was not compared"), "{}", made.stderr);
     });
 }
 
