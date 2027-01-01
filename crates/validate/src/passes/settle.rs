@@ -19,6 +19,9 @@ enum Who {
     Results(u32),
 }
 
+/// What a function keeps as long as others keep these, each with the least end.
+type Given = Vec<(Promise, Vec<Promise>)>;
+
 /// A function whose graphs were compared.
 #[derive(Clone, Debug)]
 pub struct Passed {
@@ -26,12 +29,11 @@ pub struct Passed {
     /// What it does not keep, as far as the last comparison could tell.
     pub broken: Vec<Promise>,
     used: Used,
-    /// What it keeps as long as others keep these, each with the least end.
-    given: Vec<(Promise, Vec<Promise>)>,
+    given: Given,
     /// That comparison took everything for granted that it was told. Else it took nothing, and might keep more.
     told_all: bool,
-    /// It is the same without anything that it was told, too: what it does not keep then.
-    alone: Option<Vec<Promise>>,
+    /// It is the same without anything that it was told, too: what it does not keep then, and what it keeps as long as others do.
+    alone: Option<(Vec<Promise>, Given)>,
     /// What did not hold before others were made again.
     void: Vec<Promise>,
     own: u32,
@@ -164,7 +166,10 @@ impl Passed {
                 self.compared.steps += compared.steps;
                 self.compared.again += compared.again + 1;
             }
-            (_, Some(broken)) => (self.broken, self.used) = (broken.clone(), Used::These(Vec::new())),
+            // Of what was given some may be broken by now. It is given again, and [`settle`] takes it back once more.
+            (_, Some((broken, given))) => {
+                (self.broken, self.given, self.used) = (broken.clone(), given.clone(), Used::These(Vec::new()));
+            }
             (Some(Err(d)), None) => {
                 self.again = None;
                 return Err(d);
@@ -177,7 +182,7 @@ impl Passed {
 
 /// A function that needs nothing of what it was told is compared with it if somebody needs what it may keep then, until it has taken this many
 /// steps. Then that is void.
-const MOST_STEPS: usize = 8_000;
+pub(super) const MOST_STEPS: usize = 8_000;
 
 /// Compares both graphs of a function, and keeps what [`settle`] needs.
 pub fn compare(old: Function, new: Function, said: Said) -> Result<Passed, Difference> {
@@ -188,7 +193,7 @@ pub fn compare(old: Function, new: Function, said: Said) -> Result<Passed, Diffe
         Some(Err(d)) if said.untold => return Err(d),
         first => first.and_then(Result::ok),
     };
-    let alone = first.as_ref().map(|f| f.broken.clone());
+    let alone = first.as_ref().map(|f| (f.broken.clone(), f.given.clone()));
     let Found { compared, broken, given, used } = first.map_or_else(|| check(&old, &new, &said, false), Ok)?;
     let all = Passed::new(&old, &said, compared);
     let again = told.then(|| Box::new((old, new, said)));
@@ -274,8 +279,9 @@ pub fn settle(all: &mut [Passed], from_outside: &[u32], workers: Workers) -> Res
     loop {
         loop {
             let before = void.len();
-            void.extend(all.iter().filter(|p| p.told_all).flat_map(|p| &p.broken));
+            // This breaks more, and so it comes first: then nothing is broken that is not void when it ends.
             all.iter_mut().for_each(|p| p.no_longer_given(&void));
+            void.extend(all.iter().filter(|p| p.told_all).flat_map(|p| &p.broken));
             if void.len() == before {
                 break;
             }

@@ -186,6 +186,7 @@ where to. Where ways meet, the values of both graphs that are the same on all wa
   anything else can be seen, or if it holds on the ways that do not ask. So a check may move in front of a branch or a loop.
 - **Places where ways meet.** Words of the memory that were written in front of such a place, or that the old graph reads right behind it, are compared on all ways, and those that are the same are known behind it. If nobody says what a
   parameter is and it is as far from one of the old graph on all ways that are there, that is taken for a claim, and tested on each way like those that the passes make.
+- **Sizes of values.** Each result has as many words as its instruction makes, and each operand as many as it takes (`wide.rs`), in both graphs. So a value of two words never stands for one of four.
 - **Jump tables.** The code of a table with `exact` asks for no number without an edge. The new graph may have that only if the old one is at an exact table of the same number, or if the number is known to have an edge.
 
 #### Loops
@@ -225,8 +226,9 @@ There are two ways to fail, and they end differently if the last try fails, too.
   of the validator.
 - **Nobody knows**: the comparison was given up, since the function is too large or a fault of the validator itself stopped it. The function is built as it is, `vow build` says on stderr how many of them there are (`--json` has them as `not_compared`), its callers may rely on
   nothing that it promises, and the program is not kept in the cache. A right program must not be refused for its size. What was seen to be wrong is never built.
+  The last try still runs what code generation needs (`legalize`). If that comparison is given up, too, a mistake in there is in the program and this check has not seen it.
 
-The limit counts steps and not seconds: 8,000,000 for a function and 4,000 more for each of its instructions, so a program gives the same code on each machine. Each term that is made or looked at, each fact that is asked and each instruction that is followed costs steps.
+The limit counts steps and not seconds: 8,000,000 for a function and 4,000 more for each instruction and each end of a block, in the copy and in the finished graph, so a program gives the same code on each machine. Each term that is made or looked at, each fact that is asked and each instruction that is followed costs steps.
 In the build of a release a panic of the validator is caught and counts as the second way; in the tests it ends the build.
 
 So a mistake of a pass that changes what a function does gives a function without that pass, and one of the checker costs speed in one function. `vow build --counts` says which functions have fewer passes, those whose passes are told nothing among them, and where the check stopped. In 119
@@ -246,6 +248,8 @@ programs of `examples/`, `apps/` and `bench/` these are 12 of 5,752 functions fo
 - **A choice behind a comparison of two numbers that are known on the only way there.** It is checked which side it takes, and its code is not run.
 - **Vector loops.** They have no graph, so nothing says what they compute.
 - **That a number has an edge.** If the graph says of a `match` that there are no other numbers, the code asks nothing, and the check believes it.
+  `simplify` makes such tables before the copy, so if it is wrong about that, nobody finds it: both graphs say the same. Where a graph says so first (`exact` in `mir.rs`) the number of ways could be kept, and compared with the edges at
+  the copy. That would find an edge that got lost before. It would not find a table that `simplify` or another pass wrongly says it of.
 - **Which end a bounds check has.** Any routine that ends the program will do, whatever it prints.
 - **What comes before the passes.** Lowering, the passes over the program (`opt.rs`), building the graph, the inliner and `simplify` in `middle.rs`, `thin.rs`, `same.rs`, the loops that `vector.rs` makes,
   operations on vectors in lanes (`simd/lanewise.rs`) and `a64twins.rs`. The copy is made behind these. Some rules of `mopt.rs` run there, too: a mistake in `convert_branches` shows only where it changes

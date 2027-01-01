@@ -42,6 +42,7 @@ mod terms;
 #[cfg(test)]
 mod tries;
 mod walk;
+mod wide;
 
 use crate::{Arg, Function, Value};
 pub use settle::{compare, settle, unknown, Passed};
@@ -398,6 +399,9 @@ fn is_sound(f: &Function, shape: &Shape) -> Result<(), Difference> {
         for (k, i) in block.insts.iter().enumerate() {
             if !uses(i).all(|a| known(a, k)) {
                 return wrong(*b, k, "it uses a value that is not there on all ways".into());
+            }
+            if !wide::fits(f, i) {
+                return wrong(*b, k, "a value has another size than the instruction gives or takes".into());
             }
         }
         let k = block.insts.len();

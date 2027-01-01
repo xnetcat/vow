@@ -7,7 +7,7 @@
 use super::shape::Shape;
 use super::{compare, direct, settle, Claim, Promise, Said, Was};
 use crate::meaning::{Meaning, Whole};
-use crate::{Access, Arg, Block, Does, Edge, End, Extend, Function, Inst, Is, Memory, Stop, Test, Touches, Value};
+use crate::{Access, Arg, Block, Does, Edge, End, Extend, Function, Inst, Is, Memory, Stop, Test, Touches, Value, Word};
 use vow_core::workers::Workers;
 
 fn check(old: &Function, new: &Function, said: &Said) -> Result<(), super::Difference> {
@@ -82,8 +82,11 @@ fn one(text: &str) -> Inst {
         ["copy", args @ ..] => inst(Does::Copy, args, results),
         ["load", base, disp] => Inst { memory: access(base, disp, None), ..inst(Does::Compute, &[base], results) },
         ["store", base, disp, v] => Inst { memory: access(base, disp, Some(v)), ..inst(Does::Effect, &[base, v], results) },
-        ["call", f, args @ ..] => {
-            let touches = Touches { memory: true, size: false };
+        ["size"] => Inst { memory: Memory::Runtime(Word::Size), ..inst(Does::Compute, &[], results) },
+        ["own"] => Inst { memory: Memory::Runtime(Word::Own), ..inst(Does::Compute, &[], results) },
+        // `grow` may also make the memory larger.
+        [how @ ("call" | "grow"), f, args @ ..] => {
+            let touches = Touches { memory: true, size: *how == "grow" };
             Inst { touches, ..inst(Does::Call(f.parse().expect("a number")), args, results) }
         }
         _ => panic!("{text}"),
@@ -113,6 +116,7 @@ fn graph(text: &str) -> Function {
             }
             ["ret", all @ ..] => End::Ret(all.iter().map(|a| arg(a)).collect()),
             ["exit", a] => End::Exit(arg(a)),
+            ["tail", f, args @ ..] => End::Tail(f.parse().expect("a number"), args.iter().map(|a| arg(a)).collect()),
             [how @ ("switch" | "exact"), a, ways @ ..] => {
                 let edges = ways.iter().map(|w| edge(std::slice::from_ref(w))).collect();
                 End::Switch { arg: arg(a), edges, exact: *how == "exact" }
@@ -1281,5 +1285,163 @@ fn what_a_parameter_of_a_loop_stands_for_is_made_again() {
         ("x = sub b i", "x = sub b a"),
     ] {
         with(&new.replace(from, to)).expect_err("it is another one");
+    }
+}
+
+/// Of a `match` in a loop one way goes on with the next turn, and two others meet. There the number is not the one of the way back.
+#[test]
+fn the_way_back_is_not_the_one_to_the_next_block() {
+    for how in ["switch", "exact"] {
+        let inner = format!("0: jump 1\n 1: x = call 3 a; {how} x 1 2 3\n 2: jump 4\n 3: jump 4\n 4: y = call 4 x; ret x");
+        // Here it leads to the start of a loop further out.
+        let outer = format!(
+            "0: jump 1\n 1: z = call 5 a; if z < b 2 : 6\n 2: x = call 3 a; {how} x 1 3 4\n 3: jump 5\n 4: jump 5\n 5: y = call 4 x; ret x\n 6: ret 0"
+        );
+        for (old, was) in [(&inner, &[0, 1, 2, 3, 4][..]), (&outer, &[0, 1, 2, 3, 4, 5, 6])] {
+            same(old, old, was);
+            other(old, &old.replace("call 4 x; ret x", "call 4 0; ret 0"), was, "");
+        }
+    }
+    let old = "0: jump 1\n 1: x = call 3 a; if x = 0 1 : 2\n 2: y = call 4 x; ret y";
+    other(old, &old.replace("call 4 x", "call 4 0"), &[0, 1, 2], "");
+}
+
+/// A parameter is said to be `p`, and the block makes `p` itself of another one. What it makes is tested, whether that is true or not.
+#[test]
+fn what_a_block_makes_is_tested_whatever_is_said() {
+    let old = graph("0: if b < 5 1 : 2\n 1: jump 3 a\n 2: jump 3 a\n 3 p: x = call 3 p; ret p");
+    let new = |r: &str, k: u32| {
+        graph(&format!("0: q = add a {k}; if b < 5 1 : 2\n 1: jump 3 q a\n 2: jump 3 q {r}\n 3 s r: p = sub s 1; x = call 3 p; ret p"))
+    };
+    let counts = graph("0: jump 1 a\n 1 i: x = call 3 i; j = add i 1; if x < b 1 j : 2\n 2: ret a");
+    let other_step = |first: &str, k: u32, by: u32| {
+        graph(&format!(
+            "0: m = add a {k}; jump 1 m {first}\n 1 k r: i = sub k 8; x = call 3 i; l = add k {by}; if x < b 1 l r : 2\n 2: ret a"
+        ))
+    };
+    for claimed in [true, false] {
+        let with = |old: &Function, new: &Function, v: &str, n: u32| {
+            let claims = if claimed { vec![(value("r"), Claim::Same(value(v)))] } else { vec![] };
+            check(old, new, &Said { was: (0..n).map(Was::Block).collect(), claims, ..Said::default() })
+        };
+        with(&old, &new("a", 1), "p", 4).expect("it is the same");
+        with(&old, &new("b", 1), "p", 4).expect("nothing needs what was said");
+        for r in ["a", "b"] {
+            with(&old, &new(r, 2), "p", 4).expect_err("it is one more");
+        }
+        // Something wrong that is said may make it fail.
+        assert!(claimed || with(&counts, &other_step("a", 8, 1), "i", 3).is_ok());
+        for new in [other_step("a", 8, 2), other_step("b", 9, 1), other_step("a", 9, 1)] {
+            with(&counts, &new, "i", 3).expect_err("it counts something else");
+        }
+    }
+}
+
+/// What a function keeps only as long as others do is broken with that, through all of them, and also if it would take too long to compare it
+/// with what it was told.
+#[test]
+fn a_breach_goes_through_functions_that_are_not_compared_again() {
+    let ends = vec![(0, i64::MAX)];
+    for long in [0, 10_000] {
+        // They make sums that nobody asks for, and one less after the passes: then the walk compares them.
+        let with = |text: &str, n: usize| {
+            let (mut f, mut sum) = (graph(text), graph("0: c = add b 1; ret b").blocks.remove(0).insts.remove(0));
+            for _ in 0..n {
+                sum.results = vec![f.words.len() as u32].into();
+                f.words.push(1);
+                f.blocks[0].insts.push(sum.clone());
+            }
+            f
+        };
+        let first = Said { calls: vec![(1, ends.clone(), ends.clone())], ..said(&[0]) };
+        let second =
+            Said { own: 1, params: ends.clone(), results: ends.clone(), calls: vec![(2, ends.clone(), ends.clone())], ..said(&[0]) };
+        let third = Said { own: 2, params: ends.clone(), results: ends.clone(), ..said(&[0]) };
+        let (calls, gives) = ("0: x = call 2 a; ret x", "0: ret a");
+        let all = [
+            compare(graph("0: x = call 1 5; if x < 0 1 : 2\n 1: ret 1\n 2: ret 2"), graph("0: x = call 1 5; ret 2"), first),
+            compare(with(calls, long + 1), with(calls, long), second),
+            compare(with(gives, long + 1), with(gives, long), third),
+        ];
+        let all = all.map(|p| p.expect("the same for what it is told"));
+        assert!(all[1..].iter().all(|p| (p.compared.steps > settle::MOST_STEPS) == (long > 0)));
+        for order in [[0, 1, 2], [2, 1, 0], [1, 0, 2]] {
+            let those = order.map(|k: usize| all[k].clone());
+            settle(&mut those.clone(), &[0], Workers(1)).expect("all of them keep to it");
+            for from_outside in [1, 2] {
+                let failed = settle(&mut those.clone(), &[0, from_outside], Workers(1)).expect_err("function 2 gives anything");
+                assert_eq!(failed.iter().map(|f| f.0).collect::<Vec<_>>(), [0], "{long} {order:?}");
+            }
+        }
+    }
+}
+
+/// What the old graph asks behind its last call it asks of what that has left.
+#[test]
+fn the_last_call_changes_what_the_runtime_knows() {
+    let old = |call: &str, what: &str, then: &str| format!("0: s = {what}; x = {call} 3 a; t = {what}; d = sub t s; {then}ret x");
+    let new = |what: &str| format!("0: s = {what}; tail 3 a");
+    let asks = format!("fits d {}; ", i64::MAX);
+    for what in ["size", "own"] {
+        for call in ["call", "grow"] {
+            same(&old(call, what, ""), &new(what), &[0]);
+            other(&old(call, what, &asks), &new(what), &[0], "");
+        }
+    }
+    same("0: x = call 3 a; fits 1 2; ret x", "0: tail 3 a", &[0]);
+}
+
+/// Each value has as many words as what makes it gives.
+#[test]
+fn a_value_has_the_size_of_what_makes_it() {
+    let copies = |words: [u8; 2]| {
+        let insts = vec![inst(Does::Copy, &["a"], &["b"])];
+        let blocks = vec![Block { params: vec![], insts, end: End::Ret(vec![arg("b")]) }];
+        Function { name: String::new(), words: words.to_vec(), params: vec![0], blocks }
+    };
+    for n in [1, 2, 4] {
+        check(&copies([n, n]), &copies([n, n]), &said(&[0])).expect("the same");
+        for m in [1, 2, 4].into_iter().filter(|m| *m != n) {
+            check(&copies([n, n]), &copies([n, m]), &said(&[0])).expect_err("it gives back less, or more");
+            check(&copies([n, m]), &copies([n, m]), &said(&[0])).expect_err("both are no graphs");
+        }
+    }
+    // All operations that there are, and what moves words to and from the memory.
+    let mut all: Vec<(Inst, Vec<u8>, u8)> = Vec::new();
+    for (meaning, sizes, words) in super::every::meanings() {
+        let names = ["a", "b", "c", "d", "e"];
+        let i = Inst { meaning, ..inst(Does::Compute, &names[..sizes.len()], &["r"]) };
+        all.push((i, sizes.iter().map(|n| *n as u8).collect(), words as u8));
+    }
+    for (bytes, n) in [(1, 1), (4, 1), (8, 1), (16, 2), (32, 4)] {
+        let Memory::Access(mut a) = access("a", "0", None) else { panic!("an access") };
+        a.bytes = bytes;
+        all.push((Inst { memory: Memory::Access(a), ..inst(Does::Compute, &["a"], &["r"]) }, vec![1], n));
+        let Memory::Access(mut a) = access("a", "0", Some("b")) else { panic!("an access") };
+        a.bytes = bytes;
+        let store = Inst { memory: Memory::Access(a), ..inst(Does::Effect, &["a", "b"], &[]) };
+        let with = |n: u8| Function { name: String::new(), words: vec![1, n], params: vec![0, 1], blocks: vec![] };
+        for m in [1, 2, 4] {
+            assert_eq!(super::wide::fits(&with(m), &store), m == n, "{bytes} bytes of {m} words");
+            // The number that is stored is made of the operand first.
+            let mut single = Inst { meaning: Meaning::StoreSingle, ..store.clone() };
+            if let Memory::Access(a) = &mut single.memory {
+                a.value = None;
+            }
+            assert_eq!(super::wide::fits(&with(m), &single), m == n, "{bytes} bytes of {m} words");
+        }
+    }
+    assert!(all.len() > 100, "{}", all.len());
+    for (i, sizes, words) in all {
+        let fits = |to: u8| {
+            let mut all = vec![0; 26];
+            all[..sizes.len()].copy_from_slice(&sizes);
+            all[value("r") as usize] = to;
+            super::wide::fits(&Function { name: String::new(), words: all, params: vec![], blocks: vec![] }, &i)
+        };
+        assert!(fits(words), "{:?} of {sizes:?} gives {words}", i.meaning);
+        for other in [1, 2, 4].into_iter().filter(|n| *n != words) {
+            assert!(!fits(other), "{:?} of {sizes:?} gives {words} and not {other}", i.meaning);
+        }
     }
 }

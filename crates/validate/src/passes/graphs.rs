@@ -1113,6 +1113,11 @@ fn seeds(few: u64) -> std::ops::Range<u64> {
     from..from + number("VOW_GRAPHS").unwrap_or(few)
 }
 
+/// Whether there are as many of them as without `VOW_GRAPHS`: of a few nobody can say how many pass.
+fn are_many(few: u64) -> bool {
+    number("VOW_GRAPHS").is_none_or(|n| n >= few)
+}
+
 fn text(g: &Graph) -> String {
     let block = |(k, b): (usize, &Block)| {
         let inst = |i: &Inst| {
@@ -1157,7 +1162,7 @@ fn what_is_accepted_does_the_same() {
         }
     }
     println!("{accepted} accepted, {refused} refused: {by:?}");
-    assert!(accepted > refused / 5, "{accepted} accepted and {refused} refused");
+    assert!(accepted > refused / 5 || !are_many(3000), "{accepted} accepted and {refused} refused");
 }
 
 /// Calls say what the function that they call does to the memory, and a few say less than that.
@@ -1233,7 +1238,7 @@ fn what_is_accepted_does_the_same_with_what_functions_promise_each_other() {
         }
     }
     println!("{accepted} accepted, {refused} refused");
-    assert!(accepted > refused / 5, "{accepted} accepted and {refused} refused");
+    assert!(accepted > refused / 5 || !are_many(1500), "{accepted} accepted and {refused} refused");
 }
 
 /// What is no graph of a function is refused, and nothing stops the checker.
@@ -1267,7 +1272,7 @@ fn what_is_broken_is_refused() {
         }
     }
     println!("{passed} are the same, and {refused} are no graphs");
-    assert!(refused > 100);
+    assert!(refused > 100 || !are_many(3000));
 }
 
 /// What is wrong with a graph whatever it is compared with, in a block that can be reached.

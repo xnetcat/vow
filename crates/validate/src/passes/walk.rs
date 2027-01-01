@@ -1467,9 +1467,10 @@ impl<'a> Walk<'a> {
                     self.set(*v, x);
                     given.push(x);
                 }
-                // Whatever it did to the memory, nothing else may happen to that.
-                let m = self.t.leaf();
-                self.here = Here { at: (self.here.at.0, self.here.at.1 + 1), old: m, new: m, ..self.here };
+                // Whatever it did to the memory, nothing else may happen to that. How large that is now, nobody says.
+                let (m, size, own) = (self.t.leaf(), self.t.leaf(), self.t.leaf());
+                self.here = Here { at: (self.here.at.0, self.here.at.1 + 1), old: m, new: m, size, own, ..self.here };
+                self.lies(size, SIZES);
                 let Step::End = self.next()? else { return differs("something was done behind the last call") };
                 let End::Ret(before) = &old.blocks[self.here.at.0 as usize].end else { return differs("the function did not return here") };
                 let before = list(self, true, before)?;
@@ -1967,9 +1968,8 @@ impl<'a> Walk<'a> {
     /// The parameters of `o` that the new block computes of its own ones: these are the instructions that do.
     fn made(&self, o: u32, n: u32) -> Vec<Value> {
         let block = &self.new.blocks[n as usize];
-        let known = |p: &Value| block.params.iter().any(|q| matches!(self.claim(n, *q, o), Some(Claim::Same(v)) if v == *p));
         let made = |p: &Value| block.insts.iter().any(|i| i.results.contains(p));
-        self.old.blocks[o as usize].params.iter().copied().filter(|p| !known(p) && made(p)).collect()
+        self.old.blocks[o as usize].params.iter().copied().filter(made).collect()
     }
 
     /// The value of `v` in the new block `n`, if its parameters are these.
@@ -2370,9 +2370,11 @@ impl<'a> Walk<'a> {
             }
             // The branch that leads to the next one of these blocks.
             let Some(next) = chain.get(k + 1) else { break };
+            // One that leads back does not lead to the next one: what comes there has gone another way then.
             let mut ways = edges(&block.end)
                 .iter()
                 .enumerate()
+                .filter(|(_, e)| !self.old_shape.dominates(e.to, *b))
                 .filter(|(_, e)| self.old_shape.front[e.to as usize] == 1 && self.old_shape.dominates(e.to, *next));
             if let (Some((k, _)), None) = (ways.next(), ways.next()) {
                 let q = self.questions(true, &block.end)?[k];
