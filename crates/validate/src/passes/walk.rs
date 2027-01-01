@@ -1869,7 +1869,9 @@ impl<'a> Walk<'a> {
         // One that the new block makes of its parameters is known by them.
         let made = self.made(o, n);
         for (k, q) in new.blocks[n as usize].params.iter().enumerate() {
-            if self.apart.found.contains_key(&(n, *q)) || self.was_claimed(n, *q, o).is_some() {
+            // How far two constants are apart says nothing.
+            let known = arrivals.iter().all(|a| self.t.is_constant(a.args[k]).is_some());
+            if known || self.apart.found.contains_key(&(n, *q)) || self.was_claimed(n, *q, o).is_some() {
                 continue;
             }
             let found = old.blocks[o as usize].params.iter().filter(|p| !made.contains(p)).find_map(|p| {

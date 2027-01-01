@@ -579,3 +579,21 @@ fn the_lowest_bits_of_a_shifted_number() {
         }
     }
 }
+
+/// What is known of a number has one piece, so a hole in the middle is cut out when one of the sides is gone.
+#[test]
+fn what_was_assumed_first_is_looked_at_again() {
+    for (hole, is_there) in [((1, 253), false), ((1, 252), true), ((2, 252), true)] {
+        let mut t = Terms::new();
+        let mut facts = Facts::default();
+        let (x, y) = (t.leaf(), t.leaf());
+        let x = t.sub(x, y);
+        let half = 1 << 63;
+        let mut all = true;
+        for (lo, len, holds) in [(0, half, true), (hole.0, hole.1, false), (254, half - 254, false), (1, half - 1, true)] {
+            let q = t.inside(x, lo, len);
+            all &= facts.assume(&mut t, q, holds);
+        }
+        assert_eq!(all && facts.renew(&mut t), is_there, "{hole:?}");
+    }
+}

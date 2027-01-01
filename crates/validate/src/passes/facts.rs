@@ -21,6 +21,15 @@ impl Span {
         Span { lo: k, more: 0 }
     }
 
+    /// The numbers that lie in `len` from `lo` on, or all others.
+    fn of_question(lo: u64, len: u64, holds: bool) -> Span {
+        if holds {
+            Span { lo, more: len - 1 }
+        } else {
+            Span { lo: lo.wrapping_add(len), more: len.wrapping_neg() - 1 }
+        }
+    }
+
     fn hi(self) -> u64 {
         self.lo.wrapping_add(self.more)
     }
@@ -594,7 +603,7 @@ impl Facts {
         self.log.push(Undo::Truth(q));
         match t.node(q) {
             Node::In(x, lo, len) => {
-                let s = if holds { Span { lo, more: len - 1 } } else { Span { lo: lo.wrapping_add(len), more: len.wrapping_neg() - 1 } };
+                let s = Span::of_question(lo, len, holds);
                 if !self.is_in(t, x, s) {
                     return false;
                 }
@@ -832,6 +841,12 @@ impl Facts {
         let mut seen = Map::default();
         for q in all {
             let Some(holds) = self.truth.get(&q).copied() else { continue };
+            // What is known of a number has one piece. With less of it, this may cut off more.
+            if let Node::In(x, lo, len) = t.node(q) {
+                if !self.is_in(t, x, Span::of_question(lo, len, holds)) {
+                    return false;
+                }
+            }
             if !names.memory.is_empty() {
                 let new = names.reduce_at(t, q, &mut seen, 40);
                 if new != q && !self.assume(t, new, holds) {
