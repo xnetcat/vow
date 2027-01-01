@@ -202,7 +202,7 @@ old graph, and between which numbers the parameters of blocks lie. A wrong hint 
 It believes this:
 
 - a value that is the length of something in the memory is not negative and at most 2^40 (`vow_ir::MAX_LEN`), since the program keeps its data so;
-- the first 4,096 bytes of the memory are there, and it has less than 2^63;
+- the first 65,536 bytes of the memory are there from the start to the end (`vow_ir::INITIAL_MEMORY`), and it has less than 2^63;
 - what a routine of the runtime and a vector loop may write, and that two vector loops do the same if their descriptions are equal.
 
 ### If it cannot follow

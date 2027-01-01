@@ -35,8 +35,8 @@ const AHEAD: usize = 2_000;
 /// The most of all: so many, and more for each instruction of both. Of the programs in this repository no function needed more than 118,000.
 const STEPS_AT_LEAST: usize = 64_000;
 const STEPS_FOR_EACH: usize = 20;
-/// How many bytes are there in every program: the runtime keeps its own words there.
-const FIRST: u64 = 4096;
+/// How many bytes are there in every program from its start on: the least memory that one has, which never shrinks.
+const FIRST: u64 = 1 << 16;
 /// The bytes of the widest access.
 const WIDEST: u8 = 32;
 /// A list of so many places is looked through.
@@ -540,7 +540,7 @@ impl<'a> Walk<'a> {
 
     fn has_good(&self, at: T, n: u8) -> bool {
         let (base, k) = self.t.split(at);
-        // The first page is in every program.
+        // These are in every program.
         if base == ZERO && k <= FIRST - u64::from(n) {
             return true;
         }

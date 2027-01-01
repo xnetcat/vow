@@ -534,7 +534,9 @@ impl Terms {
             let Node::In(q, 0, HALF) = self.node(t) else { continue };
             let Some((n, m, p)) = self.product(q) else { continue };
             let Some(d) = divisor(m, p) else { continue };
-            let d = self.constant(d as u64);
+            // As in [`Terms::div`], the quotient by the opposite.
+            let negative = d < 0 && d != i64::MIN;
+            let d = self.constant(if negative { d.wrapping_neg() } else { d } as u64);
             let c = by.wrapping_neg();
             let mut new = *s;
             new.k = new.k.wrapping_sub(c);
@@ -542,7 +544,7 @@ impl Terms {
                 continue;
             }
             let quotient = self.op(Op::Div, [n, d, ZERO]);
-            if new.add(quotient, c) {
+            if new.add(quotient, if negative { by } else { c }) {
                 *s = new;
                 return rule!(true);
             }
@@ -1153,6 +1155,12 @@ impl Terms {
             (_, Some(1)) => return rule!(a),
             (_, Some(u64::MAX)) => return rule!(self.scale(a, u64::MAX)),
             (Some(x), Some(y)) if y != 0 => return rule!(self.constant((x as i64).wrapping_div(y as i64) as u64)),
+            // `n / -d` is `-(n / d)`, as both are cut off towards 0.
+            (_, Some(d)) if d > HALF => {
+                let d = self.constant(d.wrapping_neg());
+                let q = self.op(Op::Div, [a, d, ZERO]);
+                return rule!(self.scale(q, u64::MAX));
+            }
             _ => {}
         }
         self.op(Op::Div, [a, b, ZERO])
