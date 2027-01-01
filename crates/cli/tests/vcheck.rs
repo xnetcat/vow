@@ -12,6 +12,8 @@ mod owned;
 mod procs;
 #[path = "../../recheck/tests/common/mod.rs"]
 mod real;
+#[path = "vcheck/rounds.rs"]
+mod rounds;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
@@ -723,16 +725,20 @@ fn each_condition_on_a_statement_is_needed() {
         ("tt.acting(l, proof) && !(k == tt.Mark.erased)", "tt.acting(l, proof)", &["bad_statement_for_proof"]),
         ("tt.fine(t, 0) && tt.in_place(t, out) }", "tt.fine(t, 0) }", &["bad_alias"]),
         (" && tt.turns(c, n)", "", &["bad_round_ends", "bad_round_goes_on"]),
-        ("\n          && tt.goes_on_for(c, n, m)\n", "\n", &["bad_round_part", "bad_round_part_none", "bad_round_reason"]),
+        ("tt.goes_on_for(c, n, m) && ", "", &["bad_round_part", "bad_round_part_none", "bad_round_reason"]),
         (
             "    lam(_, _, _) => tt.onward(\n      tt.shift(a, n, 0), n, tt.shift(tt.peeled(m, n), n, n), tt.shift(tt.peeled(m, n), n, 0)\n    ),\n",
             "",
             &["bad_round_by_plain"],
         ),
         ("tt.says_why(m) && ", "", &["bad_ends_round"]),
-        (" == tt.Sure.yes && tt.all_end(l, b, tt.size(l)),", " == tt.Sure.yes,", &["bad_lasts_calls"]),
+        (
+            "\n        && tt.all_end(tt.Defs.more(tt.Def.given(ty, tt.Body.acts(n, false, true)), l), b, -1),",
+            ",",
+            &["bad_lasts_calls", "bad_lasts_itself"],
+        ),
         // The first is that of a `proc` without a measure.
-        ("&& tt.is_effect(tt.after(ty, n))\n        && tt.holds(\n          l, q,", "&& tt.holds(\n          l, q,", &["bad_lasts_value"]),
+        ("&& tt.is_effect(tt.after(ty, n))\n        && tt.holds(\n          tt.Defs.more(tt.Def.given(ty, tt.Body.acts(n, false, true)), l), q", "&& tt.holds(\n          tt.Defs.more(tt.Def.given(ty, tt.Body.acts(n, false, true)), l), q", &["bad_lasts_value"]),
         ("tt.all_end(l, b, tt.size(l)) && ", "", &["bad_ends_calls", "bad_ends_round"]),
         (
             "tt.all_end(l, b, tt.size(l)) && tt.ends(b, tt.size(l), n, on)",
@@ -852,11 +858,8 @@ fn names_that_mislead_are_refused() {
     // That of a benchmark has spaces in it.
     let (bytes, _) = vow_core::written::write(&[data("bench \"fill 1000\"", vec![], Sort::Type(0), vec![])], &Reasons::new());
     let r = report("bench", &bytes);
-    assert!(
-        r.status == Some(0) && r.stdout.contains("\nproved bench \"fill 1000\"\n") || r.stdout.starts_with("proved bench \"fill 1000\"\n"),
-        "{}",
-        r.stdout
-    );
+    assert_eq!(r.status, Some(0), "{}", r.stdout);
+    assert!(r.stdout.lines().any(|l| l == "proved bench \"fill 1000\""), "{}", r.stdout);
 }
 
 /// What a declaration rests on is named, also if others stand between them, and whether that was refused.
@@ -887,6 +890,35 @@ fn an_unknown_claim_is_not_read() {
         b[at] = says;
         let r = report("claim", &b);
         assert!(r.stdout.lines().any(|l| l == want), "{says}: {}", r.stdout);
+    }
+    // The same of a loop: `loop (i: i64 = 0) -> i64 { break(i) }`. 3: it may go on for ever, which is no claim.
+    let var0 = vow_core::LoopVar { mult: Mult::Many, name: "i".into(), ty: gl("i64"), init: int(0), span: Span::NONE };
+    let stop = mk(Term::Break { value: var(0), span: Span::NONE });
+    let round = mk(Term::Loop { vars: vec![var0], ret: gl("i64"), ends: vow_core::Rounds::Unsaid, body: stop, span: Span::NONE });
+    let Decl::Fn(f) = function("loops", vec![], gl("i64"), round) else { unreachable!() };
+    let proc = Decl::Fn(FnDecl { kind: FnKind::Proc, ..f });
+    let (bytes, _) = vow_core::written::write(&[proc], &Reasons::new());
+    let at = place(&bytes, b"\0\x06\0\0\0\0\0\0\x02\0\0\0");
+    for (says, want) in
+        [(0, "proved loops"), (3, "proved loops"), (4, "refused loops: cannot be read"), (255, "refused loops: cannot be read")]
+    {
+        let mut b = bytes.clone();
+        b[at] = says;
+        let r = report("claim", &b);
+        assert!(r.stdout.lines().any(|l| l == want), "{says}: {}", r.stdout);
+    }
+}
+
+/// A file of another version is refused by its number, and the message says what to do.
+#[test]
+fn a_file_of_another_version_is_refused() {
+    let (bytes, _) = vow_core::written::write(&from_nothing(), &Reasons::new());
+    for (version, is) in [("4", true), ("6", true), ("12", true), ("5x", false), ("", false)] {
+        let old = [format!("vow-core {version}\n").as_bytes(), &bytes["vow-core 5\n".len()..]].concat();
+        let r = report("version", &old);
+        assert_eq!(r.status, Some(2), "{version}: {}", r.stdout);
+        let says = format!("has version {version} of the format, and this program reads version 5; write it again with `vow core`");
+        assert_eq!(r.stderr.contains(&says), is, "{version}: {}", r.stderr);
     }
 }
 
@@ -1350,14 +1382,14 @@ fn long_plans_in_deep_terms_end() {
 
 // ----- Measures -----
 
-/// The places of what `t` has a reason for, from left to right: each `auto`, and each call of `name`.
+/// The places of what `t` has a reason for, from left to right: each `auto`, each loop, each `continue`, and each call of `name`.
 fn marks(t: &TermRef, name: &str, all: &mut Vec<usize>) {
     let mut head = t;
     while let Term::App { fun, .. } = &**head {
         head = fun;
     }
     let called = !std::ptr::eq(head, t) && matches!(&**head, Term::Global { name: f, .. } if **f == *name);
-    if called || matches!(**t, Term::Auto { .. }) {
+    if called || matches!(**t, Term::Auto { .. } | Term::Loop { .. } | Term::Continue { .. }) {
         all.push(vow_core::written::address(t));
     }
     if called {
@@ -1603,6 +1635,9 @@ fn a_group_with_measures_is_not_judged() {
     let member = |name: &str, other: &str, by: i64| {
         let call = app(gl(other), &[app(gl("i64.sub"), &[var(0), int(by)])]);
         let Decl::Fn(mut f) = function(name, vec![param(Mult::Many, gl("i64"))], gl("No"), call) else { unreachable!() };
+        if name.starts_with("bad_proc") {
+            (f.kind, f.ends) = (FnKind::Proc, Ends::Always);
+        }
         f.decreases = Some(var(0));
         f
     };
@@ -1610,9 +1645,16 @@ fn a_group_with_measures_is_not_judged() {
         let (first, rest) = (member(a, b, 1), vec![member(b, a, by)]);
         Decl::Rec(vow_core::RecDecl { first, rest, span: Span::NONE })
     };
-    let decls = [data("No", vec![], Sort::Type(0), vec![]), group("bad_a", "bad_b", 0), group("bad_c", "bad_d", 1)];
+    let decls = [
+        data("No", vec![], Sort::Type(0), vec![]),
+        group("bad_a", "bad_b", 0),
+        group("bad_c", "bad_d", 1),
+        group("bad_proc_a", "bad_proc_b", 0),
+        group("bad_proc_c", "bad_proc_d", 1),
+    ];
     let said = judge("groups", &decls);
     let of: Vec<_> = said.iter().filter(|v| v.1.starts_with("bad")).collect();
-    assert_eq!(of.len(), 4, "{said:?}");
+    assert_eq!(of.len(), 8, "{said:?}");
+    assert!(of.iter().any(|v| v.1 == "bad_proc_d" && v.0 == "not judged" && v.2 == "that it ends"), "{said:?}");
     assert!(of.iter().all(|v| v.0 != "proved"), "{said:?}");
 }

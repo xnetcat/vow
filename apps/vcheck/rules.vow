@@ -299,7 +299,7 @@ fn tt.runs(l: tt.Defs, q: tt.Path, g: tt.Scope, a: tt.Term, b: tt.Term) -> Bool 
 // Why two terms are equal by definition (5.4): both compute to terms whose parts are equal.
 //
 // There is no rule that puts any term in between. Such a term need not have a type, and with arms outside of a `match` or a variable
-// that no scope has, `true` and `false` were equal by way of it. `tt.taken_apart` in laws.vow shows that these rules do not do that.
+// that no scope has, `true` and `false` were equal by way of it. `tt.apart` in laws.vow shows that these rules do not do that.
 type tt.Same {
   same,
   turn(p: tt.Same),

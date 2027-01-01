@@ -542,7 +542,7 @@ impl Writer<'_> {
                 self.more.pop();
             }
             Term::Continue { args, .. } => {
-                let Some(around) = self.loops.last().copied() else { return self.u8(21) };
+                let Some(around) = self.loops.last().copied() else { return self.u8(17) };
                 let calls = args.len() + usize::from(around.bare) + usize::from(around.measured);
                 self.nodes += calls;
                 (0..calls).for_each(|_| self.u8(6));
@@ -557,7 +557,7 @@ impl Writer<'_> {
                 }
             }
             Term::Break { value, .. } => {
-                let Some(around) = self.loops.last().copied() else { return self.u8(21) };
+                let Some(around) = self.loops.last().copied() else { return self.u8(18) };
                 self.nodes += 1;
                 self.u8(6);
                 self.u8(0);
@@ -715,6 +715,42 @@ mod tests {
         // In a group the calls are as they stand, and the byte before the measure says so.
         let group = write([&Decl::Rec(crate::RecDecl { first: f, rest: Vec::new(), span: Span::NONE })], &reasons).0;
         assert!(group.ends_with(&[1, 0, 0, 0, 0, 0, 5, 1, 1, 0, 0, 0, 3, 6, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0]));
+    }
+
+    /// `continue` and `break` are calls of two variables in front of the body, which all that stands outside of it counts. A loop without variables
+    /// has one of the type `Unit`. `continue` brings why the measure gets smaller.
+    #[test]
+    fn rounds_are_calls() {
+        let term = |t: Term| -> TermRef { Rc::new(t) };
+        let var = |idx: u32| term(Term::Var { idx, span: Span::NONE });
+        let own = || term(Term::Own { span: Span::NONE });
+        let lam = |body: TermRef| term(Term::Lam { mult: Mult::Many, name: "p".into(), dom: own(), body, span: Span::NONE });
+        let round = |vars: Vec<crate::LoopVar>, ends: Rounds, body: TermRef| {
+            lam(term(Term::Loop { vars, ret: own(), ends, body, span: Span::NONE }))
+        };
+        let bytes = |t: TermRef, reasons: &Reasons| {
+            write([&Decl::Axiom(crate::AxiomDecl { name: "D".into(), ty: t, span: Span::NONE })], reasons).0
+        };
+        let again = term(Term::Continue { args: vec![], span: Span::NONE });
+        let reasons = Reasons::from([((address(&again), 1), Reason::Equal)]);
+        let bare = bytes(round(vec![], Rounds::By(var(0)), again), &reasons);
+        // The names are `D`, `p`, `_`, `Unit` and `Unit.unit`. One variable, its type and its first value, the type of the loop, and the measure,
+        // which sees `p` behind the variable.
+        let mut want = vec![5, 1, 1, 0, 0, 0, 3, 16, 1, 0, 0, 0, 1, 2, 0, 0, 0, 1, 3, 0, 0, 0, 1, 4, 0, 0, 0, 3, 1, 0, 1, 0, 0, 0];
+        // `continue(Unit.unit, auto)`.
+        want.extend([6, 6, 0, 1, 0, 0, 0, 1, 4, 0, 0, 0, 15, 1]);
+        assert!(bare.ends_with(&want), "{bare:?}");
+        // `loop (p: Own = p) -> Own { fn(p: Own) => break(p of the loop) }`: behind `break` stand `continue`, and then the variable.
+        let one = crate::LoopVar { mult: Mult::Many, name: "p".into(), ty: own(), init: var(0), span: Span::NONE };
+        let stop = term(Term::Break { value: var(1), span: Span::NONE });
+        let inner = bytes(round(vec![one], Rounds::Unsaid, lam(stop)), &Reasons::new());
+        let mut want = vec![16, 1, 0, 0, 0, 1, 1, 0, 0, 0, 3, 0, 0, 0, 0, 0, 3, 0, 5, 1, 1, 0, 0, 0, 3];
+        want.extend([6, 0, 1, 0, 0, 0, 0, 3, 0, 0, 0]);
+        assert!(inner.ends_with(&want), "{inner:?}");
+        // Outside of a loop there is no such variable.
+        for (t, tag) in [(Term::Continue { args: vec![], span: Span::NONE }, 17), (Term::Break { value: own(), span: Span::NONE }, 18)] {
+            assert_eq!(bytes(term(t), &Reasons::new()).last(), Some(&tag));
+        }
     }
 
     /// A term that shares its parts has more nodes than memory: its declaration is left out by name, and the next one is there.

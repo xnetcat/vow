@@ -169,9 +169,17 @@ fn tt.facts_of(ref fs: tt.FactList) -> tt.Facts {
   }
 }
 fn tt.FactList.at(ref fs: tt.FactList, i: i64) -> tt.num.Fact {
-  match fs {
-    none => tt.num.small(0, 0),
-    more(f, rest) => if i == 0 { f } else { tt.FactList.at(rest, i - 1) },
+  // A fact is long, and only the one that is asked for is read.
+  if i == 0 {
+    match fs {
+      none => tt.num.small(0, 0),
+      more(f, _) => f,
+    }
+  } else {
+    match fs {
+      none => tt.num.small(0, 0),
+      more(_, rest) => tt.FactList.at(rest, i - 1),
+    }
   }
 }
 fn tt.FactList.at_is(ref fs: tt.FactList, i: i64) -> Eq(

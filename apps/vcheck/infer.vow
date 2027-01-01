@@ -713,14 +713,11 @@ rec {
                 tt.Tree.free(b);
                 tt.Found.no(g, tt.No.tired, auto)
               } else {
-                ghost let _ = tt.Tree.put_is(b, x);
-                ghost let _ = tt.Tree.clone_is(x);
-                ghost let _ = tt.Tree.put_is(b, tt.Tree.clone(x));
-                let c = tt.Tree.put(b, tt.Tree.clone(x));
-                ghost let _ = tt.Term.eq_refl(tt.of(c));
+                ghost let _ = tt.Tree.put_in_is(b, x);
                 ghost let w = tt.Why.app(k, tt.of(a), tt.of(b), w1, w2);
+                let c = tt.Tree.put_in(b, x);
+                ghost let _ = tt.Term.eq_refl(tt.of(c));
                 tt.Tree.free(a);
-                tt.Tree.free(b);
                 if tt.Tree.is_effect(c) && !tt.Env.acting(e, proof) {
                   tt.Tree.free(c);
                   tt.Found.no(g, tt.No.wrong, auto)
@@ -783,10 +780,9 @@ rec {
                       ghost let bs = tt.of(b);
                       ghost let w = tt.Why.def(tt.of(r1), tt.of(b), w1, w2, w3);
                       tt.Tree.free(r1);
-                      ghost let _ = tt.Tree.put_is(b, tt.Tree.clone(v));
-                      let a = tt.Tree.put(b, tt.Tree.clone(v));
+                      ghost let _ = tt.Tree.put_in_is(b, v);
+                      let a = tt.Tree.put_in(b, v);
                       ghost let _ = tt.Term.eq_refl(tt.of(a));
-                      tt.Tree.free(b);
                       match tt.Vars.leave_set(g, k, tt.of(x), tt.of(v), s, auto) {
                         left(g, at) => if tt.Vars.fits(g, a) {
                           ghost let _ = tt.Vars.fits_is(g, a);
@@ -1554,11 +1550,9 @@ rec {
                                 tt.Found.no(g, why, auto)
                               },
                               yes(g, wa, at, oka) => {
-                                ghost let _ = tt.Tree.clone_is(x);
-                                ghost let _ = tt.Tree.put_is(q, tt.Tree.clone(x));
-                                let a = tt.Tree.put(q, tt.Tree.clone(x));
+                                ghost let _ = tt.Tree.put_in_is(q, x);
+                                let a = tt.Tree.put_in(q, x);
                                 ghost let _ = tt.Term.eq_refl(tt.of(a));
-                                tt.Tree.free(q);
                                 if tt.Vars.fits(g, a) {
                                   ghost let _ = tt.Vars.fits_is(g, a);
                                   ghost let ok3 = tt.case_holds(

@@ -870,11 +870,9 @@ fn a_function_that_takes_too_long_is_not_judged() {
         let took = start.elapsed();
         let all: BTreeMap<&str, (&str, &str)> =
             said.iter().map(|(n, ok, k, why)| (&**n, (&**k, if *ok { &**why } else { "refused by the second" }))).collect();
-        for name in ["short", "numbers", "Wide60", "wide60", "deep"] {
+        for name in ["short", "rounds200", "numbers", "Wide60", "wide60", "deep"] {
             assert_eq!(all[name].0, "proved", "{name}: {}", all[name].1);
         }
-        // All of it is judged but its end.
-        assert_eq!(all["rounds200"], ("not judged", "that it ends"));
         for name in ["long", "rounds1000", "wide400"] {
             assert_eq!(all[name], ("not judged", "too many steps"), "{name}");
         }

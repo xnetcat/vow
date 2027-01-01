@@ -571,6 +571,127 @@ fn tt.Tree.open_is(ref t: tt.Tree, ref s: tt.Tree, n: i64, at: i64) -> Eq(
   }
 }
 
+// `tt.Tree.open` with one term, of which a copy stands in the place of each use, and without a copy of `t`.
+fn tt.Tree.into(t: tt.Tree, ref x: tt.Tree, at: i64) -> tt.Tree {
+  match t {
+    var(i) => if i < at {
+      tt.Tree.var(i)
+    } else if i - at < 1 {
+      if i == at { tt.Tree.shift(x, at, 0) } else { tt.Tree.done }
+    } else {
+      tt.Tree.var(i - 1)
+    },
+    glob(j) => tt.Tree.glob(j),
+    sort(j) => tt.Tree.sort(j),
+    own => tt.Tree.own,
+    pi(k, a, b) => tt.Tree.pi(k, tt.Tree.into(a, x, at), tt.Tree.into(b, x, at + 1)),
+    lam(k, a, b) => tt.Tree.lam(k, tt.Tree.into(a, x, at), tt.Tree.into(b, x, at + 1)),
+    app(f, y) => tt.Tree.app(tt.Tree.into(f, x, at), tt.Tree.into(y, x, at)),
+    def(k, a, v, b) => tt.Tree.def(
+      k, tt.Tree.into(a, x, at), tt.Tree.into(v, x, at), tt.Tree.into(b, x, at + 1)
+    ),
+    int(v) => tt.Tree.int(v),
+    eqn(a, y, z) => tt.Tree.eqn(
+      tt.Tree.into(a, x, at), tt.Tree.into(y, x, at), tt.Tree.into(z, x, at)
+    ),
+    refl(a, y) => tt.Tree.refl(tt.Tree.into(a, x, at), tt.Tree.into(y, x, at)),
+    round(z, a, q, y) => tt.Tree.round(
+      z, tt.Tree.into(a, x, at), tt.Tree.into(q, x, at), tt.Tree.into(y, x, at)
+    ),
+    elim(a, y, z, p, h, d) => tt.Tree.elim(
+      tt.Tree.into(a, x, at), tt.Tree.into(y, x, at), tt.Tree.into(z, x, at),
+      tt.Tree.into(p, x, at), tt.Tree.into(h, x, at), tt.Tree.into(d, x, at)
+    ),
+    case(h, l, c, t, p, arms) => tt.Tree.case(
+      h, l, tt.Tree.into(c, x, at), tt.Tree.into(t, x, at), tt.Tree.into(p, x, at + 1),
+      tt.Tree.into(arms, x, at + tt.extra(h))
+    ),
+    arm(c, m, w, b, rest) => tt.Tree.arm(
+      c, m, w, tt.Tree.into(b, x, at + m), tt.Tree.into(rest, x, at)
+    ),
+    done => tt.Tree.done,
+    alien(what) => tt.Tree.alien(what),
+    unsaid(p) => tt.Tree.unsaid(tt.Place.move(p, -1, at +% 1)),
+  }
+}
+fn tt.Tree.into_is(ref t: tt.Tree, ref x: tt.Tree, at: i64) -> Eq(
+  tt.Term, tt.of(tt.Tree.into(t, x, at)),
+  tt.open(tt.of(t), tt.Term.app(tt.Term.own, tt.of(x)), 1, at)
+) {
+  match t {
+    var(i) => {
+      ghost let _ = tt.Tree.shift_is(x, at, 0);
+      auto
+    },
+    glob(j) => auto,
+    sort(j) => auto,
+    own => auto,
+    pi(k, a, b) => {
+      ghost let _ = tt.Tree.into_is(a, x, at);
+      ghost let _ = tt.Tree.into_is(b, x, at + 1);
+      auto
+    },
+    lam(k, a, b) => {
+      ghost let _ = tt.Tree.into_is(a, x, at);
+      ghost let _ = tt.Tree.into_is(b, x, at + 1);
+      auto
+    },
+    app(f, y) => {
+      ghost let _ = tt.Tree.into_is(f, x, at);
+      ghost let _ = tt.Tree.into_is(y, x, at);
+      auto
+    },
+    def(k, a, v, b) => {
+      ghost let _ = tt.Tree.into_is(a, x, at);
+      ghost let _ = tt.Tree.into_is(v, x, at);
+      ghost let _ = tt.Tree.into_is(b, x, at + 1);
+      auto
+    },
+    int(v) => auto,
+    eqn(a, y, z) => {
+      ghost let _ = tt.Tree.into_is(a, x, at);
+      ghost let _ = tt.Tree.into_is(y, x, at);
+      ghost let _ = tt.Tree.into_is(z, x, at);
+      auto
+    },
+    refl(a, y) => {
+      ghost let _ = tt.Tree.into_is(a, x, at);
+      ghost let _ = tt.Tree.into_is(y, x, at);
+      auto
+    },
+    round(z, a, q, y) => {
+      ghost let _ = tt.Tree.into_is(a, x, at);
+      ghost let _ = tt.Tree.into_is(q, x, at);
+      ghost let _ = tt.Tree.into_is(y, x, at);
+      auto
+    },
+    elim(a, y, z, p, h, d) => {
+      ghost let _ = tt.Tree.into_is(a, x, at);
+      ghost let _ = tt.Tree.into_is(y, x, at);
+      ghost let _ = tt.Tree.into_is(z, x, at);
+      ghost let _ = tt.Tree.into_is(p, x, at);
+      ghost let _ = tt.Tree.into_is(h, x, at);
+      ghost let _ = tt.Tree.into_is(d, x, at);
+      auto
+    },
+    case(h, l, c, t, p, arms) => {
+      ghost let _ = tt.Tree.into_is(c, x, at);
+      ghost let _ = tt.Tree.into_is(t, x, at);
+      ghost let _ = tt.Tree.into_is(p, x, at + 1);
+      ghost let _ = tt.Tree.into_is(arms, x, at + tt.extra(h));
+      auto
+    },
+    arm(c, m, _, b, rest) => {
+      ghost let _ = tt.Tree.into_is(b, x, at + m);
+      ghost let _ = tt.Tree.into_is(rest, x, at);
+      auto
+    },
+    done => auto,
+    alien(what) => auto,
+    unsaid(_) => auto,
+  }
+}
+
 // `b[x]`.
 fn tt.Tree.put(ref b: tt.Tree, x: tt.Tree) -> tt.Tree {
   let s = tt.Tree.app(tt.Tree.own, x);
@@ -583,6 +704,14 @@ fn tt.Tree.put_is(ref b: tt.Tree, ref x: tt.Tree) -> Eq(
 ) {
   ghost let _ = tt.Tree.open_is(b, tt.Tree.app(tt.Tree.own, x), 1, 0);
   auto
+}
+
+// The same where nobody needs `b` any more.
+fn tt.Tree.put_in(b: tt.Tree, ref x: tt.Tree) -> tt.Tree { tt.Tree.into(b, x, 0) }
+fn tt.Tree.put_in_is(ref b: tt.Tree, ref x: tt.Tree) -> Eq(
+  tt.Term, tt.of(tt.Tree.put_in(b, x)), tt.put(tt.of(b), tt.of(x))
+) {
+  tt.Tree.into_is(b, x, 0)
 }
 
 // The number that is the argument `k` from the end.
@@ -704,11 +833,19 @@ fn tt.Tree.room(ref b: tt.Tree, ref s: tt.Tree, n: i64) -> i64 {
   let w = tt.Tree.nodes(b) +% (if u == 0 { 0 } else { u *% tt.Tree.nodes(s) });
   if w < 0 || 2097152 < w { -1 } else { w }
 }
-// Whether `b[x]` is one that `tt.Tree.room` calls too large. A small one is found without counting how often `b` uses its variable.
+// Whether `b[x]` is one that `tt.Tree.room` calls too large. If `x` is a single node, then `b[x]` is as large as `b`. A small one is found without
+// counting how often `b` uses its variable.
 fn tt.Tree.bursts(ref b: tt.Tree, ref x: tt.Tree) -> Bool {
-  let n = tt.Tree.nodes(b);
-  let m = tt.Tree.nodes(x);
-  !(0 <= n && n <= 1024 && 0 <= m && m <= 1024) && tt.Tree.room(b, x, 1) < 0
+  match x {
+    var(_) => false,
+    glob(_) => false,
+    int(_) => false,
+    _ => {
+      let n = tt.Tree.nodes(b);
+      let m = tt.Tree.nodes(x);
+      !(0 <= n && n <= 1024 && 0 <= m && m <= 1024) && tt.Tree.room(b, x, 1) < 0
+    },
+  }
 }
 // What is left of the steps after building this many nodes.
 fn tt.spend(fuel: i64, w: i64) -> i64 { fuel -% 1 -% i64.shr_u(w, 6) }

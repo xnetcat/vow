@@ -617,7 +617,7 @@ fn x.lasts(ty: tt.Term, tw: tt.Why, b: tt.Term, e: tt.Term, w: tt.Why) -> Bool {
   );
   let is = fn(x: tt.Why) => tt.Why.eqn(z, tt.Why.glob, x, tt.Why.glob);
   tt.stands(
-    x.procs(), tt.Def.lasts(ty, b, 1, n),
+    x.procs(false), tt.Def.lasts(ty, b, 1, n),
     tt.Proof.proof(
       z, tt.Why.pi(z, z, tt.Why.glob, tw),
       tt.Why.lam(

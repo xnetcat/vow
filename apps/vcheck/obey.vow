@@ -713,6 +713,27 @@ fn tt.went_cut(
 fn tt.LitList.when(ref ls: tt.LitList, arm: tt.LitTree, c: tt.Tree, on: Bool) -> tt.LitList {
   tt.LitList.more(arm, tt.LitList.more(tt.LitTree.test(c, on), tt.LitList.clone(ls)))
 }
+// `ls` without its first one.
+fn tt.LitList.rest(ls: tt.LitList) -> tt.LitList {
+  match ls {
+    none => tt.LitList.none,
+    more(f, rest) => {
+      tt.LitTree.free(f);
+      rest
+    },
+  }
+}
+fn tt.Lits.rest(ls: tt.Lits) -> tt.Lits {
+  match ls {
+    none => tt.Lits.none,
+    more(_, rest) => rest,
+  }
+}
+fn tt.LitList.rest_is(ref ls: tt.LitList) -> Eq(
+  tt.Lits, tt.lits_of(tt.LitList.rest(ls)), tt.Lits.rest(tt.lits_of(ls))
+) {
+  match ls { _ => auto }
+}
 
 rec {
   fn tt.Env.obey(
@@ -923,35 +944,40 @@ rec {
         ghost let same = tt.LitList.clone_is(ls);
         ghost let copy = tt.Tree.clone_is(c);
         let m = tt.LitList.more(tt.LitTree.test(tt.Tree.clone(c), true), tt.LitList.clone(ls));
-        let o = tt.LitList.more(tt.LitTree.test(c, false), tt.LitList.clone(ls));
+        ghost let _ = tt.LitList.rest_is(m);
         ghost let M = tt.lits_of(m);
-        ghost let N = tt.lits_of(o);
         ghost let em: Eq(tt.Lits, M, tt.Lits.more(tt.Lit.test(tc, true), L)) = auto;
-        ghost let en: Eq(tt.Lits, N, tt.Lits.more(tt.Lit.test(tc, false), L)) = auto;
         let r = match tt.Env.obey(
           depth - 1, deep, e, s, tt.move(at, 1 +% n), ts, m, tt.FactList.clone(fs)
         ) {
-          no => tt.Went.no(e.l, T, L, F),
-          yes(at, p, a) => match tt.Env.obey(
-            depth - 1, deep, e, s, at, ts, o, tt.FactList.clone(fs)
-          ) {
-            no => tt.Went.no(e.l, T, L, F),
-            yes(at, q, b) => tt.Went.yes(
-              e.l, T, L, F, at, tt.Plan.cases(tc, p, q),
-              tt.went_cases(
-                e.l, T, L, F, tc, M, N, p, q, em, en,
-                tt.went_same(
-                  e.l, T, M, F, tt.facts_of(tt.FactList.clone(fs)), p, tt.FactList.clone_is(fs), a
-                ),
-                tt.went_same(
-                  e.l, T, N, F, tt.facts_of(tt.FactList.clone(fs)), q, tt.FactList.clone_is(fs), b
+          no => {
+            tt.LitList.free(m);
+            tt.Tree.free(c);
+            tt.Went.no(e.l, T, L, F)
+          },
+          yes(at, p, a) => {
+            let o = tt.LitList.more(tt.LitTree.test(c, false), tt.LitList.rest(m));
+            ghost let N = tt.lits_of(o);
+            ghost let en: Eq(tt.Lits, N, tt.Lits.more(tt.Lit.test(tc, false), L)) = auto;
+            let r = match tt.Env.obey(depth - 1, deep, e, s, at, ts, o, tt.FactList.clone(fs)) {
+              no => tt.Went.no(e.l, T, L, F),
+              yes(at, q, b) => tt.Went.yes(
+                e.l, T, L, F, at, tt.Plan.cases(tc, p, q),
+                tt.went_cases(
+                  e.l, T, L, F, tc, M, N, p, q, em, en,
+                  tt.went_same(
+                    e.l, T, M, F, tt.facts_of(tt.FactList.clone(fs)), p, tt.FactList.clone_is(fs), a
+                  ),
+                  tt.went_same(
+                    e.l, T, N, F, tt.facts_of(tt.FactList.clone(fs)), q, tt.FactList.clone_is(fs), b
+                  ),
                 ),
               ),
-            ),
+            };
+            tt.LitList.free(o);
+            r
           },
         };
-        tt.LitList.free(m);
-        tt.LitList.free(o);
         r
       } else {
         tt.Went.no(e.l, T, L, F)
@@ -983,37 +1009,47 @@ rec {
         ghost let same = tt.LitList.clone_is(ls);
         ghost let copy = tt.Tree.clone_is(c);
         let m = tt.LitList.when(ls, yes, tt.Tree.clone(c), true);
-        let n = tt.LitList.when(ls, no, c, false);
+        ghost let _ = tt.LitList.rest_is(m);
+        ghost let _ = tt.LitList.rest_is(tt.LitList.rest(m));
+        // The same list serves the second half.
         ghost let M = tt.lits_of(m);
-        ghost let N = tt.lits_of(n);
         ghost let em: Eq(
           tt.Lits, M, tt.Lits.more(ty, tt.Lits.more(tt.Lit.test(tc, true), L))
         ) = auto;
-        ghost let en: Eq(
-          tt.Lits, N, tt.Lits.more(tn, tt.Lits.more(tt.Lit.test(tc, false), L))
-        ) = auto;
         let r = match tt.Env.obey(depth - 1, deep, e, s, at, ts, m, tt.FactList.clone(fs)) {
-          no => tt.Halves.no(e.l, T, L, F, f),
-          yes(at, p, a) => match tt.Env.obey(
-            depth - 1, deep, e, s, at, ts, n, tt.FactList.clone(fs)
-          ) {
-            no => tt.Halves.no(e.l, T, L, F, f),
-            yes(at, q, b) => tt.Halves.yes(
-              e.l, T, L, F, f, at, p, q,
-              tt.went_split(
-                e.l, T, L, F, f, tc, ty, tn, M, N, p, q, auto, em, en,
-                tt.went_same(
-                  e.l, T, M, F, tt.facts_of(tt.FactList.clone(fs)), p, tt.FactList.clone_is(fs), a
-                ),
-                tt.went_same(
-                  e.l, T, N, F, tt.facts_of(tt.FactList.clone(fs)), q, tt.FactList.clone_is(fs), b
+          no => {
+            tt.LitList.free(m);
+            tt.LitTree.free(no);
+            tt.Tree.free(c);
+            tt.Halves.no(e.l, T, L, F, f)
+          },
+          yes(at, p, a) => {
+            let n = tt.LitList.more(
+              no, tt.LitList.more(tt.LitTree.test(c, false), tt.LitList.rest(tt.LitList.rest(m)))
+            );
+            ghost let N = tt.lits_of(n);
+            ghost let en: Eq(
+              tt.Lits, N, tt.Lits.more(tn, tt.Lits.more(tt.Lit.test(tc, false), L))
+            ) = auto;
+            let r = match tt.Env.obey(depth - 1, deep, e, s, at, ts, n, tt.FactList.clone(fs)) {
+              no => tt.Halves.no(e.l, T, L, F, f),
+              yes(at, q, b) => tt.Halves.yes(
+                e.l, T, L, F, f, at, p, q,
+                tt.went_split(
+                  e.l, T, L, F, f, tc, ty, tn, M, N, p, q, auto, em, en,
+                  tt.went_same(
+                    e.l, T, M, F, tt.facts_of(tt.FactList.clone(fs)), p, tt.FactList.clone_is(fs), a
+                  ),
+                  tt.went_same(
+                    e.l, T, N, F, tt.facts_of(tt.FactList.clone(fs)), q, tt.FactList.clone_is(fs), b
+                  ),
                 ),
               ),
-            ),
+            };
+            tt.LitList.free(n);
+            r
           },
         };
-        tt.LitList.free(m);
-        tt.LitList.free(n);
         r
       },
     }
