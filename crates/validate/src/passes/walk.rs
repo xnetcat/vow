@@ -53,6 +53,8 @@ const NESTED: usize = 24;
 const CHECKED: u32 = 6;
 /// How many questions within two terms are tried both ways to see that they are the same.
 const CASES: u32 = 4;
+/// How many of the words that were written last are looked at where several ways meet.
+const WRITTEN: usize = 8;
 /// So many of the last questions that were answered are compared bit by bit with one of the old graph.
 const LAST: usize = 4;
 /// So many steps of the old graph are tried to get to the place of a new block with one way to it.
@@ -111,6 +113,8 @@ struct Kept {
     memory: Option<T>,
     size: Option<T>,
     own: Option<T>,
+    /// Some words of the memory are said to be the same on all ways that were there.
+    words: bool,
 }
 
 /// What was said of a value.
@@ -259,6 +263,7 @@ impl Apart {
 const MEMORY: Value = u32::MAX;
 const SIZE: Value = u32::MAX - 1;
 const OWN: Value = u32::MAX - 2;
+const WORDS: Value = u32::MAX - 3;
 /// The value is not what an instruction of the new graph makes of the parameters.
 const MADE: Value = 1 << 31;
 /// The parameter of the new graph does not lie where it is said.
@@ -2020,6 +2025,10 @@ impl<'a> Walk<'a> {
                 Known::Nothing => {}
             }
         }
+        if kept.words {
+            self.apart.insert((n, WORDS), 0);
+            self.doubt(n);
+        }
         if changed {
             let mut classes: Map<(Option<Value>, T), Value> = Map::default();
             for (v, is) in now {
@@ -2131,7 +2140,7 @@ impl<'a> Walk<'a> {
             .collect();
         let new_ones = params.iter().filter(|q| looped && !self.steady[1].contains(q)).map(|q| q | NEW);
         let varies = varies.into_iter().chain(new_ones).collect();
-        let mut kept = Kept { values: Vec::new(), varies, memory: None, size: None, own: None };
+        let mut kept = Kept { values: Vec::new(), varies, memory: None, size: None, own: None, words: false };
         // What a value of the old graph is on each of the ways.
         let ways = |me: &Walk, v: Value| -> Vec<T> {
             arrivals.iter().map(|a| a.values.iter().find(|(w, _)| *w == v).map_or(me.cur[v as usize], |(_, t)| *t)).collect()
@@ -2297,8 +2306,24 @@ impl<'a> Walk<'a> {
                 (me.t.leaf(), None)
             }
         };
-        let (memory, said) = one(self, MEMORY, &|h| h.new, writes);
+        let (mut memory, said) = one(self, MEMORY, &|h| h.new, writes);
         kept.memory = said;
+        if said.is_none() && !looped && !self.apart.contains_key(&(n, WORDS)) {
+            let mut names: Vec<(Vec<T>, T)> = Vec::new();
+            for (v, said) in &kept.values {
+                if let Known::Named(x) = said {
+                    let of_new = params.iter().position(|q| q | NEW == *v);
+                    let all = of_new.map_or_else(|| ways(self, *v), |k| arrivals.iter().map(|a| a.args[k]).collect());
+                    if !all.contains(&NONE) {
+                        names.push((all, *x));
+                    }
+                }
+            }
+            for (at, size, val) in self.words_on_all(&arrivals, &names) {
+                memory = self.t.store(memory, at, size, val);
+                kept.words = true;
+            }
+        }
         let (size, said) = one(self, SIZE, &|h| h.size, false);
         kept.size = said;
         self.lies(size, SIZES);
@@ -2330,6 +2355,39 @@ impl<'a> Walk<'a> {
             tasks.push(Task::Block(n));
         }
         Ok(())
+    }
+
+    /// The words of the memory, among those that were written last on the first way, that are the same on all ways, in what is known behind them:
+    /// where, how many bytes, and what is there. `names`: what some values are on each way, and the names that they have behind it.
+    fn words_on_all(&mut self, arrivals: &[Arrival], names: &[(Vec<T>, T)]) -> Vec<(T, u8, T)> {
+        let mut written = Vec::new();
+        let mut m = arrivals[0].here.new;
+        while let (Node::Store(before, at, n, _), true) = (self.t.node(m), written.len() < WRITTEN) {
+            written.push((at, n));
+            m = before;
+        }
+        let mut found = Vec::new();
+        for (at, n) in written.into_iter().rev() {
+            // The same address on each way, or as far behind something that has a name.
+            let behind = names.iter().find_map(|(ways, name)| {
+                let d = self.t.sub(at, ways[0]);
+                self.t.is_constant(d).map(|d| (ways, *name, d))
+            });
+            let places = match behind {
+                Some((ways, name, d)) => (ways.iter().map(|x| self.t.plus(*x, d)).collect(), self.t.plus(name, d)),
+                None => (vec![at; arrivals.len()], at),
+            };
+            let (ways, name): (Vec<T>, T) = places;
+            let facts = &self.facts;
+            let t = &mut self.t;
+            let are: Vec<T> =
+                arrivals.iter().zip(ways).map(|(a, at)| t.load(a.here.new, at, n, &|t, a, b| facts.apart(t, a, b))).collect();
+            let all = are.iter().all(|x| *x == are[0]).then_some(are[0]);
+            if let Some(val) = all.or_else(|| names.iter().find(|(ways, _)| *ways == are).map(|(_, name)| *name)) {
+                found.push((name, n, val));
+            }
+        }
+        found
     }
 
     /// The values that a block of the old graph defines.

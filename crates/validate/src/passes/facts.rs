@@ -435,9 +435,10 @@ impl Facts {
             _ => return None,
         };
         let (most, least) = (self.over(t, (x, 0), (y, 0), CHAIN, deep), self.over(t, (y, 0), (x, 0), CHAIN, deep));
-        // No two numbers are further apart. So one that is below the other one differs from it by 1 at least, whatever wraps.
-        let far = u64::MAX.into();
-        let (most, least) = (most.map_or(far, |m: i128| m.min(far)), -least.map_or(far, |l: i128| l.min(far)));
+        // They are no further apart than where they lie. So one that is below the other one differs from it by 1 at least, whatever wraps.
+        let far = |(_, hi): (i64, i64), (lo, _): (i64, i64)| i128::from(hi) - i128::from(lo);
+        let (x, y) = (self.span_of(t, x, deep).signed(), self.span_of(t, y, deep).signed());
+        let (most, least) = (most.map_or(far(x, y), |m| m.min(far(x, y))), -least.map_or(far(y, x), |l| l.min(far(y, x))));
         let more = u64::try_from(most - least).ok()?;
         rule!(Some(Span { lo: least as u64, more }.plus(Span::one(s.k))))
     }

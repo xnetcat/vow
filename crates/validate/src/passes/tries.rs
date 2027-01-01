@@ -918,6 +918,13 @@ fn of_two_that_are_less_the_difference_is_not_zero() {
     let new = "0: if a < b 1 : 2\n 1: ret 1\n 2: ret 0";
     same(&old("sub b a"), new, &[0, 3, 2]);
     same(&old("sub a b"), new, &[0, 3, 2]);
+    // Where both lie says how far the one is above the other one, and only that it is above says that it is not the same.
+    let old = "0: if 0 < a 1 : 3\n 1: if a < b 2 : 3\n 2: c = sub b a; if c = 0 3 : 4\n 3: ret 0\n 4: ret 1";
+    let new = "0: if 0 < a 1 : 3\n 1: if a < b 2 : 3\n 2: ret 1\n 3: ret 0";
+    same(old, new, &[0, 1, 4, 3]);
+    other(&old.replace("a < b", "a < 9"), &new.replace("a < b", "a < 9"), &[0, 1, 4, 3], "");
+    let old = |c| format!("0: if a < b 1 : 2\n 1: c = {c}; if c = 0 2 : 3\n 2: ret 0\n 3: ret 1");
+    let new = "0: if a < b 1 : 2\n 1: ret 1\n 2: ret 0";
     other(&old("add a b"), new, &[0, 3, 2], "");
     other(&old("sub b a").replace("c = 0", "c = 1"), new, &[0, 3, 2], "");
 }
@@ -1075,5 +1082,33 @@ fn a_claim_about_what_the_way_back_passes_is_one_about_a_parameter() {
         for v in ["i", "j", "a", "b"] {
             with(&new.replace(from, to), v, 8).expect_err("it loads something else");
         }
+    }
+}
+
+/// Where two ways meet, a word of the memory that both have left the same is known, also if each has it somewhere else.
+#[test]
+fn a_word_that_both_ways_have_written_is_known_behind_them() {
+    let old = |stored: &str, one: &str| {
+        format!(
+            "0: if a < b 1 : 2
+             1: store a 8 {one}; jump 3 a
+             2: x = call 3 b; store x 8 {stored}; jump 3 x
+             3 p: y = load p 8; store b 16 y; ret p"
+        )
+    };
+    let new = |stored: &str, one: &str, what: &str| old(stored, one).replace("y = load p 8; store b 16 y", &format!("store b 16 {what}"));
+    let was = [0, 1, 2, 3];
+    same(&old("7", "7"), &new("7", "7", "7"), &was);
+    same(&old("b", "b"), &new("b", "b", "b"), &was);
+    // The parameter itself.
+    same(&old("x", "a"), &new("x", "a", "p"), &was);
+    for (one, two, what) in [("7", "8", "7"), ("7", "8", "8"), ("x", "b", "p"), ("b", "a", "p"), ("b", "a", "b")] {
+        other(&old(one, two), &new(one, two, what), &was, "");
+    }
+    // Somewhere else on one of the ways, or written again behind it.
+    let old = old("7", "7");
+    for (from, to) in [("store a 8", "store a 16"), ("store x 8 7;", "store x 8 7; store b 8 9;"), ("3 p: ", "3 p: store b 0 9; ")] {
+        let old = old.replace(from, to);
+        other(&old, &old.replace("y = load p 8; store b 16 y", "store b 16 7"), &was, "");
     }
 }
