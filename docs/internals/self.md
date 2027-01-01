@@ -467,13 +467,15 @@ program, with written rules, looks at the same declarations.
 - the other mark at each `match` of 13 functions, each on a value of another kind, and `-> ref` at three results without an owner: both refuse the same ones;
 - functions of 1,000 lines that hand on a `Str`, with 400 owned fields, and with 1,000 views in each other: judged within the limit, or not at all;
 - 45 attacks made by hand: universes, wrong motives, recursion without an end, types that contain functions from themselves, a proof that uses itself, names twice;
-- small programs with one kind of step in each plan, and copies of their plans, most with changed bytes and 3,540 of them for the opposite of the goal: none of these is proved;
+- small programs with one kind of step in each plan, and copies of their plans, most with changed bytes and 4,920 of them for the opposite of the goal: none of these is proved;
 - bounds of `&`, shifts, quotients and remainders by 16 numbers, with the ends of `i64` among them. The plan for each true bound is tried on all six operations and on a bound that is wrong by one: 709 of these are false for some number, and none is proved;
+- bounds by a number that is not below 0, for 11 numbers: the plans for 212 true ones are tried on all six operations, and for a number from -1 on. 911 of these are false for some number, and none is proved;
+- 10 claims that step 20 must not allow, each false for some number. With one condition of the rule left out, the claims that it was for are taken;
 - 79 derivations made by hand that the rules must not allow, and `laws.vow` and `once.vow`, which the program does not need;
 - a declaration that cannot be read among others, and files with a name twice or a line feed in a name;
 - damaged files, files with a depth of 40,000, and terms of 2^60 nodes in a small file.
 
-Of 2,447 damaged declarations of the test 549 were accepted by both, 950 refused by both, and 947 not judged, and one only the second accepted. In a long run (20 seeds, 407,584 damaged declarations: 88,038, 161,465 and 158,058) the third accepted none that the second refuses. The other 23 only the second accepted, one of them a proc.
+Of 2,440 damaged declarations of the test 547 were accepted by both, 903 refused by both, and 990 not judged. In a long run (20 seeds, 408,432 damaged declarations: 87,511, 159,711 and 161,178) the third accepted none that the second refuses. The other 32 only the second accepted, four of them procs.
 
 Differences that remain:
 
@@ -481,7 +483,7 @@ Differences that remain:
   against `Own` itself, and not against a name of it.
 - **Two `fn` that differ only in `ghost` or `ref` on a parameter** are equal for the second checker, as arguments of a type for example, or as what a loop gives. For the third they are not.
 
-They make the third checker refuse what the second takes: 23 of the damaged declarations of the long run, and none of the library or the examples.
+They make the third checker refuse what the second takes: 32 of the damaged declarations of the long run, and none of the library or the examples.
 
 The comparison found one mistake in the rules of typing: they allowed `let ref` for a value that is copied, and `ref` parameters of data types, which are `E2625` in the language. Nothing false followed from it. The rules say so now.
 
