@@ -2,7 +2,8 @@
 //! write. Nothing here takes part in a proof. A lemma is written down only when the goal follows with it, and it says so
 //! when `auto` proves the lemma itself.
 
-use std::collections::{BTreeSet, HashSet, VecDeque};
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 use vow_core::builtins::{BOOL_FALSE, BOOL_TRUE, I64, REFINED};
@@ -10,7 +11,7 @@ use vow_core::{Decl, Ends, FnDecl, FnKind, Mult, Name, Param, Span, Term, TermRe
 
 use crate::auto::is_global;
 use crate::check::{Checker, Ctx};
-use crate::globals::{Global, Globals, Kind};
+use crate::globals::{Fast, Global, Globals, Kind};
 use crate::hash::term_bytes;
 use crate::pretty::{render, unique_names};
 use crate::refine::is_refinement;
@@ -41,6 +42,63 @@ const UNKNOWN: usize = usize::MAX / 2;
 const MAX_REACHED: usize = 500;
 /// Types inside of a type that are looked at for one that proves something.
 const MAX_TYPES: usize = 32;
+
+/// The numbers and the globals in a term, each once, in the order in which they first stand in it.
+#[derive(Default)]
+pub(crate) struct Mentions {
+    numbers: Vec<i64>,
+    names: Vec<Name>,
+}
+
+impl Mentions {
+    fn of(t: &Term) -> Mentions {
+        let (mut numbers, mut names): (HashSet<i64>, HashSet<Name, Fast>) = Default::default();
+        let mut out = Mentions::default();
+        walk(t, 0, &mut |t, _| match t {
+            Term::Int { value, .. } if numbers.insert(*value) => out.numbers.push(*value),
+            Term::Global { name, .. } if !names.contains(name) => {
+                names.insert(name.clone());
+                out.names.push(name.clone());
+            }
+            _ => {}
+        });
+        out
+    }
+}
+
+/// What the values are made of that are tried in place of the variables of one statement.
+struct Samples {
+    numbers: Vec<i64>,
+    /// The values of each type without arguments that were made, by its name and how deep they may be, and the steps that it took. They are
+    /// asked for again for each variable and for each value of those before it. What is made depends on the type, the depth, the numbers
+    /// and the globals, and the last two are the same for the whole statement. A type with arguments is made anew: they are what it is
+    /// about. The steps are taken again, so that the work that a statement may take is over at the same one; after that nothing is found
+    /// ([`Checker::refute`]), so a list that was cut short by it does no harm.
+    made: RefCell<HashMap<(Name, usize), (Rc<[V]>, u64), Fast>>,
+}
+
+/// The [`Mentions`] of the bodies of functions. Each search asks what its goal reaches ([`Checker::that_run`]), and a body can be as large
+/// as that of a checker. Who reads them goes by what it has seen, so that something stands there a second time changes nothing: a name
+/// that was seen is passed over, and of a number that was not taken nothing is taken later, as the numbers only get more. So what follows
+/// from the mentions is what follows from the body.
+///
+/// A body is known by the address of its declaration, which does not change and is held here, so that no other one can have that address.
+/// Whatever name it has, and in whatever copy of the globals, it says the same.
+#[derive(Default)]
+pub(crate) struct Mentioned(RefCell<HashMap<*const Decl, (Rc<Decl>, Rc<Mentions>), Fast>>);
+
+impl Mentioned {
+    /// Those of `body`, which is the body of the function `d`.
+    fn of(&self, d: &Rc<Decl>, body: &Term) -> Rc<Mentions> {
+        let at = Rc::as_ptr(d);
+        if let Some((_, known)) = self.0.borrow().get(&at) {
+            return known.clone();
+        }
+        let found = Rc::new(Mentions::of(body));
+        self.0.borrow_mut().insert(at, (d.clone(), found.clone()));
+        found
+    }
+}
 
 /// The variables of a statement with the values that make it false, as text.
 pub(crate) type Values = Option<Vec<(String, String)>>;
@@ -134,10 +192,11 @@ impl Checker<'_> {
         let ck = Checker::with_budget(globals, false, budget).for_search();
         // The values are small, and all of them are shown, also when finding them took all steps.
         let shows = Checker::with_budget(globals, false, Budget::new(NOTES_LIMIT));
+        let samples = Samples { numbers, made: RefCell::default() };
         let mut tried = 0;
         (1..4).find_map(|depth| {
             let mut env = Vec::new();
-            ck.refute(s, &mut env, (depth, &numbers), &mut tried).then(|| {
+            ck.refute(s, &mut env, (depth, &samples), &mut tried).then(|| {
                 let shown = env.iter().zip(&s.names).filter(|(v, _)| !matches!(&***v, Val::Refl(..) | Val::Neu(Head::Var(_), _)));
                 shown.filter_map(|(v, n)| Some((n.to_string(), render(&*shows.ev.quote(0, &shows.as_written(v))?, &[])))).collect()
             })
@@ -159,53 +218,58 @@ impl Checker<'_> {
     /// there are none. Only for values: a call of an unknown would unfold for ever. And the numbers in `s` and in what it reaches,
     /// with those next to them, which are where a comparison changes.
     fn that_run(&self, s: &Statement) -> (Option<Globals>, Vec<i64>) {
-        let mut out: Option<Globals> = None;
+        let mut runs: Vec<(Name, Global)> = Vec::new();
         let mut numbers: Vec<i64> = Vec::new();
-        let mut seen = BTreeSet::new();
-        let mut todo: VecDeque<TermRef> = [s.goal.clone()].into_iter().chain(s.tys.iter().cloned()).collect();
-        while let Some(t) = todo.pop_front() {
-            walk(&t, 0, &mut |t, _| {
-                if let Term::Int { value, .. } = t {
-                    for x in [*value, value.wrapping_add(1), value.wrapping_sub(1)] {
-                        if numbers.len() < MAX_NUMBERS && !SMALL.contains(&x) && !numbers.contains(&x) {
-                            numbers.push(x);
-                        }
+        let mut seen: HashSet<Name, Fast> = HashSet::default();
+        let own = [&s.goal].into_iter().chain(&s.tys).map(|t| Rc::new(Mentions::of(t)));
+        let mut todo: VecDeque<Rc<Mentions>> = own.collect();
+        while let Some(m) = todo.pop_front() {
+            for value in &m.numbers {
+                for x in [*value, value.wrapping_add(1), value.wrapping_sub(1)] {
+                    if numbers.len() < MAX_NUMBERS && !SMALL.contains(&x) && !numbers.contains(&x) {
+                        numbers.push(x);
                     }
                 }
-                let Term::Global { name, .. } = t else { return };
+            }
+            for name in &m.names {
                 if seen.len() >= MAX_REACHED || !seen.insert(name.clone()) {
-                    return;
+                    continue;
                 }
-                let Some(g) = self.ev.g.get(name).filter(|g| g.checked) else { return };
-                let (Kind::Fn { arity, .. }, Some(Decl::Fn(f))) = (&g.kind, g.decl.as_deref()) else { return };
+                let Some(g) = self.ev.g.get(name).filter(|g| g.checked) else { continue };
+                let (Kind::Fn { arity, .. }, Some(d)) = (&g.kind, &g.decl) else { continue };
+                let Decl::Fn(f) = &**d else { continue };
                 if f.kind != FnKind::Total {
-                    return;
+                    continue;
                 }
-                todo.push_back(f.body.clone());
+                todo.push_back(self.ev.g.mentioned.of(d, &f.body));
                 if f.has_unfold() {
                     let kind = Kind::Fn { arity: *arity, body: Some(f.body.clone()), rec_arg: None, group: None };
-                    let runs = Global { ty: g.ty.clone(), kind, decl: g.decl.clone(), checked: true };
-                    out.get_or_insert_with(|| self.ev.g.clone()).insert(name.clone(), runs);
+                    runs.push((name.clone(), Global { ty: g.ty.clone(), kind, decl: g.decl.clone(), checked: true }));
                 }
-            });
+            }
         }
-        (out, numbers)
+        let all = (!runs.is_empty()).then(|| {
+            let mut all = self.ev.g.clone();
+            runs.into_iter().for_each(|(name, g)| all.insert(name, g));
+            all
+        });
+        (all, numbers)
     }
 
     /// Looks for values of the variables after `env` that make `s` false.
-    fn refute(&self, s: &Statement, env: &mut Vec<V>, size: (usize, &[i64]), tried: &mut usize) -> bool {
+    fn refute(&self, s: &Statement, env: &mut Vec<V>, size: (usize, &Samples), tried: &mut usize) -> bool {
         let Some(ty) = s.tys.get(env.len()) else {
             let Val::Eq(_, x, y) = &*self.ev.eval(env, &s.goal) else { return false };
             let mut seen = HashSet::new();
             // Without steps nothing is the same as anything, which says nothing about the goal.
             return self.closed(x, &mut seen) && self.closed(y, &mut seen) && !self.ev.conv(0, x, y) && !self.ev.budget.spent();
         };
-        for v in self.values(&self.ev.eval(env, ty), size) {
+        for v in &*self.values(&self.ev.eval(env, ty), size) {
             *tried += 1;
             if *tried >= MAX_TRIED || self.ev.budget.spent() {
                 return false;
             }
-            env.push(v);
+            env.push(v.clone());
             if self.refute(s, env, size, tried) {
                 return true;
             }
@@ -214,8 +278,24 @@ impl Checker<'_> {
         false
     }
 
-    /// Some values of the type `ty`, small ones first, with these numbers; none for a type that has no small values.
-    fn values(&self, ty: &V, (depth, numbers): (usize, &[i64])) -> Vec<V> {
+    /// Some values of the type `ty`, small ones first, with the numbers of `samples`; none for a type that has no small values.
+    fn values(&self, ty: &V, (depth, samples): (usize, &Samples)) -> Rc<[V]> {
+        let Val::Neu(Head::Global(n), args) = &**ty else { return self.new_values(ty, (depth, samples)).into() };
+        if !args.is_empty() {
+            return self.new_values(ty, (depth, samples)).into();
+        }
+        let key = (n.clone(), depth);
+        if let Some((known, steps)) = samples.made.borrow().get(&key) {
+            self.ev.budget.charge(*steps);
+            return known.clone();
+        }
+        let before = self.ev.budget.used();
+        let made: Rc<[V]> = self.new_values(ty, (depth, samples)).into();
+        samples.made.borrow_mut().insert(key, (made.clone(), self.ev.budget.used() - before));
+        made
+    }
+
+    fn new_values(&self, ty: &V, (depth, samples): (usize, &Samples)) -> Vec<V> {
         if let Val::Eq(a, x, y) = &**ty {
             // A fact about values holds by computing, or not at all.
             return if self.ev.conv(0, x, y) { vec![Rc::new(Val::Refl(a.clone(), x.clone()))] } else { Vec::new() };
@@ -224,12 +304,12 @@ impl Checker<'_> {
             return vec![vglobal(I64)];
         }
         if matches!(&**ty, Val::Neu(Head::Global(n), args) if &**n == I64 && args.is_empty()) {
-            return SMALL.iter().take(depth + 2).chain(numbers).map(|x| Rc::new(Val::Int(*x))).collect();
+            return SMALL.iter().take(depth + 2).chain(&samples.numbers).map(|x| Rc::new(Val::Int(*x))).collect();
         }
         if let Some(args) = self.array_type(ty) {
             let has = |a: &V| match &**a {
                 Val::Int(n) => *n >= 0,
-                _ => !self.values(a, (depth, numbers)).is_empty(),
+                _ => !self.values(a, (depth, samples)).is_empty(),
             };
             // Some array: nothing that looks into it has a value.
             return if args.iter().all(has) { vec![vvar(UNKNOWN)] } else { Vec::new() };
@@ -239,16 +319,21 @@ impl Checker<'_> {
         for c in decl.ctors.iter().filter(|c| c.fields.is_empty() || depth > 0) {
             let mut made = vec![args.to_vec()];
             for f in &c.fields {
-                let longer = |env: Vec<V>| {
-                    let values = self.values(&self.ev.eval(&env, &f.ty), (depth - 1, numbers));
-                    values.into_iter().map(move |v| env.iter().cloned().chain([v]).collect())
-                };
-                made = made.into_iter().flat_map(longer).take(MAX_VALUES).collect();
+                let mut longer = Vec::new();
+                for env in &made {
+                    // No more are made than are taken.
+                    if longer.len() == MAX_VALUES {
+                        break;
+                    }
+                    let values = self.values(&self.ev.eval(env, &f.ty), (depth - 1, samples));
+                    longer.extend(values.iter().take(MAX_VALUES - longer.len()).map(|v| env.iter().chain([v]).cloned().collect()));
+                }
+                made = longer;
             }
             let head = Head::Global(format!("{data}.{}", c.name).into());
-            out.extend(made.into_iter().map(|args| Rc::new(Val::Neu(head.clone(), args))));
+            let left = (2 * MAX_VALUES).saturating_sub(out.len());
+            out.extend(made.into_iter().take(left).map(|args| Rc::new(Val::Neu(head.clone(), args))));
         }
-        out.truncate(MAX_VALUES * 2);
         out
     }
 
@@ -689,5 +774,129 @@ mod tests {
         let found: Vec<_> = (0..200).map(|steps| within(&env, &s, steps).0).collect();
         assert_eq!((found[0].clone(), found[199].clone()), (None, all("N.zero")));
         assert!(found.iter().all(|f| f.is_none() || *f == all("N.zero")), "{found:?}");
+    }
+
+    /// What a goal reaches, found by going through each body, each time.
+    fn walked(ck: &Checker, s: &Statement) -> (BTreeSet<Name>, Vec<i64>) {
+        let (mut runs, mut numbers, mut seen) = (BTreeSet::new(), Vec::new(), BTreeSet::new());
+        let mut todo: VecDeque<TermRef> = [s.goal.clone()].into_iter().chain(s.tys.iter().cloned()).collect();
+        while let Some(t) = todo.pop_front() {
+            walk(&t, 0, &mut |t, _| {
+                if let Term::Int { value, .. } = t {
+                    for x in [*value, value.wrapping_add(1), value.wrapping_sub(1)] {
+                        if numbers.len() < MAX_NUMBERS && !SMALL.contains(&x) && !numbers.contains(&x) {
+                            numbers.push(x);
+                        }
+                    }
+                }
+                let Term::Global { name, .. } = t else { return };
+                if seen.len() >= MAX_REACHED || !seen.insert(name.clone()) {
+                    return;
+                }
+                let Some(Decl::Fn(f)) = ck.ev.g.get(name).filter(|g| g.checked).and_then(|g| g.decl.as_deref()) else { return };
+                if f.kind == FnKind::Total {
+                    todo.push_back(f.body.clone());
+                    if f.has_unfold() {
+                        runs.insert(name.clone());
+                    }
+                }
+            });
+        }
+        (runs, numbers)
+    }
+
+    /// What a body mentions is found once for a declaration. Another one of the same name, in globals that share what was found, has its
+    /// own.
+    #[test]
+    fn what_a_body_mentions_belongs_to_one_declaration() {
+        let src = |n: i64| {
+            format!(
+                "{ADD}fn far(x: i64) -> i64 {{ if x == {n} {{ x + {n} }} else {{ {} }} }}
+                 fn count(x: i64) -> i64 decreases x {{ if 0 < x {{ count(x - 1) + far(x) }} else {{ 77 }} }}
+                 fn law(x: i64, a: N, h: count(x) == 500, k: far(500) == x) -> count(x) == 500 {{ h }}",
+                n + 3000
+            )
+        };
+        let (one, s) = stated(&src(1000));
+        let (two, _) = stated(&src(5000));
+        let mut mixed = one.globals.clone();
+        mixed.insert("far".into(), two.globals.get("far").expect("declared").clone());
+        for _ in 0..2 {
+            let mut all = Vec::new();
+            for g in [&one.globals, &mixed] {
+                let ck = Checker::new(g, false);
+                let (runs, numbers) = ck.that_run(&s);
+                let (names, by_hand) = walked(&ck, &s);
+                assert_eq!(numbers, by_hand);
+                let changed = runs.expect("one is about a number that gets less");
+                let rec = |g: &Globals, n: &Name| matches!(g.get(n).map(|g| &g.kind), Some(Kind::Fn { body: Some(_), rec_arg: None, .. }));
+                assert_eq!(names.iter().map(|n| &**n).collect::<Vec<_>>(), ["count"]);
+                assert!(rec(&changed, &"count".into()));
+                all.push(numbers);
+            }
+            assert!(all[0].contains(&1000) && !all[0].contains(&5000), "{all:?}");
+            assert!(all[1].contains(&5000) && !all[1].contains(&1000), "{all:?}");
+        }
+    }
+
+    /// Values that were made for a type are those that would be made again: not for other arguments of it, nor for another depth. They take
+    /// the same steps.
+    #[test]
+    fn values_that_were_made_are_the_same_as_new_ones() {
+        let src = format!(
+            "{ADD}type Opt(T: Type) {{ none, some(x: T) }} type Two {{ two(a: N, b: Bool) }} type Nest {{ tip, nest(o: Opt(N), n: Nest) }}
+             fn law(a: N, b: Two, c: Opt(N), d: Opt(Bool), e: Opt(Two), f: Nest, g: i64, h: Opt(i64), i: Bool) -> Eq(N, a, a) {{ auto }}"
+        );
+        let (env, s) = stated(&src);
+        let ck = Checker::new(&env.globals, false);
+        let fresh = |numbers: &[i64]| Samples { numbers: numbers.to_vec(), made: RefCell::default() };
+        let shown = |made: &[V]| made.iter().map(|v| format!("{:?}", ck.ev.quote(0, v))).collect::<Vec<_>>();
+        let steps = |f: &dyn Fn() -> Vec<String>| {
+            let before = ck.ev.budget.used();
+            (f(), ck.ev.budget.used() - before)
+        };
+        let samples = fresh(&[40, 41]);
+        let mut differ = HashSet::new();
+        for _ in 0..2 {
+            for (depth, ty) in (0..4).flat_map(|d| s.tys.iter().map(move |ty| (d, ty))) {
+                let ty = ck.ev.eval(&[], ty);
+                // Writing a value takes steps too, the same for both.
+                let kept = steps(&|| shown(&ck.values(&ty, (depth, &samples))));
+                let new = steps(&|| shown(&ck.new_values(&ty, (depth, &fresh(&[40, 41])))));
+                assert_eq!(kept, new);
+                differ.insert(kept.0);
+            }
+        }
+        assert!(samples.made.borrow().len() > 8 && differ.len() > 20, "{} and {}", samples.made.borrow().len(), differ.len());
+    }
+
+    /// A guess puts a variable for one argument of one call. Where the same call stands twice and is one term, the guesses are those for a
+    /// goal in which it is written twice.
+    #[test]
+    fn a_call_that_is_one_term_in_two_places_is_two() {
+        let src = format!(
+            "{ADD}fn onto(a: N, b: N) -> N {{ match a {{ zero => b, succ(n) => onto(n, N.succ(b)) }} }}
+             fn law(a: N) -> Eq(N, add(onto(a, N.zero), onto(a, N.zero)), add(onto(a, N.zero), onto(a, N.zero))) {{ auto }}"
+        );
+        let (env, mut s) = stated(&src);
+        let ck = Checker::new(&env.globals, false);
+        let guesses = |s: &Statement| ck.guesses(s).iter().map(|g| format!("{:?}", g.goal)).collect::<Vec<_>>();
+        s.goal = tree(&s.goal);
+        let apart = guesses(&s);
+        s.goal = ck.ev.shared.whole(s.goal.clone());
+        let Term::Eq { lhs, rhs, .. } = &*s.goal else { panic!("an equation") };
+        assert!(Rc::ptr_eq(lhs, rhs), "the whole side stands there twice");
+        assert!(!apart.is_empty());
+        assert_eq!(guesses(&s), apart);
+    }
+
+    /// `t` without places in the source, and no node of it twice.
+    fn tree(t: &TermRef) -> TermRef {
+        crate::term_util::map_terms(t, 0, &|t, _| match &**t {
+            Term::Var { idx, .. } => Some(crate::term_util::var(*idx)),
+            Term::Global { name, .. } => Some(crate::term_util::global(name)),
+            Term::App { fun, arg, .. } => Some(crate::term_util::app(tree(fun), tree(arg))),
+            _ => None,
+        })
     }
 }
