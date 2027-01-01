@@ -50,6 +50,7 @@ fn operand_hint(head: &Term, actual: &str, operand: usize, first: Option<(&Term,
         "Bool" if &**name == "i64.eq" => Some("hint: `==` compares two values of one type; a truth value is its own test, `a` or `!a`"),
         "Str" => Some("hint: operators are for numbers; `Str.concat(a, b)` joins two strings, `==` compares them, and `std.push_i64(s, n)` appends a number"),
         "f64" => Some("hint: the operators on `f64` end with a dot, such as `+.` and `<.`; `f64.from_i64(n)` converts a number"),
+        "f32" => Some("hint: the operators on `f32` end with a dot, such as `+.` and `<.`; `f32.of(x)` makes one of an `f64`"),
         // A type of the program, such as `Colour`.
         _ if &**name == "i64.eq" && actual.starts_with(|c: char| c.is_ascii_uppercase()) && !actual.contains(' ') => {
             Some("hint: `==` compares two values of one type; `match` looks at one")
