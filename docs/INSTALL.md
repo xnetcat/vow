@@ -50,11 +50,11 @@ There is no `vow` for FreeBSD in the releases. Each of these makes programs for 
 
 ## Other ways
 
-**Options of the script.** Put them in front of `sh`, behind the `|`: `curl .. | VOW_VERSION=v0.3.1 sh`. In PowerShell set them first: `$env:VOW_VERSION = 'v0.3.1'`.
+**Options of the script.** Put them in front of `sh`, behind the `|`: `curl .. | VOW_VERSION=v0.4.0 sh`. In PowerShell set them first: `$env:VOW_VERSION = 'v0.4.0'`.
 
 | Variable | |
 |---|---|
-| `VOW_VERSION` | the release to install, such as `v0.3.1` |
+| `VOW_VERSION` | the release to install, such as `v0.4.0` |
 | `VOW_INSTALL_DIR` | the directory for `vow` |
 | `VOW_BASE_URL` | the address of the archives and `SHA256SUMS` |
 | `VOW_KEEP_PATH` | `1`: do not change `PATH` (only Windows) |

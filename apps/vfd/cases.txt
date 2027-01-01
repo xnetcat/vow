@@ -2542,5 +2542,5 @@ run	[a-z&&[^m]]ain
 status	0
 # ours: the version.
 run	--version
-out	vfd 0.3.1
+out	vfd 0.4.0
 status	0

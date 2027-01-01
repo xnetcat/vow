@@ -167,7 +167,7 @@ proc main() -> i64 {
         posix.free_given(options, rest);
         0
       } else if has("V") {
-        print_line("vsed 0.3.1, after GNU sed 4.9");
+        print_line("vsed 0.4.0, after GNU sed 4.9");
         posix.free_given(options, rest);
         0
       } else {

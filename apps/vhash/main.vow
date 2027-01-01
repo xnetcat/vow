@@ -551,7 +551,7 @@ proc main() -> i64 {
       let length = if has("l") { option.or(text.parse_i64(bytes), 0) } else { 32 };
       Str.drop(bytes);
       if has("h") || has("version") {
-        let s = if has("h") { vhash.usage() } else { "vhash 0.3.1\n" };
+        let s = if has("h") { vhash.usage() } else { "vhash 0.4.0\n" };
         io.print_str(s);
         Str.drop(s);
         Str.drop(word);
