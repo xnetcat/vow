@@ -310,9 +310,12 @@ fn insts(slip: Slip, all: &mut Vec<Inst>) {
                     all.insert(j, question);
                 }
             }
-            (Slip::Order, Inst::Store { addr, .. }) => {
-                if let Some(Inst::Store { addr: other, .. }) = &next {
-                    if addr.base == other.base && addr.index == other.index && (addr.disp - other.disp).abs() < 8 && slips(slip) {
+            (Slip::Order, Inst::Store { addr, wide, .. }) => {
+                if let Some(Inst::Store { addr: other, wide: too, .. }) = &next {
+                    let [n, m] = [*wide, *too].map(|wide| if wide { 8 } else { 1 });
+                    let near = (other.base, other.index, other.shift) == (addr.base, addr.index, addr.shift);
+                    let apart = near && (other.disp >= addr.disp + n || addr.disp >= other.disp + m);
+                    if !apart && slips(slip) {
                         all.swap(k, k + 1);
                     }
                 }

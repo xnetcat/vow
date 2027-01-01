@@ -498,6 +498,7 @@ struct Run<'a> {
     size: u64,
     seen: Vec<Seen>,
     steps: usize,
+    most: usize,
     /// Changes with each call.
     own: u64,
     /// The least and the greatest number that each parameter and each result has been.
@@ -589,7 +590,7 @@ impl Run<'_> {
 
     fn step(&mut self) -> Option<()> {
         self.steps += 1;
-        if self.steps > STEPS {
+        if self.steps > self.most {
             return self.stop(Seen::Long);
         }
         Some(())
@@ -682,8 +683,8 @@ fn value(a: &Arg, values: &[Words]) -> Words {
     }
 }
 
-fn run<'a>(program: &'a [Graph], args: &[Words]) -> Run<'a> {
-    let mut r = Run { program, memory: Bytes::default(), size: SIZE, seen: Vec::new(), steps: 0, own: 7, ends: BTreeMap::new() };
+fn run<'a>(program: &'a [Graph], args: &[Words], most: usize) -> Run<'a> {
+    let mut r = Run { program, memory: Bytes::default(), size: SIZE, seen: Vec::new(), steps: 0, most, own: 7, ends: BTreeMap::new() };
     if let Some(all) = r.call(0, args, Touches::default()) {
         let memory = r.memory.clone();
         r.seen.push(Seen::Ret(all, memory));
@@ -708,7 +709,8 @@ fn inputs(d: &mut Dice) -> Vec<Words> {
 fn unlike(old: &[Graph], new: &[Graph], d: &mut Dice) -> Option<String> {
     (0..24).find_map(|_| {
         let x = inputs(d);
-        let (a, b) = (run(old, &x).seen, run(new, &x).seen);
+        // The new one may have blocks on its edges, and more instructions for the same.
+        let (a, b) = (run(old, &x, STEPS).seen, run(new, &x, 4 * STEPS).seen);
         if [&a, &b].iter().any(|seen| seen.last() == Some(&Seen::OtherNan)) {
             return None;
         }
@@ -1132,7 +1134,7 @@ fn what_is_accepted_does_the_same_with_what_functions_promise_each_other() {
         say_what_is_touched(&mut old, &mut d);
         let mut ends: BTreeMap<(u32, bool, usize), Ends> = BTreeMap::new();
         for _ in 0..12 {
-            for (k, (lo, hi)) in run(&old, &inputs(&mut d)).ends {
+            for (k, (lo, hi)) in run(&old, &inputs(&mut d), STEPS).ends {
                 ends.entry(k).and_modify(|e| *e = (e.0.min(lo), e.1.max(hi))).or_insert((lo, hi));
             }
         }
