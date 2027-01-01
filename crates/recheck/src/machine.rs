@@ -2035,7 +2035,7 @@ fn taken(p: P, x: i64) -> i64 { let p(y, l, b) = p; let k = if b { l } else { L.
         let (mut stopped, mut came) = (0, 0);
         for _ in 0..40_000 {
             let (ctx, mut scope) = place(&mut r);
-            let ty = [I, B, L, P][r.below(4)];
+            let ty = [I, B, L, P, H][r.below(5)];
             let t = random(&mut r, ty, &mut scope, 4);
             let want = one_by_one(&Machine::new(g, FUEL, S), &ctx, &t).expect("enough fuel");
             let m = Machine::new(g, FUEL, S);
@@ -2052,6 +2052,30 @@ fn taken(p: P, x: i64) -> i64 { let p(y, l, b) = p; let k = if b { l } else { L.
             *(if stops(&want) { &mut stopped } else { &mut came }) += 1;
         }
         assert!(stopped > 2_000 && came > 2_000, "{stopped} and {came}");
+    }
+
+    /// The equation of a `match` is about the scrutinee as it stands there, also when a `match` before has computed it.
+    #[test]
+    fn an_equation_is_about_what_was_written() {
+        let second = declared();
+        let m = Machine::new(&second.core.globals, FUEL, S);
+        let on = |eq_name: Option<Name>, body: TermRef| {
+            let arm = |ctor: &str, binders: usize| Arm {
+                ctor: ctor.into(),
+                binders: vec!["y".into(); binders],
+                mults: vec![Mult::Many; binders],
+                body: body.clone(),
+                span: S,
+            };
+            let scrut = var(if eq_name.is_some() { 2 } else { 0 });
+            let arms = vec![arm("nil", 0), arm("cons", 2)];
+            mk(Term::Match { scrut, scrut_ty: Some(global("L")), eq_name, motive: None, arms, borrow: false, span: S })
+        };
+        // `let x = (fn(_) => L.cons(0, L.nil))(1); match x { .., cons(_, _) => match x with h { .., cons(_, _) => h } }`
+        let value = ap(lam(ap(ap(global("L.cons"), int(0)), global("L.nil"))), int(1));
+        let t = let_(value.clone(), on(None, on(Some("h".into()), var(0))));
+        let Term::Refl { val, .. } = &*m.whnf(&Ctx::default(), &t).expect("enough fuel") else { panic!("a `refl`") };
+        assert_eq!(format!("{val:?}"), format!("{value:?}"));
     }
 
     /// With less fuel there is no other answer, only none.
@@ -2101,15 +2125,14 @@ fn taken(p: P, x: i64) -> i64 { let p(y, l, b) = p; let k = if b { l } else { L.
         let mut stopped = 0;
         for _ in 0..20_000 {
             let (ctx, mut scope) = place(&mut r);
-            let (name, of): (_, &[T]) =
-                [("front", &[L, I][..]), ("nested", &[L, L]), ("said", &[L, B]), ("held", &[I, B]), ("taken", &[P, I])][r.below(5)];
+            let of: Vec<T> = (0..3).map(|_| [B, L, P, I][r.below(4)]).collect();
             let args: Vec<TermRef> = of.iter().map(|ty| random(&mut r, *ty, &mut scope, 2)).collect();
-            let Some(Kind::Fn { body: Some(body), .. }) = g.get(name).map(|g| &g.kind) else { panic!("a function") };
+            scope.extend(of);
+            let body = random(&mut r, I, &mut scope, 4);
             let m = Machine::new(g, FUEL, S);
-            let got = m.unfold(&ctx, name, &args, false).expect("enough fuel").expect("no recursive function");
-            let got = got.whole(&m).expect("enough fuel");
-            let want = near(&m, body, args);
-            assert!(m.syn_eq(&got, &want).expect("enough fuel"), "{name}\n{got:?}\n{want:?}");
+            let got = m.opened(&ctx, &body, args.clone(), None, false).expect("enough fuel").whole(&m).expect("enough fuel");
+            let want = near(&m, &body, args);
+            assert_eq!(format!("{got:?}"), format!("{want:?}"));
             stopped += usize::from(stops(&got));
         }
         assert!(stopped > 1_000, "{stopped}");

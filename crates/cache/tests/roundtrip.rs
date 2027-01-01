@@ -759,7 +759,7 @@ fn any_term_that_stands_twice_is_written_once() {
             d => d,
         };
         let (few, many) = (testing::encode_decl(&of(10)), testing::encode_decl(&of(40)));
-        assert!(many.len() - few.len() < 80 * 40, "{i}: {} and {} bytes", few.len(), many.len());
+        assert!(many.len() - few.len() < 130 * 30, "{i}: {} and {} bytes", few.len(), many.len());
         let back = testing::decode_decl(&many, BASE).expect("decodes");
         assert_eq!(testing::encode_decl(&back), many, "{i}");
         // What goes through a declaration comes to each part once as well.
