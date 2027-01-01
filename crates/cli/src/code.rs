@@ -204,7 +204,8 @@ mod tests {
     fn what_was_not_compared_is_not_kept() {
         let dir = std::env::temp_dir().join(format!("vow-code-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("a directory");
-        let code = Code::open(&dir).expect("a cache");
+        // One that is there already may be open to others, and then it is none.
+        let code = Code::open(&dir.join("cache")).expect("a cache");
         let (p, options) = (program("hello", "a.vow:9:1: no"), vow_backend::Options::default());
         let mut made = 0;
         for (kept, times) in [(false, 1), (false, 2), (true, 3), (true, 3), (false, 3)] {
