@@ -24,11 +24,10 @@
 
 use std::rc::Rc;
 
-use vow_core::{Diag, FnDecl, LoopVar, Mult, Name, Run, Sort, Span, Term, TermRef};
+use vow_core::{Assumed, Diag, FnDecl, LoopVar, Mult, Name, Run, Sort, Span, Term, TermRef};
 
 use crate::codes::*;
 use crate::env::*;
-use crate::hidden::Who;
 use crate::machine::{Ctx, Entry, Machine, R};
 use crate::FUEL;
 
@@ -139,14 +138,15 @@ struct Round<'a> {
     vars: &'a [LoopVar],
     /// For each `ref` variable the anchors of its first value, which are those of its value in every round.
     of: Rc<[Anchors]>,
-    /// How many variables are in scope outside.
-    outside: usize,
     /// For a loop whose value is lent: the anchors of what a `break` gives.
     gives: Option<Anchors>,
 }
 
 pub(crate) struct Owner<'g, 'a> {
-    globals: &'g Globals,
+    pub(crate) globals: &'g Globals,
+    /// What the declaration says of its parameters, which are the first variables of the scope.
+    pub(crate) assumes: &'a [Assumed],
+    pub(crate) params: usize,
     span: Span,
     /// What computes types, made when it is needed.
     machine: Option<Machine<'g>>,
@@ -190,7 +190,8 @@ fn arrows<'t>(mut ty: &'t TermRef, want: usize, mults: &mut Vec<Mult>) -> &'t Te
 
 /// Checks the body of `f`, which is declared already (as its own calls need).
 pub(crate) fn check(globals: &Globals, f: &FnDecl) -> R<()> {
-    let mut o = Owner { globals, span: f.span, machine: None, scope: Vec::new(), loops: Vec::new() };
+    let mut o =
+        Owner { globals, assumes: &f.assumes, params: f.params.len(), span: f.span, machine: None, scope: Vec::new(), loops: Vec::new() };
     for p in &f.params {
         o.bind(&p.name, p.mult, Ty::Known(&p.ty), p.span);
     }
@@ -252,7 +253,7 @@ impl<'g, 'a> Owner<'g, 'a> {
         self.scope.get(l as usize).map_or("_", |b| b.name)
     }
 
-    fn refuse<T>(&self, code: &'static str, span: Span, msg: String) -> R<T> {
+    pub(crate) fn refuse<T>(&self, code: &'static str, span: Span, msg: String) -> R<T> {
         Err(Diag::new(code, span, msg))
     }
 
@@ -363,8 +364,8 @@ impl<'g, 'a> Owner<'g, 'a> {
                 }
             }
             // Types and proofs do not run. A name alone holds nothing.
-            Term::Global { .. }
-            | Term::Type { .. }
+            Term::Global { name, span } => self.as_assumed(name, &[], *span).map(|()| Uses::default()),
+            Term::Type { .. }
             | Term::Own { .. }
             | Term::Pi { .. }
             | Term::Eq { .. }
@@ -373,10 +374,7 @@ impl<'g, 'a> Owner<'g, 'a> {
             | Term::Int { .. }
             | Term::Float { .. }
             | Term::Str { .. } => Ok(Uses::default()),
-            Term::EqElim { base, motive, lhs, rhs, span, .. } => {
-                self.elim_hides(motive, [lhs, rhs], *span)?;
-                self.value(base)
-            }
+            Term::EqElim { base, .. } => self.value(base),
             Term::Lam { span, .. } => {
                 let uses = self.function(t)?;
                 match uses.of.first() {
@@ -392,11 +390,9 @@ impl<'g, 'a> Owner<'g, 'a> {
             Term::Match { .. } => self.arms(t, false).map(|(uses, _)| uses),
             Term::Loop { .. } => self.rounds(t, false).map(|(uses, _)| uses),
             Term::Continue { args, span } => {
-                let Some((vars, of, outside)) = self.loops.last().map(|l| (l.vars, l.of.clone(), l.outside)) else {
+                let Some((vars, of)) = self.loops.last().map(|l| (l.vars, l.of.clone())) else {
                     return self.confused(*span);
                 };
-                let vals: Vec<&TermRef> = args.iter().collect();
-                self.round_hides(vars, &vals, level(self.scope.len() - outside), *span)?;
                 let (uses, parts) = self.passed_on(args.iter().zip(vars.iter().map(|v| v.mult)))?;
                 for (now, first) in parts.iter().zip(of.iter()) {
                     if let Some(l) = now.iter().find(|l| !first.contains(l)) {
@@ -591,6 +587,7 @@ impl<'g, 'a> Owner<'g, 'a> {
                 held.extend(uses.of.iter().map(|(l, _)| (*l, head.span())));
                 uses
             }
+            None if matches!(&**head, Term::Global { .. }) => Uses::default(),
             None => self.value(head)?,
         };
         let how = self.passing(head, &args)?;
@@ -603,7 +600,7 @@ impl<'g, 'a> Owner<'g, 'a> {
             _ => None,
         };
         let mut part = of.map(|_| Anchors::new());
-        let mut functions = !held.is_empty();
+        let (named, mut functions) = (!held.is_empty(), false);
         for (i, (a, m)) in args.iter().copied().zip(&how.mults).enumerate() {
             // An argument never ends: nothing is called, and nothing gets to the next.
             if uses.never {
@@ -647,11 +644,14 @@ impl<'g, 'a> Owner<'g, 'a> {
             }
         }
         self.kept(t, (head, &args), &how)?;
-        if functions && self.result_has_function(t, self.is_whole(head, args.len()))? {
+        // (What is called holds nothing that it is not seen to give.)
+        if (functions || named) && self.may_give_back(t, !functions)? {
             let msg = "the result of a call may keep a function that borrows what is around it".to_string();
             return self.refuse(E_OWN_FUNCTION, t.span(), msg);
         }
-        self.call_hides(t, head, &args)?;
+        if let Term::Global { name, .. } = &**head {
+            self.as_assumed(name, &args, t.span())?;
+        }
         self.apart(&uses, &held)?;
         Ok(Called { uses, held, part })
     }
@@ -774,7 +774,7 @@ impl<'g, 'a> Owner<'g, 'a> {
                 let function = Some(function);
                 match ty {
                     Ty::Known(_) => Ok(Passing { mults, named: n, complete: !more, partial: more, function, lends: true }),
-                    _ => Ok(Passing { mults, named: 0, complete: !more, partial: false, function, lends: true }),
+                    _ => Ok(Passing { mults, named: 0, complete: !more, partial: false, function, lends: false }),
                 }
             }
             // A block, a `match` or a field gives some function: nothing says what that does with one it is given.
@@ -912,16 +912,11 @@ impl<'g, 'a> Owner<'g, 'a> {
         };
         let seen: Rc<[u32]> = seen.into();
         let mut anchors = Anchors::new();
-        let (data, args) = self.data(scrut_ty)?;
         if before.never {
             return Ok((before, anchors));
         }
         let mut all: Option<Uses> = None;
         for a in arms {
-            if !args.is_empty() {
-                let ctor = data.as_ref().and_then(|d| d.ctors.iter().find(|c| c.name == a.ctor));
-                self.fields_hide(&args, ctor.map_or(&[], |c| &c.fields), a.span)?;
-            }
             for (i, (name, mult)) in a.binders.iter().zip(&a.mults).enumerate() {
                 self.bind(name, *mult, Ty::Field { of: scrut_ty, ctor: &a.ctor, index: level(i) }, a.span);
                 if let (Mult::Ref, Some(b)) = (mult, self.scope.last_mut()) {
@@ -943,9 +938,7 @@ impl<'g, 'a> Owner<'g, 'a> {
     }
 
     fn rounds(&mut self, t: &'a TermRef, lent: bool) -> R<(Uses, Anchors)> {
-        let Term::Loop { vars, body, span, .. } = &**t else { return self.confused(t.span()) };
-        let inits: Vec<&TermRef> = vars.iter().map(|v| &v.init).collect();
-        self.round_hides(vars, &inits, 0, *span)?;
+        let Term::Loop { vars, body, .. } = &**t else { return self.confused(t.span()) };
         let (before, of) = self.passed_on(vars.iter().map(|v| (&v.init, v.mult)))?;
         if before.never {
             return Ok((before, Anchors::new()));
@@ -957,7 +950,7 @@ impl<'g, 'a> Owner<'g, 'a> {
                 b.owns = Owns::Part(parts.next().cloned().unwrap_or_default().into());
             }
         }
-        self.loops.push(Round { vars, of: of.into(), outside: self.scope.len() - vars.len(), gives: lent.then(Anchors::new) });
+        self.loops.push(Round { vars, of: of.into(), gives: lent.then(Anchors::new) });
         let mut uses = self.value(body)?;
         let anchors = self.loops.pop().and_then(|l| l.gives).unwrap_or_default();
         self.close(vars.len(), &mut uses, &anchors)?;
@@ -971,49 +964,6 @@ impl<'g, 'a> Owner<'g, 'a> {
 
     pub(crate) fn kind_of(&self, name: &str) -> Option<&'g Kind> {
         self.globals.get(name).map(|g| &g.kind)
-    }
-
-    /// Whether the variable `idx` stands for a value that is known.
-    pub(crate) fn is_defined(&self, idx: u32) -> bool {
-        self.scope.iter().rev().nth(idx as usize).is_some_and(|b| b.def.is_some())
-    }
-
-    /// Whether the variable `idx` was read from a field.
-    pub(crate) fn is_field(&self, idx: u32) -> bool {
-        self.scope.iter().rev().nth(idx as usize).is_some_and(|b| matches!(b.ty, Ty::Field { .. }))
-    }
-
-    /// For each variable of the scope who says what type it is, if it is one (hidden.rs).
-    pub(crate) fn says(&mut self) -> Vec<Who> {
-        let of = |m: &Machine, b: &Binder| match (b.ty, b.def) {
-            (Ty::Field { .. }, _) => Who::Nobody,
-            (_, Some(v)) if m.opaque_value(v) => Who::Nobody,
-            _ => Who::Outside,
-        };
-        self.machine();
-        let m = self.machine.as_ref();
-        self.scope.iter().map(|b| m.map_or(Who::Nobody, |m| of(m, b))).collect()
-    }
-
-    /// The data type `ty` and its arguments.
-    fn data(&mut self, ty: &TermRef) -> R<(Option<Rc<vow_core::DataDecl>>, Vec<TermRef>)> {
-        let (mut head, mut args) = spine(ty);
-        if !matches!(&*head, Term::Global { name, .. } if matches!(self.kind_of(name), Some(Kind::Data { .. }))) {
-            let (ctx, m) = self.context()?;
-            (head, args) = spine(&m.whnf(&ctx, ty)?);
-        }
-        Ok(match &*head {
-            Term::Global { name, .. } => match self.kind_of(name) {
-                Some(Kind::Data { decl, .. }) => (Some(decl.clone()), args),
-                _ => (None, args),
-            },
-            _ => (None, args),
-        })
-    }
-
-    pub(crate) fn machine(&mut self) -> &Machine<'g> {
-        let (globals, span) = (self.globals, self.span);
-        self.machine.get_or_insert_with(|| Machine::new(globals, FUEL, span))
     }
 
     /// The scope as the type checker has it, and what computes in it.

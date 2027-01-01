@@ -233,6 +233,11 @@ fn ser_fn(f: &FnDecl, b: &mut Out) {
         Ends::Always => 1,
         Ends::Forever => 2,
     });
+    put_len(b, f.assumes.len());
+    for a in &f.assumes {
+        b.extend(&a.param.to_le_bytes());
+        b.push(a.what as u8);
+    }
 }
 
 fn ser_decl(decl: &Decl, b: &mut Out) {

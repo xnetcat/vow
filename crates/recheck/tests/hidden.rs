@@ -1,0 +1,809 @@
+//! Rule 9 of docs/LANGUAGE.md 7.2 against what programs do. Random generic programs are made in which functions that borrow a text are
+//! handed on, back and around behind types that the code between does not know, with everything else about them right. Each is run here,
+//! with a mark on every text that was freed. One that reads or frees such a text must be refused by both checkers, each on its own.
+//!
+//! `VOW_HIDDEN=100000 VOW_SEED=7 cargo test --release -p vow-recheck --test hidden -- --nocapture` makes more, and others.
+
+mod common;
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use common::{read, repo, with_functions};
+use vow_core::{Assumed, Decl, Mult, Name, NoFunction, Term, TermRef};
+use vow_kernel::Env;
+use vow_recheck::Rechecker;
+use vow_syntax::{parse_file, Globals, ParseOptions};
+
+// ----- running ----------------------------------------------------------------------------
+
+#[derive(Clone)]
+enum Value {
+    /// What is not there at run time.
+    Ghost,
+    Int(i64),
+    /// A text, by its number.
+    Text(usize),
+    Data(Name, Vec<Value>),
+    Lambda(Mult, TermRef, Vec<Value>),
+    /// A global function with its first arguments.
+    Named(Name, Vec<Value>),
+}
+
+/// What went wrong.
+#[derive(Debug, PartialEq)]
+enum Stop {
+    /// A text was used after it was freed.
+    Freed,
+    TooLong,
+}
+
+struct Run<'a> {
+    decls: &'a HashMap<Name, Decl>,
+    /// For each text whether it is still there.
+    texts: Vec<bool>,
+    steps: u32,
+}
+
+fn truth(b: bool) -> Value {
+    Value::Data(if b { "true" } else { "false" }.into(), Vec::new())
+}
+
+impl Run<'_> {
+    fn text(&self, v: &Value) -> Result<usize, Stop> {
+        let Value::Text(i) = v else { panic!("no text") };
+        if self.texts[*i] {
+            Ok(*i)
+        } else {
+            Err(Stop::Freed)
+        }
+    }
+
+    fn eval(&mut self, env: &[Value], t: &TermRef) -> Result<Value, Stop> {
+        self.steps += 1;
+        if self.steps > 20_000 {
+            return Err(Stop::TooLong);
+        }
+        Ok(match &**t {
+            Term::Var { idx, .. } => env[env.len() - 1 - *idx as usize].clone(),
+            Term::Int { value, .. } => Value::Int(*value),
+            Term::Lam { mult, body, .. } => Value::Lambda(*mult, body.clone(), env.to_vec()),
+            Term::Global { name, .. } => self.named(name, Vec::new())?,
+            Term::App { fun, arg, .. } => {
+                let f = self.eval(env, fun)?;
+                let ghost = match &f {
+                    Value::Lambda(m, ..) => *m == Mult::Ghost,
+                    Value::Named(name, args) => self.mults(name)[args.len()] == Mult::Ghost,
+                    _ => true,
+                };
+                let a = if ghost { Value::Ghost } else { self.eval(env, arg)? };
+                self.apply(f, a)?
+            }
+            Term::Let { mult, val, body, .. } => {
+                let v = if *mult == Mult::Ghost { Value::Ghost } else { self.eval(env, val)? };
+                self.eval(&[env, &[v]].concat(), body)?
+            }
+            Term::EqElim { base, .. } => self.eval(env, base)?,
+            Term::Match { scrut, arms, eq_name, .. } => {
+                let Value::Data(ctor, fields) = self.eval(env, scrut)? else { panic!("a match on no data") };
+                let arm = arms.iter().find(|a| a.ctor == ctor).expect("an arm");
+                let more = vec![Value::Ghost; usize::from(eq_name.is_some())];
+                self.eval(&[env, &fields, &more].concat(), &arm.body)?
+            }
+            _ => Value::Ghost,
+        })
+    }
+
+    fn apply(&mut self, f: Value, a: Value) -> Result<Value, Stop> {
+        match f {
+            Value::Lambda(_, body, mut env) => {
+                env.push(a);
+                self.eval(&env, &body)
+            }
+            Value::Named(name, mut args) => {
+                args.push(a);
+                self.named(&name, args)
+            }
+            _ => Ok(Value::Ghost),
+        }
+    }
+
+    /// How the global `name` takes its arguments; of a constructor also those for the parameters of its type.
+    fn mults(&self, name: &str) -> Vec<Mult> {
+        let of = |ps: &[vow_core::Param]| ps.iter().map(|p| p.mult).collect::<Vec<_>>();
+        match self.decls.get(name) {
+            Some(Decl::Fn(f)) => of(&f.params),
+            Some(Decl::Extern(e)) => of(&e.params),
+            Some(Decl::Data(d)) if *d.name != *name => {
+                let c = d.ctors.iter().find(|c| name.ends_with(&format!(".{}", c.name))).expect("a constructor");
+                [vec![Mult::Ghost; d.params.len()], of(&c.fields)].concat()
+            }
+            Some(_) => Vec::new(),
+            // The sums have no declaration.
+            None => vec![Mult::Many, Mult::Many],
+        }
+    }
+
+    fn named(&mut self, name: &Name, args: Vec<Value>) -> Result<Value, Stop> {
+        if matches!(self.decls.get(name), Some(Decl::Data(d)) if d.name == *name) || **name == *"i64" {
+            return Ok(Value::Ghost);
+        }
+        if args.len() < self.mults(name).len() {
+            return Ok(Value::Named(name.clone(), args));
+        }
+        let int = |v: &Value| if let Value::Int(n) = v { *n } else { panic!("no number") };
+        Ok(match (&**name, self.decls.get(name)) {
+            ("Str.from_i64", _) => {
+                self.texts.push(true);
+                Value::Text(self.texts.len() - 1)
+            }
+            ("Str.len", _) => {
+                self.text(&args[0])?;
+                Value::Int(1)
+            }
+            ("Str.drop", _) => {
+                let i = self.text(&args[0])?;
+                self.texts[i] = false;
+                Value::Data("unit".into(), Vec::new())
+            }
+            ("i64.add", _) => Value::Int(int(&args[0]).wrapping_add(int(&args[1]))),
+            ("i64.eq", _) => truth(int(&args[0]) == int(&args[1])),
+            (_, Some(Decl::Fn(f))) => self.eval(&args, &f.body.clone())?,
+            (_, Some(Decl::Data(d))) => Value::Data(name.rsplit('.').next().expect("a name").into(), args[d.params.len()..].to_vec()),
+            _ => panic!("{name} cannot be run"),
+        })
+    }
+}
+
+// ----- making -----------------------------------------------------------------------------
+
+/// A type of the programs.
+#[derive(Clone, PartialEq, Debug)]
+enum Ty {
+    /// `i64`, a type variable or a data type.
+    Name(String),
+    /// A text that is owned or, as a parameter, lent. Only a parameter has such a type.
+    Text(bool),
+    Fun(Rc<Ty>, Rc<Ty>),
+    All(String, Rc<Ty>),
+    Two(Rc<Ty>, Rc<Ty>),
+}
+
+fn name(s: &str) -> Ty {
+    Ty::Name(s.into())
+}
+
+fn fun(a: Ty, b: Ty) -> Ty {
+    Ty::Fun(Rc::new(a), Rc::new(b))
+}
+
+/// The function type: a number for a number.
+fn f() -> Ty {
+    fun(name("i64"), name("i64"))
+}
+
+impl Ty {
+    /// Whether it is one of `Type`, which can be given for a type variable.
+    fn small(&self) -> bool {
+        match self {
+            Ty::All(..) => false,
+            Ty::Fun(a, b) | Ty::Two(a, b) => a.small() && b.small(),
+            _ => true,
+        }
+    }
+
+    fn put(&self, v: &str, x: &Ty) -> Ty {
+        match self {
+            Ty::Name(n) if n == v => x.clone(),
+            Ty::Name(_) | Ty::Text(_) => self.clone(),
+            Ty::Fun(a, b) => fun(a.put(v, x), b.put(v, x)),
+            Ty::Two(a, b) => Ty::Two(Rc::new(a.put(v, x)), Rc::new(b.put(v, x))),
+            Ty::All(w, _) if w == v => self.clone(),
+            Ty::All(w, b) => Ty::All(w.clone(), Rc::new(b.put(v, x))),
+        }
+    }
+
+    fn show(&self) -> String {
+        match self {
+            Ty::Name(n) => n.clone(),
+            Ty::Text(_) => "Str".into(),
+            Ty::Two(a, b) => format!("Two({}, {})", a.show(), b.show()),
+            Ty::Fun(..) | Ty::All(..) => {
+                let (mut params, mut rest, mut i) = (Vec::new(), self, 0);
+                loop {
+                    match rest {
+                        Ty::Fun(a, b) => {
+                            let lent = if matches!(**a, Ty::Text(false)) { "ref " } else { "" };
+                            params.push(format!("{lent}a{i}: {}", a.show()));
+                            rest = b;
+                        }
+                        Ty::All(v, b) => {
+                            params.push(format!("ghost {v}: Type"));
+                            rest = b;
+                        }
+                        _ => return format!("(({}) -> {})", params.join(", "), rest.show()),
+                    }
+                    i += 1;
+                }
+            }
+        }
+    }
+}
+
+struct Maker {
+    seed: u64,
+    names: u32,
+    /// How many parts the program may still get.
+    parts: i32,
+}
+
+/// What can be used at a place.
+#[derive(Clone, Default)]
+struct Scope {
+    vars: Vec<(String, Ty)>,
+    types: Vec<Ty>,
+    /// The texts that can be lent.
+    texts: Vec<String>,
+}
+
+impl Scope {
+    fn and(&self, x: &str, ty: Ty) -> Scope {
+        let mut s = self.clone();
+        s.vars.push((x.into(), ty));
+        s
+    }
+}
+
+impl Maker {
+    fn below(&mut self, n: usize) -> usize {
+        self.seed ^= self.seed << 13;
+        self.seed ^= self.seed >> 7;
+        self.seed ^= self.seed << 17;
+        (self.seed >> 11) as usize % n.max(1)
+    }
+
+    fn one_in(&mut self, n: usize) -> bool {
+        self.below(n) == 0
+    }
+
+    fn fresh(&mut self, p: &str) -> String {
+        self.names += 1;
+        format!("{p}{}", self.names)
+    }
+
+    fn plain(&mut self, depth: usize, types: &[Ty]) -> Ty {
+        if depth == 0 || self.below(20) < 11 {
+            return match self.below(types.len() + 2) {
+                0 => f(),
+                1 => name("i64"),
+                i => types[i - 2].clone(),
+            };
+        }
+        let (a, b) = (self.plain(depth - 1, types), self.plain(depth - 1, types));
+        if self.one_in(3) {
+            Ty::Two(Rc::new(a), Rc::new(b))
+        } else {
+            fun(a, b)
+        }
+    }
+
+    /// The type of something that the generic code is given.
+    fn service(&mut self, depth: usize, types: &[Ty]) -> Ty {
+        if depth == 0 || self.one_in(6) {
+            return self.plain(1, types);
+        }
+        let mut types = types.to_vec();
+        let vars: Vec<String> = (0..[0, 0, 1, 1, 2][self.below(5)]).map(|_| self.fresh("R")).collect();
+        types.extend(vars.iter().map(|v| name(v)));
+        let params: Vec<Ty> = (0..=self.below(3))
+            .map(|_| match self.below(20) {
+                0..=8 => self.service(depth - 1, &types),
+                9 => Ty::Text(true),
+                10 | 11 => Ty::Text(false),
+                _ => self.plain(1, &types),
+            })
+            .collect();
+        let end = self.plain(1, &types);
+        let t = params.into_iter().rev().fold(end, |t, p| fun(p, t));
+        vars.iter().rev().fold(t, |t, v| Ty::All(v.clone(), Rc::new(t)))
+    }
+
+    /// A term of the type `goal`; `passed`, if it is an argument, where a function may borrow.
+    fn term(&mut self, s: &Scope, goal: &Ty, depth: usize, passed: bool) -> Option<String> {
+        self.parts -= 1;
+        if self.parts < 0 {
+            return None;
+        }
+        if passed && *goal == f() && !s.texts.is_empty() && !self.one_in(4) {
+            let text = &s.texts[self.below(s.texts.len())];
+            return Some(format!("fn(n: i64) => Str.len({text}) + n"));
+        }
+        // The last ones are the more interesting.
+        let ready: Vec<&String> = s.vars.iter().filter(|(_, ty)| ty == goal).map(|(x, _)| x).collect();
+        if !ready.is_empty() && !self.one_in(3) {
+            let back = self.below(ready.len()).min(self.below(ready.len()));
+            return Some(ready[ready.len() - 1 - back].clone());
+        }
+        if depth > 0 && !matches!(goal, Ty::All(..)) && self.one_in(4) {
+            if let Some(t) = self.block(s, goal, depth) {
+                return Some(t);
+            }
+        }
+        if depth > 0 && self.below(4) > 0 {
+            for _ in 0..3 {
+                let Some((x, ty)) = s.vars.get(self.below(s.vars.len())).cloned() else { break };
+                if let Some(t) = self.call(s, &x, &ty, goal, depth - 1) {
+                    return Some(t);
+                }
+            }
+        }
+        self.made(s, goal, depth)
+    }
+
+    /// One that is put together from what its type says.
+    fn made(&mut self, s: &Scope, goal: &Ty, depth: usize) -> Option<String> {
+        match goal {
+            Ty::Name(n) if n == "i64" => {
+                let functions: Vec<&(String, Ty)> = s.vars.iter().filter(|(_, t)| *t == f() || *t == name("Hold")).collect();
+                if functions.is_empty() {
+                    return Some("1".into());
+                }
+                let (x, t) = functions[self.below(functions.len())];
+                Some(if *t == f() { format!("{x}(1)") } else { format!("(match {x} {{ hold(f) => f(1) }})") })
+            }
+            Ty::Name(n) if n == "Hold" => Some(format!("Hold.hold({})", self.term(s, &f(), depth.checked_sub(1)?, false)?)),
+            Ty::Name(_) | Ty::Text(_) => {
+                for _ in 0..4 {
+                    let (x, ty) = s.vars.get(self.below(s.vars.len())).cloned()?;
+                    if let Some(t) = self.call(s, &x, &ty, goal, depth.checked_sub(1)?) {
+                        return Some(t);
+                    }
+                }
+                None
+            }
+            Ty::Two(a, b) => {
+                let depth = depth.checked_sub(1)?;
+                let (x, y) = (self.term(s, a, depth, false)?, self.term(s, b, depth, false)?);
+                Some(format!("Two.two({}, {}, {x}, {y})", a.show(), b.show()))
+            }
+            Ty::Fun(..) | Ty::All(..) => {
+                let (mut s, mut params, mut rest, mut owned) = (s.clone(), Vec::new(), goal.clone(), Vec::new());
+                loop {
+                    rest = match &rest {
+                        Ty::Fun(a, b) => {
+                            let x = self.fresh("x");
+                            match **a {
+                                Ty::Text(true) => {
+                                    params.push(format!("{x}: Str"));
+                                    owned.push(format!("Str.drop({x}); "));
+                                }
+                                Ty::Text(false) => {
+                                    params.push(format!("ref {x}: Str"));
+                                    s.texts.push(x);
+                                }
+                                _ => {
+                                    params.push(format!("{x}: {}", a.show()));
+                                    s.vars.push((x, (**a).clone()));
+                                }
+                            }
+                            (**b).clone()
+                        }
+                        Ty::All(v, b) => {
+                            let x = self.fresh("S");
+                            params.push(format!("ghost {x}: Type"));
+                            s.types.push(name(&x));
+                            b.put(v, &name(&x))
+                        }
+                        _ => break,
+                    };
+                    // `(a) -> ((b) -> c)` is `(a, b) -> c`, and may be written with one lambda in the other.
+                    if matches!(rest, Ty::Fun(..)) && self.one_in(4) {
+                        break;
+                    }
+                }
+                let body = self.term(&s, &rest, depth.saturating_sub(1), false)?;
+                Some(format!("fn({}) => {{ {}{body} }}", params.join(", "), owned.concat()))
+            }
+        }
+    }
+
+    /// Something of the type `goal` from a call of `x`, or a part of what that gives.
+    fn call(&mut self, s: &Scope, x: &str, ty: &Ty, goal: &Ty, depth: usize) -> Option<String> {
+        let (mut args, mut rest) = (Vec::new(), ty.clone());
+        loop {
+            if rest == *goal && !args.is_empty() {
+                return Some(format!("{x}({})", args.join(", ")));
+            }
+            rest = match &rest {
+                Ty::Fun(a, b) => {
+                    args.push(match **a {
+                        Ty::Text(true) => "Str.from_i64(2)".into(),
+                        Ty::Text(false) => s.texts.get(self.below(s.texts.len()))?.clone(),
+                        _ => self.term(s, a, depth, true)?,
+                    });
+                    (**b).clone()
+                }
+                Ty::All(v, b) => {
+                    // Mostly what is wanted.
+                    let given = match self.below(5) {
+                        0 | 1 if goal.small() => goal.clone(),
+                        2 => f(),
+                        _ => self.plain(1, &s.types),
+                    };
+                    args.push(given.show());
+                    b.put(v, &given)
+                }
+                Ty::Two(a, b) => {
+                    let whole = if args.is_empty() { x.to_string() } else { format!("{x}({})", args.join(", ")) };
+                    let (l, r) = (self.fresh("l"), self.fresh("r"));
+                    let part = if self.one_in(2) { (&l, a) } else { (&r, b) };
+                    let t = if **part.1 == *goal { part.0.clone() } else { self.call(s, part.0, part.1, goal, depth.checked_sub(1)?)? };
+                    return Some(format!("(match {whole} {{ two({l}, {r}) => {t} }})"));
+                }
+                _ => return None,
+            };
+        }
+    }
+
+    /// A text is made, something is got from it, it is freed, and what came out is used.
+    fn block(&mut self, s: &Scope, goal: &Ty, depth: usize) -> Option<String> {
+        let (text, r) = (self.fresh("s"), self.fresh("r"));
+        let ty = self.plain(1, &s.types);
+        let mut inner = s.clone();
+        inner.texts.push(text.clone());
+        let mut held = String::new();
+        if self.one_in(5) {
+            let h = self.fresh("h");
+            held = format!("let {h} = fn(n: i64) => Str.len({text}) + n; ");
+            inner = inner.and(&h, f());
+        }
+        let val = self.term(&inner, &ty, depth - 1, false)?;
+        let rest = self.term(&s.and(&r, ty.clone()), goal, depth - 1, false)?;
+        Some(format!("{{ let {text} = Str.from_i64(1); {held}let {r}: {} = {val}; Str.drop({text}); {rest} }}", ty.show()))
+    }
+
+    /// A program: what generic code `g` does with a `k`, and a call of it with a type for its `T`.
+    fn program(&mut self) -> Option<String> {
+        self.names = 0;
+        self.parts = 400;
+        let t = name("T");
+        let depth = 2 + self.below(2);
+        let k = self.service(depth, std::slice::from_ref(&t));
+        let told = self.one_in(4);
+        let given =
+            if told { f() } else { [f(), f(), name("Hold"), name("i64"), Ty::Two(Rc::new(f()), Rc::new(f()))][self.below(5)].clone() };
+        let of = |v: &str, b: Ty| Ty::All(v.into(), Rc::new(b));
+        let (a, b) = (name("A"), name("B"));
+        let common = Scope {
+            vars: vec![
+                ("same".into(), of("A", fun(a.clone(), a.clone()))),
+                ("ap".into(), of("A", of("B", fun(fun(a.clone(), b.clone()), fun(a, b.clone()))))),
+                ("lent".into(), of("B", fun(fun(f(), b.clone()), b))),
+                ("own".into(), fun(Ty::Text(true), f())),
+                ("view".into(), fun(Ty::Text(false), f())),
+            ],
+            ..Scope::default()
+        };
+        let mut s = common.clone().and("use", fun(t.clone(), name("i64"))).and("k", k.clone());
+        s.types.push(t.clone());
+        if told {
+            s = s.and("told", fun(f(), t));
+        }
+        let body = (0..6).find_map(|_| self.block(&s, &name("i64"), 4))?;
+        let value = (0..6).find_map(|_| self.term(&common, &k.put("T", &given), 4, false))?;
+        let after = self.term(&common, &fun(given.clone(), name("i64")), 3, false)?;
+        let (mut more, mut proof, mut body) = (String::new(), String::new(), body);
+        if told {
+            let f = f().show();
+            (more, proof) = (format!("ghost e: Eq(Type, {f}, T), "), format!("refl(Type, {f}), "));
+            body = body.replace("told(", "conv(T, e, ").replace("told", &format!("(fn(f: {f}) => conv(T, e, f))"));
+        }
+        let parts = [
+            format!("fn g(ghost T: Type, {more}use: (a0: T) -> i64, k: {}) -> i64 {{ {body} }}", k.show()),
+            format!("fn run() -> i64 {{ g({}, {proof}{after}, {value}) }}", given.show()),
+        ];
+        Some(parts.join("\n"))
+    }
+}
+
+const HEAD: &str = "type Hold { hold(f: (n: i64) -> i64) }
+type Two(A: Type, B: Type) { two(a: A, b: B) }
+fn same(ghost A: Type, a: A) -> A { a }
+fn ap(ghost A: Type, ghost B: Type, f: (a: A) -> B, a: A) -> B { f(a) }
+fn lent(ghost B: Type, k: (f: (n: i64) -> i64) -> B) -> B { let s = Str.from_i64(3); let r = k(fn(n: i64) => Str.len(s) + n); Str.drop(s); r }
+fn own(s: Str, n: i64) -> i64 { let m = Str.len(s); Str.drop(s); m + n }
+fn view(ref s: Str, n: i64) -> i64 { Str.len(s) + n }
+fn conv(ghost T: Type, ghost h: Eq(Type, (n: i64) -> i64, T), f: (n: i64) -> i64) -> T {
+  Eq.elim(Type, (n: i64) -> i64, T, fn(X: Type, e: Eq(Type, (n: i64) -> i64, X)) => X, h, f) }
+";
+
+/// What the two checkers say of each other apart, and what happens.
+#[derive(Default, Debug)]
+struct Counts {
+    made: usize,
+    /// The types were wrong, or the program is refused by another rule.
+    other: usize,
+    accepted: usize,
+    /// Refused by both, and it does no harm.
+    careful: usize,
+    /// Refused, and it reads or frees a text that is gone.
+    caught: usize,
+    /// One refuses and the other does not.
+    apart: usize,
+}
+
+#[derive(Clone)]
+struct Base {
+    globals: Globals,
+    env: Env,
+    second: Rechecker,
+    /// What was declared last, as the kernel gives it.
+    added: Vec<Decl>,
+    /// The steps of the two checkers for all of these.
+    steps: [u64; 2],
+}
+
+impl Base {
+    /// Declares `src`; what the two ownership checkers say about it, by their codes. `None` if something else is wrong.
+    fn add(&mut self, file: u32, src: &str, builtin: bool) -> Option<[Option<String>; 2]> {
+        let decls = parse_file(&mut self.globals, file, src, &ParseOptions { allow_builtin: builtin, visible: None }).ok()?;
+        let mut said = [None, None];
+        self.added.clear();
+        self.steps = [0; 2];
+        for d in &decls {
+            let e = self.env.check_decl(d).ok()?;
+            self.added.push(e.clone());
+            let first = self.env.take_ownership().first().map(|d| format!("{}: {}", d.code, d.message));
+            let second = self.second.add(&e).err().and_then(|e| e.first().map(|d| format!("{}: {}", d.code, d.message)));
+            self.steps = [self.steps[0] + self.env.steps(), self.steps[1] + self.second.steps()];
+            if second.is_some() {
+                let _ = self.second.assume(&e);
+            }
+            said = [said[0].take().or(first), said[1].take().or(second)];
+        }
+        Some(said)
+    }
+
+    fn decls(&self) -> HashMap<Name, Decl> {
+        let mut all = HashMap::new();
+        for d in self.env.decls() {
+            if let Decl::Data(data) = d {
+                all.extend(data.ctors.iter().map(|c| (format!("{}.{}", data.name, c.name).into(), d.clone())));
+            }
+            all.insert(d.name().clone(), d.clone());
+        }
+        all
+    }
+}
+
+/// The library with what keeps functions, for both checkers.
+fn base() -> Base {
+    let mut b = Base {
+        globals: Globals::with_builtins(),
+        env: Env::new().with_ownership_aside(),
+        second: Rechecker::new(),
+        added: Vec::new(),
+        steps: [0; 2],
+    };
+    for (i, name) in (0..).zip(["builtins", "std", "eq", "vec", "fun", "chan", "option", "list"]) {
+        let src = read(&repo().join(format!("std/{name}.vow")));
+        assert_eq!(b.add(i, &src, true), Some([None, None]), "{name}");
+    }
+    b
+}
+
+fn number(name: &str, or: u64) -> u64 {
+    std::env::var(name).ok().and_then(|n| n.parse().ok()).unwrap_or(or)
+}
+
+#[test]
+fn no_program_that_is_accepted_uses_what_was_freed() {
+    let (want, seed) = (number("VOW_HIDDEN", 3_000) as usize, number("VOW_SEED", 1));
+    let (counts, wrong) = vow_kernel::with_big_stack(move || {
+        let mut base = base();
+        assert_eq!(base.add(8, HEAD, false), Some([None, None]));
+        let all = base.decls();
+        let mut maker = Maker { seed: seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1, names: 0, parts: 0 };
+        let (mut counts, mut wrong) = (Counts::default(), Vec::new());
+        while counts.made < want && wrong.len() < 5 {
+            let Some(src) = maker.program() else { continue };
+            counts.made += 1;
+            let mut b = base.clone();
+            let Some([first, second]) = b.add(9, &src, false) else {
+                counts.other += 1;
+                continue;
+            };
+            // `k(F, f, 1)` for a `k: (ghost R: Type, a: R) -> R`: the first ownership checker does not take a call with more arguments
+            // than the type of `k` shows.
+            if first.as_ref().is_some_and(|f| f.starts_with("E2549")) {
+                counts.other += 1;
+                continue;
+            }
+            let mut decls = all.clone();
+            decls.extend(["g", "run"].map(|n| (Name::from(n), b.env.decl(n).expect("declared").clone())));
+            let freed = Run { decls: &decls, texts: Vec::new(), steps: 0 }.named(&"run".into(), Vec::new()).err() == Some(Stop::Freed);
+            match (&first, &second) {
+                (None, None) => counts.accepted += 1,
+                (Some(_), Some(_)) if freed => counts.caught += 1,
+                (Some(_), Some(_)) => counts.careful += 1,
+                _ => counts.apart += 1,
+            }
+            if freed && (first.is_none() || second.is_none()) {
+                wrong.push(format!("it uses what was freed: the first says {first:?}, the second {second:?}\n{src}"));
+            } else if first.is_none() != second.is_none() {
+                wrong.push(format!("the first says {first:?}, the second {second:?}\n{src}"));
+            }
+        }
+        (counts, wrong)
+    });
+    println!("{counts:?}");
+    assert!(wrong.is_empty(), "{counts:?}\n\n{}", wrong.join("\n\n"));
+    assert!(counts.accepted > want / 20 && counts.caught > want / 100, "too few of a kind: {counts:?}");
+}
+
+// ----- single programs --------------------------------------------------------------------
+
+/// The cases of hidden.txt: each with its group, whether both refuse it, whether its neighbour is right, its name and the program.
+fn cases() -> Vec<(String, bool, bool, String)> {
+    let mut all = Vec::new();
+    for group in include_str!("hidden.txt").split("#### ").skip(2) {
+        let (head, cases) = group.split_once("//// ").expect("a case");
+        let (title, head) = head.split_once('\n').expect("a line");
+        for case in cases.split("//// ") {
+            let (name, body) = case.split_once('\n').expect("a line");
+            let refused = name.starts_with("refused");
+            assert!(refused || name.starts_with("ok "), "{name}");
+            all.push((format!("{title}: {name}"), refused, refused && !name.starts_with("refused: alone "), format!("{head}{body}")));
+        }
+    }
+    all
+}
+
+/// The function that borrows is the only thing that is wrong in them: with one that borrows nothing both checkers accept the same program.
+#[test]
+fn programs_that_hide_a_function() {
+    let wrong = vow_kernel::with_big_stack(|| {
+        let base = base();
+        let mut wrong = Vec::new();
+        for (name, refused, near, src) in cases() {
+            let said = base.clone().add(9, &with_functions(&src), false);
+            if !matches!((&said, refused), (Some([None, None]), false) | (Some([Some(_), Some(_)]), true)) {
+                wrong.push(format!("{name}: {said:?}"));
+            }
+            if near {
+                let said = base.clone().add(9, &with_functions(&src.replace("$L", "fn(n: i64) => n")), false);
+                if said != Some([None, None]) {
+                    wrong.push(format!("{name}, with a function that borrows nothing: {said:?}"));
+                }
+            }
+        }
+        wrong
+    });
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The second checker believes none of what the kernel writes down: a body that assumes more than its declaration says is refused.
+#[test]
+fn what_a_body_assumes_cannot_be_left_out() {
+    let (tried, wrong) = vow_kernel::with_big_stack(|| {
+        let base = base();
+        let (mut tried, mut wrong) = (0, Vec::new());
+        for (name, _, _, src) in cases() {
+            let mut b = base.clone();
+            if b.add(9, &with_functions(&src), false).is_none() {
+                continue;
+            }
+            let mut second = base.second.clone();
+            for d in &b.added {
+                let marks: Vec<usize> = d.fns().map(|f| f.assumes.len()).collect();
+                for (i, j) in marks.iter().enumerate().flat_map(|(i, n)| (0..*n).map(move |j| (i, j))) {
+                    let with = |change: &dyn Fn(&mut Vec<Assumed>)| {
+                        let mut d = d.clone();
+                        match &mut d {
+                            Decl::Fn(f) => change(&mut f.assumes),
+                            Decl::Rec(r) if i == 0 => change(&mut r.first.assumes),
+                            Decl::Rec(r) => change(&mut r.rest[i - 1].assumes),
+                            _ => unreachable!(),
+                        }
+                        second.clone().add(&d).is_err_and(|e| e[0].code == "E4107")
+                    };
+                    let less = with(&|a| _ = a.remove(j));
+                    let weaker =
+                        with(&|a| a[j].what = NoFunction::Itself) || d.fns().nth(i).expect("there").assumes[j].what == NoFunction::Itself;
+                    tried += 1;
+                    if !less || !weaker {
+                        wrong.push(format!("{name}: `{}`, {j}: {less} {weaker}", d.name()));
+                    }
+                }
+                let _ = second.assume(d);
+            }
+        }
+        (tried, wrong)
+    });
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(tried > 50, "{tried}");
+}
+
+/// A builtin has no body that could be looked at, so nothing is assumed of its types. Those that take functions keep them, and what comes
+/// out of `fun.call` and `fun.run` later is the result of a call like any other. One more of them needs a look at that.
+#[test]
+fn no_builtin_calls_a_function_for_its_result() {
+    let found: Vec<String> = vow_kernel::with_big_stack(|| {
+        let b = base();
+        let takes = |e: &vow_core::ExternDecl| e.params.iter().any(|p| matches!(&*p.ty, Term::Pi { .. }) && p.mult != Mult::Ghost);
+        b.env
+            .decls()
+            .iter()
+            .filter_map(|d| if let Decl::Extern(e) = d { Some(e) } else { None })
+            .filter(|e| takes(e))
+            .map(|e| e.name.to_string())
+            .collect()
+    });
+    assert_eq!(found, ["fun.new", "fun.once"]);
+}
+
+/// Types that are big when they are written out, given to code that assumes something of them. The steps are those of the kernel and of the
+/// second checker, for all declarations together.
+#[test]
+fn a_big_type_costs_no_more_than_its_declarations() {
+    let num = |n: usize, one: &dyn Fn(usize) -> String| (0..n).map(one).collect::<Vec<_>>();
+    let keep = "type Box(T: Type) { box(x: T) } type Two(A: Type, B: Type) { two(a: A, b: B) } \
+                fn g(ghost T: Type, k: (f: $F) -> T, use: (r: T) -> i64) -> i64 $<k($L); T; use(r)>$";
+    let run = |ps: &str, t: &str| format!("fn run({ps}k: (f: $F) -> {t}, use: (r: {t}) -> i64) -> i64 {{ g({t}, k, use) }}");
+    // Each has all the others twice, or `n` times with one parameter less.
+    let twice = |n: usize, last: &str, t: &str| {
+        let all = num(n, &|i| format!("type D{}(T: Type) {{ d(a: D{i}(T), b: D{i}(Box(T))) }}", i + 1)).join(" ");
+        format!("type D0(T: Type) {{ d(f: {last}, x: T) }} {all} {}", run("", &format!("D{n}({t})")))
+    };
+    let fewer = |n: usize, t: &str| {
+        let ps = num(n, &|i| format!("A{i}: Type")).join(", ");
+        let one = |i: usize| {
+            let fields =
+                num(n, &|j| format!("f{j}: E{i}({})", num(n, &|q| if q == j { "i64".into() } else { format!("A{q}") }).join(", ")));
+            format!("type E{}({ps}) {{ e({}) }}", i + 1, fields.join(", "))
+        };
+        format!(
+            "type E0({ps}) {{ e(x: A0) }} {} {}",
+            num(n, &one).join(" "),
+            run("", &format!("E{n}({})", num(n, &|_| t.into()).join(", ")))
+        )
+    };
+    let numbers = |n: usize| {
+        let all = num(n, &|i| format!("type N{}(n: i64) {{ d(a: N{i}(n + 1), b: N{i}(n + 2)) }}", i + 1)).join(" ");
+        format!(
+            "fn G(n: i64) -> Type {{ if n == 1000 {{ $F }} else {{ i64 }} }} type N0(n: i64) {{ d(x: G(n)) }} {all} {}",
+            run("", &format!("N{n}(1)"))
+        )
+    };
+    let choices = |n: usize| {
+        let all =
+            num(n, &|i| format!("fn M{}(b: (i: i64) -> Bool) -> Type {{ if b({i}) {{ M{i}(b) }} else {{ Two(M{i}(b), i64) }} }}", i + 1))
+                .join(" ");
+        format!("fn M0(b: (i: i64) -> Bool) -> Type {{ i64 }} {all} {}", run("b: (i: i64) -> Bool, ", &format!("M{n}(b)")))
+    };
+    let cases = [
+        ("ok", twice(40, "i64", "i64"), 10_000),
+        ("E4107", twice(40, "i64", "$F"), 10_000),
+        ("E4107", twice(40, "$F", "i64"), 10_000),
+        ("ok", fewer(12, "i64"), 60_000),
+        ("E4107", fewer(12, "$F"), 60_000),
+        ("ok", choices(8), 10_000),
+        // Nobody writes one like this, and it has more parts than are looked at.
+        ("E4107", choices(40), 100_000),
+        ("E4107", numbers(40), 120_000),
+    ];
+    let wrong = vow_kernel::with_big_stack(move || {
+        let base = base();
+        let mut wrong = Vec::new();
+        for (i, (want, src, most)) in cases.iter().enumerate() {
+            let mut b = base.clone();
+            let said = b.add(9, &with_functions(&format!("{keep} {src}")), false).expect("well typed");
+            let steps = b.steps;
+            if said.iter().any(|s| s.is_some() != (*want != "ok")) || steps.iter().any(|s| s > most) {
+                wrong.push(format!("{i}: {steps:?} {said:?}"));
+            }
+        }
+        wrong
+    });
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

@@ -28,6 +28,7 @@ fn add(a: TermRef, b: TermRef) -> TermRef {
 }
 fn func_raw(name: &str, params: Vec<Param>, ret: TermRef, body: TermRef) -> Decl {
     Decl::Fn(FnDecl {
+        assumes: Vec::new(),
         kind: FnKind::Total,
         name: name.into(),
         params,

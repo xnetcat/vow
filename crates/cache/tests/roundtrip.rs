@@ -156,6 +156,7 @@ fn every_decl_and_term_shape_by_hand() {
     ];
     let f = |kind, name: &str, export, decreases: Option<TermRef>| {
         Decl::Fn(FnDecl {
+            assumes: Vec::new(),
             kind,
             name: name.into(),
             params: ps.clone(),
@@ -208,6 +209,7 @@ fn every_decl_and_term_shape_by_hand() {
         f(FnKind::Total, "compile", false, None),
         f(FnKind::Proc, "p", true, None),
         Decl::Fn(FnDecl {
+            assumes: Vec::new(),
             kind: FnKind::Proc,
             name: "q".into(),
             params: vec![],
@@ -417,7 +419,28 @@ impl Rng {
         let ends = [Ends::Unsaid, Ends::Always, Ends::Forever][self.below(3) as usize];
         let lent = u32::try_from(params.len()).ok().filter(|n| *n > 0 && self.below(2) == 0);
         let lends = lent.map(|n| (0..n).filter(|i| *i == 0 || self.below(2) == 0).collect());
-        FnDecl { kind, name, params, ret, body: self.term(6), export, compile, constant, member, decreases, ends, span: BASE, lends }
+        let assumes = (0..lent.unwrap_or(0)).filter(|i| i % 2 == 0).map(|param| vow_core::Assumed {
+            param,
+            what: if self.below(2) == 0 { vow_core::NoFunction::Itself } else { vow_core::NoFunction::Inside },
+            at: self.span(),
+        });
+        let assumes = assumes.collect();
+        FnDecl {
+            assumes,
+            kind,
+            name,
+            params,
+            ret,
+            body: self.term(6),
+            export,
+            compile,
+            constant,
+            member,
+            decreases,
+            ends,
+            span: BASE,
+            lends,
+        }
     }
 
     fn decl(&mut self) -> Decl {
@@ -521,6 +544,7 @@ fn deep(n: usize) -> TermRef {
 fn deep_fn(n: usize) -> Decl {
     let i64t = mk(Term::Global { name: "i64".into(), span: Span::NONE });
     Decl::Fn(FnDecl {
+        assumes: Vec::new(),
         kind: FnKind::Total,
         name: "deep".into(),
         params: vec![],

@@ -436,6 +436,7 @@ impl Checker<'_> {
             constant: false,
             decreases: None,
             ends: Ends::Unsaid,
+            assumes: Vec::new(),
             member: None,
             span: at,
         }))

@@ -480,20 +480,31 @@ fn listed(ref v: vec.Vec(i64), title: Str) -> Str {
 }
 ```
 
-The same code stands at a call that gives a type with a function in it to generic code. `keep` sees only `T`. It could call `k` with a
-function that borrows a text, free the text, and call what it got:
+The same code stands at a call that gives a type with a function in it to generic code. `keep` sees only `T`. Here `k` gives back the function
+that borrows `m`, and `use` would call it after `m` was freed:
 
 ```vow-error
 // expect: E2509
-fn keep(ghost T: Type, k: (f: (n: i64) -> i64) -> T, use: (x: T) -> i64) -> i64 { use(k(fn(n) => n + 1)) }
+fn keep(ghost T: Type, k: (f: (n: i64) -> i64) -> T, use: (x: T) -> i64) -> i64 {
+  let m = Str.from_i64(1);
+  let r = k(fn(n) => Str.len(m) + n);
+  Str.drop(m);
+  use(r)
+}
 
 fn two() -> i64 { keep((n: i64) -> i64, fn(f) => f, fn(f) => f(1)) }
 ```
 
-Let the function that is given call the other one, and return what comes out:
+The message names the call in `keep` because of which a `T` may have no function in it. Let the function that is given call the other one,
+and return what comes out:
 
 ```vow
-fn keep(ghost T: Type, k: (f: (n: i64) -> i64) -> T, use: (x: T) -> i64) -> i64 { use(k(fn(n) => n + 1)) }
+fn keep(ghost T: Type, k: (f: (n: i64) -> i64) -> T, use: (x: T) -> i64) -> i64 {
+  let m = Str.from_i64(1);
+  let r = k(fn(n) => Str.len(m) + n);
+  Str.drop(m);
+  use(r)
+}
 
 fn two() -> i64 { keep(i64, fn(f) => f(1), fn(x) => x) }
 ```

@@ -1,0 +1,998 @@
+Programs for rule 9 of docs/LANGUAGE.md 7.2, read by hidden.rs. `#### GROUP` is followed by what all of its cases begin with, `//// VERDICT NAME`
+by a case. With `refused` both checkers refuse it, and accept the same program where the function that borrows (`$L`) borrows nothing. With
+`refused: alone` there is no such one. `$F`, `$L` and `$<CALL; TYPE; USE>$`: see `with_functions` in common/mod.rs.
+
+#### A type that is carried in a value
+type Pack : Type(1) { pack(A: Type) }
+fn Ty(p: Pack) -> Type { match p { pack(A) => A } }
+fn g(ghost p: Pack, f: $F, conv: (h: $F) -> Ty(p)) -> Ty(p) { conv(f) }
+//// refused a type carried in a value
+fn bad(p: Pack, conv: (h: $F) -> Ty(p), use: (x: Ty(p)) -> i64) -> i64 {
+  (match p as z returns (conv: (h: $F) -> Ty(z), use: (x: Ty(z)) -> i64) -> i64 {
+    pack(A) => fn(conv: (h: $F) -> A, use: (x: A) -> i64) => $<g(Pack.pack(A), $L, conv); A; use(r)>$
+  })(conv, use)
+}
+fn run() -> i64 { bad(Pack.pack($F), fn(h: $F) => h, fn(h: $F) => h(1)) }
+//// refused the same without the code between
+fn bad(p: Pack, conv: (h: $F) -> Ty(p), use: (x: Ty(p)) -> i64) -> i64 {
+  (match p as z returns (conv: (h: $F) -> Ty(z), use: (x: Ty(z)) -> i64) -> i64 {
+    pack(A) => fn(conv: (h: $F) -> A, use: (x: A) -> i64) => $<conv($L); A; use(r)>$
+  })(conv, use)
+}
+fn run() -> i64 { bad(Pack.pack($F), fn(h: $F) => h, fn(h: $F) => h(1)) }
+//// refused told by an equation of packs
+fn g2(ghost p: Pack, ghost e: Eq(Pack, Pack.pack($F), p), f: $F) -> Ty(p) { Eq.elim(Pack, Pack.pack($F), p, fn(q: Pack, e: Eq(Pack, Pack.pack($F), q)) => Ty(q), e, f) }
+fn bad(p: Pack, ghost e: Eq(Pack, Pack.pack($F), p), use: (x: Ty(p)) -> i64) -> i64 {
+  (match p as z returns (ghost e: Eq(Pack, Pack.pack($F), z), use: (x: Ty(z)) -> i64) -> i64 {
+    pack(A) => fn(ghost e: Eq(Pack, Pack.pack($F), Pack.pack(A)), use: (x: A) -> i64) => $<g2(Pack.pack(A), e, $L); A; use(r)>$
+  })(e, use)
+}
+fn run() -> i64 { bad(Pack.pack($F), refl(Pack, Pack.pack($F)), fn(h: $F) => h(1)) }
+//// refused: alone linear argument, result A
+fn g3(ghost p: Pack, s: Str, conv: (h: Str) -> Ty(p)) -> Ty(p) { conv(s) }
+fn bad(p: Pack, conv: (h: Str) -> Ty(p), use: (x: Ty(p)) -> i64) -> i64 {
+  (match p as z returns (conv: (h: Str) -> Ty(z), use: (x: Ty(z)) -> i64) -> i64 {
+    pack(A) => fn(conv: (h: Str) -> A, use: (x: A) -> i64) => { let r: A = g3(Pack.pack(A), Str.from_i64(1), conv); use(r) + use(r) }
+  })(conv, use)
+}
+fn run() -> i64 { bad(Pack.pack((ref b: Str) -> Str), fn(h: Str) => Str.concat(h), fn(h: (ref b: Str) -> Str) => { let t = h("x"); let n = Str.len(t); Str.drop(t); n }) }
+//// refused the same type given as one
+fn k(ghost A: Type, f: $F, conv: (h: $F) -> A) -> A { conv(f) }
+fn bad(p: Pack, conv: (h: $F) -> Ty(p), use: (x: Ty(p)) -> i64) -> i64 {
+  (match p as z returns (conv: (h: $F) -> Ty(z), use: (x: Ty(z)) -> i64) -> i64 {
+    pack(A) => fn(conv: (h: $F) -> A, use: (x: A) -> i64) => $<k(A, $L, conv); A; use(r)>$
+  })(conv, use)
+}
+//// ok pack as struct W(p)
+type W(p: Pack) : Type(1) { w(x: Ty(p)) }
+fn bad(p: Pack, k: (h: $F) -> W(p), use: (x: W(p)) -> i64) -> i64 { $<k($L); W(p); use(r)>$ }
+
+#### Functions that are kept, called by generic code
+fn nothing(e: Unit) -> Unit { e }
+//// refused fun.Proc gives T, generic calls it with L
+proc g(ghost T: Type, ref p: fun.Proc($F, T), use: (r: T) -> i64) -> i64 { let s = Str.from_i64(1); let r: T = fun.call($F, T, p, $L); Str.drop(s); use(r) }
+proc run() -> i64 { let p = fun.new(Unit, $F, $F, Unit.unit, proc(ref e: Unit, f: $F) => f, nothing); let n = g($F, p, $U); fun.drop($F, $F, p); n }
+//// refused fun.Once gives T
+proc g(ghost T: Type, p: fun.Once($F, T), use: (r: T) -> i64) -> i64 { let s = Str.from_i64(1); let r: T = fun.run($F, T, p, $L); Str.drop(s); use(r) }
+proc run() -> i64 { g($F, fun.once(Unit, $F, $F, Unit.unit, proc(e: Unit, f: $F) => f, nothing), $U) }
+//// refused: alone direct
+proc run() -> i64 { let p = fun.new(Unit, $F, $F, Unit.unit, proc(ref e: Unit, f: $F) => f, nothing); let s = Str.from_i64(1); let r = fun.call($F, $F, p, $L); Str.drop(s); fun.drop($F, $F, p); r(1) }
+//// refused: alone text lent via proc of Str: linear a, result T = function that holds it
+proc g(ghost T: Type, ref p: fun.Proc(Str, T), use: (r: T) -> i64) -> i64 { let r: T = fun.call(Str, T, p, Str.from_i64(1)); use(r) + use(r) }
+proc run() -> i64 { let p = fun.new(Unit, Str, (ref b: Str) -> Str, Unit.unit, proc(ref e: Unit, a: Str) => Str.concat(a), nothing); let n = g((ref b: Str) -> Str, p, fn(r: (ref b: Str) -> Str) => 1); fun.drop(Str, (ref b: Str) -> Str, p); n }
+//// ok the same with a number
+proc g(ghost T: Type, ref p: fun.Proc(Str, T), use: (r: T) -> i64) -> i64 { let r: T = fun.call(Str, T, p, Str.from_i64(1)); use(r) + use(r) }
+proc run() -> i64 { let p = fun.new(Unit, Str, i64, Unit.unit, proc(ref e: Unit, a: Str) => { let n = Str.len(a); Str.drop(a); n }, nothing); let n = g(i64, p, fn(r: i64) => r); fun.drop(Str, i64, p); n }
+//// ok hidden proc in field of generic data
+type Box : Own { box(p: fun.Proc($F, i64)) }
+proc g(ghost T: Type, ref p: fun.Proc($F, T), use: (r: T) -> i64) -> i64 { let c: proc(f: $F) -> T = proc(f: $F) => fun.call($F, T, p, f); let s = Str.from_i64(1); let r: T = c($L); Str.drop(s); use(r) }
+//// refused fn from value type: T via ref Proc inside list-like data
+type Row(T: Type) : Own { row(p: fun.Proc($F, T)) }
+proc g(ghost T: Type, ref q: Row(T), use: (r: T) -> i64) -> i64 { match q { row(p) => { let s = Str.from_i64(1); let r: T = fun.call($F, T, p, $L); Str.drop(s); use(r) } } }
+fn freep(r: Row($F), d: (p: fun.Proc($F, $F)) -> Unit) -> Unit { match r { row(p) => d(p) } }
+proc run() -> i64 { let p = Row.row($F, fun.new(Unit, $F, $F, Unit.unit, proc(ref e: Unit, f: $F) => f, nothing)); let n = g($F, p, $U); match p { row(q) => fun.drop($F, $F, q) }; n }
+//// refused: alone chan
+proc g(ghost T: Type, ref tx: chan.Sender($F), ref rx: chan.Receiver(T), use: (r: T) -> i64) -> i64 { let s = Str.from_i64(1); let z = chan.send($F, tx, $L); Str.drop(s); 0 }
+
+#### The same through other generic code
+fn nothing(e: Unit) -> Unit { e }
+proc h(ghost T: Type, ref p: fun.Proc($F, T), f: $F) -> T { fun.call($F, T, p, f) }
+//// refused wrapper then generic
+proc g(ghost T: Type, ref p: fun.Proc($F, T), use: (r: T) -> i64) -> i64 { let s = Str.from_i64(1); let r: T = h(T, p, $L); Str.drop(s); use(r) }
+proc run() -> i64 { let p = fun.new(Unit, $F, $F, Unit.unit, proc(ref e: Unit, f: $F) => f, nothing); let n = g($F, p, $U); fun.drop($F, $F, p); n }
+//// refused: alone direct wrapper with T = F
+proc run() -> i64 { let p = fun.new(Unit, $F, $F, Unit.unit, proc(ref e: Unit, f: $F) => f, nothing); let s = Str.from_i64(1); let r: $F = h($F, p, $L); Str.drop(s); fun.drop($F, $F, p); r(1) }
+//// refused wrapper Once
+proc h1(ghost T: Type, p: fun.Once($F, T), f: $F) -> T { fun.run($F, T, p, f) }
+proc g(ghost T: Type, p: fun.Once($F, T), use: (r: T) -> i64) -> i64 { let s = Str.from_i64(1); let r: T = h1(T, p, $L); Str.drop(s); use(r) }
+proc run() -> i64 { g($F, fun.once(Unit, $F, $F, Unit.unit, proc(e: Unit, f: $F) => f, nothing), $U) }
+//// refused: alone T is Str -> Str, linear arg
+fn cat(a: Str) -> (b: Str) -> Str { fn(b: Str) => b }
+//// refused from a type T in hidden Row
+type Row(T: Type) : Own { row(p: fun.Proc($F, T)) }
+proc g(ghost T: Type, ref q: Row(T), use: (r: T) -> i64) -> i64 { match q { row(p) => { let s = Str.from_i64(1); let r: T = h(T, p, $L); Str.drop(s); use(r) } } }
+proc run() -> i64 { let p = Row.row($F, fun.new(Unit, $F, $F, Unit.unit, proc(ref e: Unit, f: $F) => f, nothing)); let n = g($F, p, $U); match p { row(q) => fun.drop($F, $F, q) }; n }
+
+#### Type functions and kinds
+type Pack : Type(1) { pack(A: Type) }
+fn Ty(p: Pack) -> Type { match p { pack(A) => A } }
+type Tr(K: Type(1)) : Type(1) { tr(x: K) }
+type W(A: Type) : Type { w(f: (n: i64) -> A) }
+type O(T: Type) { no, yes(x: T) }
+type Hold { hold(f: $F) }
+//// refused P given unapplied data type with function field
+fn g(ghost P: (A: Type) -> Type, k: (f: $F) -> P(i64), use: (r: P(i64)) -> i64) -> i64 $<k($L); P(i64); use(r)>$
+fn run() -> i64 { g(W, fn(f: $F) => W.w(i64, f), fn(r: W(i64)) => match r { w(f) => f(1) }) }
+//// ok P given unapplied O
+fn g(ghost P: (A: Type) -> Type, k: (f: $F) -> P(i64), use: (r: P(i64)) -> i64) -> i64 $<k($L); P(i64); use(r)>$
+fn run() -> i64 { g(O, fn(f: $F) => O.yes(i64, f(1)), fn(r: O(i64)) => 1) }
+//// refused P of $F with O
+fn g(ghost P: (A: Type) -> Type, k: (f: $F) -> P($F), use: (r: P($F)) -> i64) -> i64 $<k($L); P($F); use(r)>$
+fn run() -> i64 { g(O, fn(f: $F) => O.yes($F, f), fn(r: O($F)) => match r { yes(f) => f(1), no => 0 }) }
+//// refused P generic over B, P=O, B=$F
+fn g(ghost P: (A: Type) -> Type, ghost B: Type, k: (f: $F) -> P(B), use: (r: P(B)) -> i64) -> i64 $<k($L); P(B); use(r)>$
+fn run() -> i64 { g(O, $F, fn(f: $F) => O.yes($F, f), fn(r: O($F)) => match r { yes(f) => f(1), no => 0 }) }
+//// refused P generic over B, P=id, mid level
+fn g(ghost P: (A: Type) -> Type, ghost B: Type, k: (f: $F) -> P(B), use: (r: P(B)) -> i64) -> i64 $<k($L); P(B); use(r)>$
+fn mid(ghost A: Type, k: (f: $F) -> A, use: (r: A) -> i64) -> i64 { g(fn(X: Type) => X, A, k, use) }
+fn run() -> i64 { mid($F, fn(f: $F) => f, $U) }
+//// ok type given through Tr(Type)
+fn un(t: Tr(Type)) -> Type { match t { tr(x) => x } }
+fn g(ghost t: Tr(Type), k: (f: $F) -> un(t), use: (r: un(t)) -> i64) -> i64 $<k($L); un(t); use(r)>$
+//// refused kind variable K, value of K, K->Type
+fn g(ghost K: Type(1), ghost p: K, ghost ty: (x: K) -> Type, k: (f: $F) -> ty(p), use: (r: ty(p)) -> i64) -> i64 $<k($L); ty(p); use(r)>$
+fn run() -> i64 { g(Pack, Pack.pack($F), Ty, fn(f: $F) => f, $U) }
+//// refused kind variable K=i64-like tag in Type(1)
+type Tag : Type(1) { a, b, c(ghost T: Type) }
+fn Of(t: Tag) -> Type { match t { a => i64, b => $F, c(T) => i64 } }
+fn g(ghost K: Type(1), ghost p: K, ghost ty: (x: K) -> Type, k: (f: $F) -> ty(p), use: (r: ty(p)) -> i64) -> i64 $<k($L); ty(p); use(r)>$
+fn run() -> i64 { g(Tag, Tag.b, Of, fn(f: $F) => f, $U) }
+//// refused number family
+fn Of(n: i64) -> Type { if n == 0 { i64 } else { $F } }
+fn g(ghost K: Type, ghost p: K, ghost ty: (x: K) -> Type, k: (f: $F) -> ty(p), use: (r: ty(p)) -> i64) -> i64 $<k($L); ty(p); use(r)>$
+fn run() -> i64 { g(i64, 1, Of, fn(f: $F) => f, $U) }
+//// refused family by lambda with captured outer type
+fn g(ghost ty: (x: i64) -> Type, k: (f: $F) -> ty(0), use: (r: ty(0)) -> i64) -> i64 $<k($L); ty(0); use(r)>$
+fn mid(ghost A: Type, ghost B: Type, ghost e: (n: i64) -> Eq(Type, A, B), k: (f: $F) -> B, use: (r: B) -> i64) -> i64 { g(fn(x: i64) => B, k, use) }
+fn run() -> i64 { mid($F, $F, fn(n: i64) => refl(Type, $F), fn(f: $F) => f, $U) }
+//// refused recursion on a number with decreases, closed
+fn Nest(n: i64, T: Type) -> Type decreases n { if n <= 0 { T } else { Nest(n - 1, (x: i64) -> T) } }
+fn g(ghost T: Type, k: (f: $F) -> T, use: (r: T) -> i64) -> i64 $<k($L); T; use(r)>$
+fn mid(n: i64, k: (f: $F) -> Nest(n, i64), use: (r: Nest(n, i64)) -> i64) -> i64 { g(Nest(n, i64), k, use) }
+//// ok Eq as T hidden: proofs about functions
+fn g(ghost T: Type, k: (f: $F) -> T, use: (r: T) -> i64) -> i64 $<k($L); T; use(r)>$
+fn run() -> i64 { g(Eq(i64, 1, 1), fn(f: $F) => refl(i64, 1), fn(r: Eq(i64, 1, 1)) => 1) }
+//// ok vec of hidden
+fn g(ghost T: Type, ref v: vec.Vec((f: $F) -> T), use: (r: T) -> i64) -> i64 { 0 }
+fn run(ref v: vec.Vec((f: $F) -> $F)) -> i64 { g($F, v, $U) }
+//// refused proc types: k gives a T by effects
+proc g(ghost T: Type, k: proc(f: $F) -> T, use: (r: T) -> i64) -> i64 $<k($L); T; use(r)>$
+proc run() -> i64 { g($F, proc(f: $F) => f, $U) }
+
+#### Values that hold types
+fn nothing(e: Unit) -> Unit { e }
+type Pack : Type(1) { pack(A: Type) }
+fn Ty(p: Pack) -> Type { match p { pack(A) => A } }
+type Hold { hold(f: $F) }
+fn cat3(e: Unit, a: Str, ref b: Str) -> Str { Str.concat(a, b) }
+//// refused: alone Proc(Str, fn) lambda
+proc run() -> i64 { let p = fun.new(Unit, Str, (ref b: Str) -> Str, Unit.unit, proc(ref e: Unit, a: Str) => Str.concat(a), nothing); fun.drop(Str, (ref b: Str) -> Str, p); 1 }
+//// refused: alone Proc(Str, fn) by name
+proc run() -> i64 { let p = fun.new(Unit, Str, (ref b: Str) -> Str, Unit.unit, cat3, nothing); fun.drop(Str, (ref b: Str) -> Str, p); 1 }
+//// refused: alone call param of proc given curried fn
+proc ap(k: proc(a: Str) -> ((ref b: Str) -> Str)) -> i64 { 1 }
+fn c2(a: Str, ref b: Str) -> Str { Str.concat(a, b) }
+proc run() -> i64 { ap(c2) }
+//// refused: alone generic with k:(a: Str)->i64 uses lambda in block
+fn k(ghost T: Type, x: T, f: $F) -> T { x }
+fn run() -> i64 { let s = Str.from_i64(1); let n = k(i64, 1, { let q = 1; fn(n: i64) => Str.len(s) + q }); Str.drop(s); n }
+//// refused value family fn(n) => pack(A)
+fn g(ghost p: (n: i64) -> Pack, f: $F, conv: (h: $F) -> Ty(p(0))) -> Ty(p(0)) { conv(f) }
+fn bad(p: Pack, conv: (h: $F) -> Ty(p), use: (x: Ty(p)) -> i64) -> i64 {
+  (match p as z returns (conv: (h: $F) -> Ty(z), use: (x: Ty(z)) -> i64) -> i64 {
+    pack(A) => fn(conv: (h: $F) -> A, use: (x: A) -> i64) => $<g(fn(n: i64) => Pack.pack(A), $L, conv); A; use(r)>$ })(conv, use) }
+fn run() -> i64 { bad(Pack.pack($F), fn(h: $F) => h, $U) }
+//// refused existential value Ex
+type Ex : Type(1) { ex(A: Type, x: A) }
+fn TE(p: Ex) -> Type { match p { ex(A, x) => A } }
+fn g(ghost p: Ex, f: $F, conv: (h: $F) -> TE(p)) -> TE(p) { conv(f) }
+fn bad(p: Ex, conv: (h: $F) -> TE(p), use: (x: TE(p)) -> i64) -> i64 {
+  (match p as z returns (conv: (h: $F) -> TE(z), use: (x: TE(z)) -> i64) -> i64 {
+    ex(A, x) => fn(conv: (h: $F) -> A, use: (x: A) -> i64) => $<g(Ex.ex(A, x), $L, conv); A; use(r)>$ })(conv, use) }
+fn run() -> i64 { bad(Ex.ex($F, fn(n: i64) => n), fn(h: $F) => h, $U) }
+//// refused result Hold-like of A
+type O(T: Type) { no, yes(x: T) }
+fn g(ghost p: Pack, f: $F, conv: (h: $F) -> Ty(p)) -> O(Ty(p)) { O.yes(Ty(p), conv(f)) }
+fn bad(p: Pack, conv: (h: $F) -> Ty(p), use: (x: Ty(p)) -> i64) -> i64 {
+  (match p as z returns (conv: (h: $F) -> Ty(z), use: (x: Ty(z)) -> i64) -> i64 {
+    pack(A) => fn(conv: (h: $F) -> A, use: (x: A) -> i64) => $<g(Pack.pack(A), $L, conv); O(A); match r { yes(x) => use(x), no => 0 }>$ })(conv, use) }
+fn run() -> i64 { bad(Pack.pack($F), fn(h: $F) => h, $U) }
+//// refused the two variables: interface-like record with hidden p
+type Ops(p: Pack) : Type(1) { ops(conv: (h: $F) -> Ty(p), use: (x: Ty(p)) -> i64) }
+fn ap(ghost p: Pack, o: Ops(p), f: $F) -> Ty(p) { match o { ops(conv, use) => conv(f) } }
+fn us(ghost p: Pack, o: Ops(p), x: Ty(p)) -> i64 { match o { ops(conv, use) => use(x) } }
+fn bad(p: Pack, o: Ops(p)) -> i64 {
+  (match p as z returns (o: Ops(z)) -> i64 { pack(A) => fn(o: Ops(Pack.pack(A))) => $<ap(Pack.pack(A), o, $L); A; us(Pack.pack(A), o, r)>$ })(o) }
+fn run() -> i64 { bad(Pack.pack($F), Ops.ops(Pack.pack($F), fn(h: $F) => h, $U)) }
+//// refused constant type in generic param: type known only by instance p as an outer parameter A (not from field)
+fn g(ghost p: Pack, f: $F, conv: (h: $F) -> Ty(p)) -> Ty(p) { conv(f) }
+fn bad(ghost A: Type, conv: (h: $F) -> Ty(Pack.pack(A)), use: (x: A) -> i64) -> i64 { $<g(Pack.pack(A), $L, conv); A; use(r)>$ }
+fn run() -> i64 { bad($F, fn(h: $F) => h, $U) }
+//// ok outer parameter: type function of A hidden under non unfolding
+fn bad(ghost A: Type, ghost p: Pack, ghost e: Eq(Pack, p, Pack.pack(A)), conv: (h: $F) -> Ty(p), use: (x: A) -> i64) -> i64 { 0 }
+fn run() -> i64 { bad($F, Pack.pack($F), refl(Pack, Pack.pack($F)), fn(h: $F) => h, $U) }
+
+#### Continuations
+type Box(T: Type) { box(x: T) }
+type Later(R: Type) { later(run: (f: $F) -> R) }
+type Two(A: Type, B: Type) { two(a: A, b: B) }
+type Is : Type(1) { is(T: Type) }
+fn un(b: Is) -> Type { match b { is(T) => T } }
+//// refused continuation first, function later in Box
+fn g(ghost T: Type, k: (ghost R: Type, to: (x: T) -> R) -> Box((f: $F) -> R), use: (x: T) -> i64) -> i64 {
+  match k(T, fn(x: T) => x) { box(q) => $<q($L); T; use(r)>$ } }
+fn run() -> i64 { g($F, fn(ghost R: Type, to: (x: $F) -> R) => Box.box((f: $F) -> R, fn(f: $F) => to(f)), $U) }
+//// refused Later
+fn g(ghost T: Type, k: (ghost R: Type, to: (x: T) -> R) -> Later(R), use: (x: T) -> i64) -> i64 {
+  match k(T, fn(x: T) => x) { later(q) => $<q($L); T; use(r)>$ } }
+fn run() -> i64 { g($F, fn(ghost R: Type, to: (x: $F) -> R) => Later.later(R, fn(f: $F) => to(f)), $U) }
+//// refused curried control
+fn g(ghost T: Type, k: (ghost R: Type, to: (x: T) -> R) -> ((f: $F) -> R), use: (x: T) -> i64) -> i64 {
+  $<k(T, fn(x: T) => x, $L); T; use(r)>$ }
+fn run() -> i64 { g($F, fn(ghost R: Type, to: (x: $F) -> R) => fn(f: $F) => to(f), $U) }
+//// refused control number
+fn g(ghost T: Type, k: (ghost R: Type, to: (x: T) -> R) -> Later(R), use: (x: T) -> i64) -> i64 {
+  match k(T, fn(x: T) => x) { later(q) => $<q($L); T; use(r)>$ } }
+fn run() -> i64 { g(i64, fn(ghost R: Type, to: (x: i64) -> R) => Later.later(R, fn(f: $F) => to(f(1))), fn(x: i64) => x) }
+//// refused proc result
+proc g(ghost T: Type, k: proc(ghost R: Type, to: (x: T) -> R) -> ((f: $F) -> R), use: (x: T) -> i64) -> i64 { let q = k(T, fn(x: T) => x); $<q($L); T; use(r)>$ }
+proc run() -> i64 { g($F, proc(ghost R: Type, to: (x: $F) -> R) => fn(f: $F) => to(f), $U) }
+//// refused continuation in a third continuation: (R, to: T->R) -> ((g: ((f: F)->R) -> S) -> S)
+fn g(ghost T: Type, k: (ghost R: Type, ghost S: Type, to: (x: T) -> R, c: (q: (f: $F) -> R) -> S) -> S, use: (x: T) -> i64) -> i64 {
+  k(T, i64, fn(x: T) => x, fn(q: (f: $F) -> T) => $<q($L); T; use(r)>$) }
+fn run() -> i64 { g($F, fn(ghost R: Type, ghost S: Type, to: (x: $F) -> R, c: (q: (f: $F) -> R) -> S) => c(fn(f: $F) => to(f)), $U) }
+//// refused fixed answer: (R, to: T->R, c: (q: (f: F)->R) -> i64) -> i64
+fn g(ghost T: Type, k: (ghost R: Type, to: (x: T) -> R, c: (q: (f: $F) -> R) -> i64) -> i64, use: (x: T) -> i64) -> i64 {
+  k(T, fn(x: T) => x, fn(q: (f: $F) -> T) => $<q($L); T; use(r)>$) }
+fn run() -> i64 { g($F, fn(ghost R: Type, to: (x: $F) -> R, c: (q: (f: $F) -> R) -> i64) => c(fn(f: $F) => to(f)), $U) }
+//// ok number for fixed answer
+fn g(ghost T: Type, k: (ghost R: Type, to: (x: T) -> R, c: (q: (f: $F) -> R) -> i64) -> i64, use: (x: T) -> i64) -> i64 {
+  k(T, fn(x: T) => x, fn(q: (f: $F) -> T) => $<q($L); T; use(r)>$) }
+fn run() -> i64 { g(i64, fn(ghost R: Type, to: (x: i64) -> R, c: (q: (f: $F) -> R) -> i64) => c(fn(f: $F) => to(f(1))), fn(x: i64) => x) }
+//// refused choose Is
+fn g(ghost T: Type, k: (ghost b: Is, to: (x: T) -> un(b)) -> Box((f: $F) -> un(b)), use: (x: T) -> i64) -> i64 {
+  match k(Is.is(T), fn(x: T) => x) { box(q) => $<q($L); T; use(r)>$ } }
+fn run() -> i64 { g($F, fn(ghost b: Is, to: (x: $F) -> un(b)) => Box.box((f: $F) -> un(b), fn(f: $F) => to(f)), $U) }
+//// refused with T as first-class: hands on T in data then out
+fn g(ghost T: Type, k: (ghost R: Type, to: (x: T) -> R, x: i64) -> Two(i64, Later(R)), use: (x: T) -> i64) -> i64 {
+  match k(T, fn(x: T) => x, 1) { two(n, l) => match l { later(q) => $<q($L); T; use(r)>$ } } }
+fn run() -> i64 { g($F, fn(ghost R: Type, to: (x: $F) -> R, x: i64) => Two.two(i64, Later(R), 1, Later.later(R, fn(f: $F) => to(f))), $U) }
+
+#### Existential types
+type Later { later(run: (f: $F) -> i64) }
+type Box(T: Type) { box(x: T) }
+type Hold { hold(f: $F) }
+//// refused a function from a field
+fn g(l: Later) -> i64 { match l { later(q) => { let s = Str.from_i64(1); let r = q($L); Str.drop(s); r } } }
+//// refused field function by dot
+fn g(l: Later) -> i64 { let s = Str.from_i64(1); let r = l.run($L); Str.drop(s); r }
+//// ok field function named by let
+fn g(l: Later) -> i64 { match l { later(q) => { let q2 = q; let s = Str.from_i64(1); let r = q2($L); Str.drop(s); r } } }
+//// ok wrapper in lambda
+fn g(l: Later) -> i64 { match l { later(q) => { let q2 = fn(f: $F) => q(f); let s = Str.from_i64(1); let r = q2($L); Str.drop(s); r } } }
+//// refused: alone borrowed text, lent: fixed answer
+fn g(ghost T: Type, k: (ghost R: Type, to: (x: T) -> R, c: (q: (ref s: Str) -> R) -> i64) -> i64, use: (x: T) -> i64) -> i64 {
+  k(T, fn(x: T) => x, fn(q: (ref s: Str) -> T) => $<q(s); T; use(r)>$) }
+fn run() -> i64 { g($F, fn(ghost R: Type, to: (x: $F) -> R, c: (q: (ref s: Str) -> R) -> i64) => c(fn(ref s: Str) => to(fn(n: i64) => Str.len(s) + n)), $U) }
+//// ok the same with a number
+fn g(ghost T: Type, k: (ghost R: Type, to: (x: T) -> R, c: (q: (ref s: Str) -> R) -> i64) -> i64, use: (x: T) -> i64) -> i64 {
+  k(T, fn(x: T) => x, fn(q: (ref s: Str) -> T) => $<q(s); T; use(r)>$) }
+fn run() -> i64 { g(i64, fn(ghost R: Type, to: (x: i64) -> R, c: (q: (ref s: Str) -> R) -> i64) => c(fn(ref s: Str) => to(Str.len(s))), fn(r: i64) => r) }
+//// ok pair of functions in data: abstract type R with two ops (existential by CPS)
+type Ops(T: Type, R: Type) { ops(to: (x: T) -> R, back: (r: R) -> T) }
+fn g(ghost T: Type, k: (ghost R: Type, o: Ops(T, R), mk: (f: $F) -> R) -> i64) -> i64 { 0 }
+fn run() -> i64 { g($F, fn(ghost R: Type, o: Ops($F, R), mk: (f: $F) -> R) => 1) }
+//// refused existential: provider gives abstract R with mk and back (k receives generic consumer)
+fn g(ghost T: Type, give: (c: (ghost R: Type, mk: (f: $F) -> R, back: (r: R) -> T) -> i64) -> i64, use: (x: T) -> i64) -> i64 {
+  give(fn(ghost R: Type, mk: (f: $F) -> R, back: (r: R) -> T) => { let c = fn(f: $F) => back(mk(f)); $<c($L); T; use(r)>$ }) }
+fn run() -> i64 { g($F, fn(c: (ghost R: Type, mk: (f: $F) -> R, back: (r: R) -> $F) -> i64) => c($F, fn(f: $F) => f, fn(f: $F) => f), $U) }
+//// refused existential in data: Ab(T) with own type R
+type Ab(T: Type) : Type(1) { ab(R: Type, mk: (f: $F) -> R, back: (r: R) -> T) }
+fn g(ghost T: Type, a: Ab(T), use: (x: T) -> i64) -> i64 {
+  match a { ab(R, mk, back) => { let c = fn(f: $F) => back(mk(f)); $<c($L); T; use(r)>$ } } }
+fn run() -> i64 { g($F, Ab.ab($F, $F, fn(f: $F) => f, fn(f: $F) => f), $U) }
+//// ok existential in data of R only, back separately polymorphic
+type Ab : Type(1) { ab(R: Type, mk: (f: $F) -> R) }
+fn g(ghost T: Type, a: Ab, back: (ghost R: Type, r: R) -> T) -> i64 { 0 }
+fn run() -> i64 { g(i64, Ab.ab(i64, fn(f: $F) => f(1)), fn(ghost R: Type, r: R) => 1) }
+//// ok two-step: consumer with R, no f type visible: q: (s: S) -> R and S open too
+fn g(ghost T: Type, i: (f: $F) -> T, k: (ghost R: Type, ghost S: Type, i: (f: S) -> T, to: (x: T) -> R, c: (q: (f: S) -> R) -> i64) -> i64, use: (x: T) -> i64) -> i64 {
+  k(T, $F, i, fn(x: T) => x, fn(q: (f: $F) -> T) => $<q($L); T; use(r)>$) }
+//// ok polymorphic S: q takes any S, T only through to
+fn g(ghost T: Type, k: (ghost S: Type, c: (q: (f: S) -> T) -> i64) -> i64, use: (x: T) -> i64) -> i64 {
+  k($F, fn(q: (f: $F) -> T) => $<q($L); T; use(r)>$) }
+
+#### Places that give a type
+type Hold { hold(f: $F) }
+type Box(T: Type) { box(x: T) }
+type Later { later(run: (f: $F) -> i64) }
+fn keep(ghost T: Type, k: (f: $F) -> T, use: (x: T) -> i64) -> i64 $<k($L); T; use(r)>$
+//// refused ghost let type
+fn run() -> i64 { ghost let T: Type = $F; keep(T, fn(f: $F) => f, $U) }
+//// refused let named fn
+fn run() -> i64 { let k = keep; k($F, fn(f: $F) => f, $U) }
+//// refused partial with types
+fn run() -> i64 { let k = keep($F); k(fn(f: $F) => f, $U) }
+//// refused partial by eta lambda polymorphic
+fn run() -> i64 { let k = fn(ghost A: Type, c: (f: $F) -> A, u: (x: A) -> i64) => keep(A, c, u); k($F, fn(f: $F) => f, $U) }
+//// refused poly lambda handed to hof
+fn hof(c: (ghost A: Type, c: (f: $F) -> A, u: (x: A) -> i64) -> i64) -> i64 { c($F, fn(f: $F) => f, $U) }
+fn run() -> i64 { hof(keep) }
+//// ok poly in data field
+type Poly : Type(1) { poly(c: (ghost A: Type, c: (f: $F) -> A, u: (x: A) -> i64) -> i64) }
+fn run(p: Poly) -> i64 { match p { poly(c) => c($F, fn(f: $F) => f, $U) } }
+//// refused type by match value
+fn run(b: Bool) -> i64 { keep(if b { $F } else { i64 }, match b as z returns (f: $F) -> (if z { $F } else { i64 }) { true => fn(f: $F) => f, false => fn(f: $F) => f(1) }, match b as z returns (x: if z { $F } else { i64 }) -> i64 { true => $U, false => fn(x: i64) => x }) }
+//// refused type function alias
+fn Fn() -> Type { $F }
+fn run() -> i64 { keep(Fn(), fn(f: $F) => f, $U) }
+//// refused applied lambda type
+fn run() -> i64 { keep((fn(X: Type) => X)($F), fn(f: $F) => f, $U) }
+//// refused annotated let of type fn result with captured
+fn run() -> i64 { let s = Str.from_i64(1); let f: $F = $L; let r: $F = (fn(g: $F) => g)(f); Str.drop(s); r(1) }
+//// refused block result
+fn run() -> i64 { let s = Str.from_i64(1); let r: $F = { let f = $L; f }; Str.drop(s); r(1) }
+//// refused elim base
+fn run() -> i64 { let s = Str.from_i64(1); let r = Eq.elim(i64, 1, 1, fn(y: i64, e: Eq(i64, 1, y)) => $F, refl(i64, 1), $L); Str.drop(s); r(1) }
+//// refused for loop accumulating T
+proc fold(ghost T: Type, z: T, step: (x: T, f: $F) -> T, use: (x: T) -> i64) -> i64 { let r = for i in 0..3 with acc: T = z { let s = Str.from_i64(i); let n = step(acc, $L); Str.drop(s); n }; use(r) }
+proc run() -> i64 { fold($F, fn(n: i64) => n, fn(x: $F, f: $F) => f, $U) }
+//// refused par let
+proc h(ghost T: Type, k: (f: $F) -> T, f: $F) -> T { k(f) }
+proc g(ghost T: Type, k: (f: $F) -> T, use: (x: T) -> i64) -> i64 { let s = Str.from_i64(1); par let a = h(T, k, $L), b = h(T, k, $L); Str.drop(s); use(a) + use(b) }
+proc run() -> i64 { g($F, fn(f: $F) => f, $U) }
+//// refused constant arg T is Box of Box
+fn run() -> i64 { keep(Box(Box($F)), fn(f: $F) => Box.box(Box($F), Box.box($F, f)), fn(b: Box(Box($F))) => 1) }
+//// refused mutual type functions with decreases
+rec {
+fn Ev(n: i64) -> Type decreases n { if n <= 0 { i64 } else { Od(n - 1) } }
+fn Od(n: i64) -> Type decreases n { if n <= 0 { $F } else { Ev(n - 1) } }
+}
+fn run(n: i64, k: (f: $F) -> Ev(n), u: (x: Ev(n)) -> i64) -> i64 { keep(Ev(n), k, u) }
+//// refused data over mutual type functions
+rec {
+fn Ev(n: i64) -> Type decreases n { if n <= 0 { i64 } else { Od(n - 1) } }
+fn Od(n: i64) -> Type decreases n { if n <= 0 { $F } else { Ev(n - 1) } }
+}
+type D(n: i64) { d(x: Ev(n)) }
+fn run(n: i64, k: (f: $F) -> D(n), u: (x: D(n)) -> i64) -> i64 { keep(D(n), k, u) }
+//// refused structural recursion on list
+type Nat { z, s(p: Nat) }
+fn Cur(n: Nat) -> Type { match n { z => i64, s(p) => (x: i64) -> Cur(p) } }
+fn run(n: Nat, k: (f: $F) -> Cur(n), u: (x: Cur(n)) -> i64) -> i64 { keep(Cur(n), k, u) }
+//// refused structural recursion with own accumulator
+type Nat { z, s(p: Nat) }
+fn Acc(n: Nat, T: Type) -> Type { match n { z => T, s(p) => Acc(p, Box(T)) } }
+fn run(n: Nat, k: (f: $F) -> Acc(n, $F), u: (x: Acc(n, $F)) -> i64) -> i64 { keep(Acc(n, $F), k, u) }
+//// ok type from proc
+proc ty() -> Type { i64 }
+proc run() -> i64 { let T: Type = ty(); 0 }
+
+#### Motives, loops and procs
+type Hold { hold(f: $F) }
+type Box(T: Type) { box(x: T) }
+type Is : Type(1) { is(T: Type) }
+fn un(b: Is) -> Type { match b { is(T) => T } }
+fn keep(ghost T: Type, k: (f: $F) -> T, use: (x: T) -> i64) -> i64 $<k($L); T; use(r)>$
+//// refused type in a const
+fn c() -> i64 { keep($F, fn(f: $F) => f, $U) }
+//// refused motive of match gives T: dependent match returning T result by value
+fn g(ghost T: Type, b: Bool, k: (f: $F) -> T, d: T, use: (x: T) -> i64) -> i64 { let s = Str.from_i64(1); let r = match b returns T { true => k($L), false => d }; Str.drop(s); use(r) }
+fn run() -> i64 { g($F, true, fn(f: $F) => f, fn(n: i64) => n, $U) }
+//// refused match result type Box(T)
+fn g(ghost T: Type, b: Bool, ghost p: Is, ghost e: Eq(Is, Is.is(T), p), k: (f: $F) -> un(p), use: (x: un(p)) -> i64) -> i64 $<k($L); un(p); use(r)>$
+fn run() -> i64 { g($F, true, Is.is($F), refl(Is, Is.is($F)), fn(f: $F) => f, $U) }
+//// refused wrapper over pattern in data of Is-valued loop variable
+proc g(ghost p0: Is, k0: (f: $F) -> un(p0), use0: (x: un(p0)) -> i64) -> i64 { loop (ghost p: Is = p0, k: (f: $F) -> un(p) = k0, use: (x: un(p)) -> i64 = use0) -> i64 { break($<k($L); un(p); use(r)>$) } }
+//// refused loop over A from field
+fn cc(ghost p: Is, f: $F, conv: (h: $F) -> un(p)) -> un(p) { conv(f) }
+proc g(p0: Is, k0: (f: $F) -> un(p0), use0: (x: un(p0)) -> i64) -> i64 { loop (p: Is = p0, k: (f: $F) -> un(p) = k0, use: (x: un(p)) -> i64 = use0) -> i64 {
+  let n = (match p as z returns (k: (f: $F) -> un(z), use: (x: un(z)) -> i64) -> i64 { is(A) => fn(k: (f: $F) -> A, use: (x: A) -> i64) => $<cc(Is.is(A), $L, k); A; use(r)>$ })(k, use); break(n) } }
+proc run() -> i64 { g(Is.is($F), fn(f: $F) => f, $U) }
+//// ok nested function generic over ref: view of T
+fn h(ghost T: Type, ref v: vec.Vec(T), k: (f: $F, x: T) -> T, x: T) -> i64 { 0 }
+fn run(ref v: vec.Vec(Hold)) -> i64 { h(Hold, v, fn(f: $F, x: Hold) => x, Hold.hold(fn(n: i64) => n)) }
+//// refused Proc whose result is Box(T)
+proc h(ghost T: Type, ref p: fun.Proc($F, Box(T)), f: $F) -> Box(T) { fun.call($F, Box(T), p, f) }
+proc g(ghost T: Type, ref p: fun.Proc($F, Box(T)), use: (r: T) -> i64) -> i64 $<h(T, p, $L); Box(T); match r { box(x) => use(x) }>$
+proc run(ref p: fun.Proc($F, Box($F))) -> i64 { g($F, p, $U) }
+//// refused Proc whose argument is Hold
+proc h(ghost T: Type, ref p: fun.Proc(Hold, T), f: $F) -> T { fun.call(Hold, T, p, Hold.hold(f)) }
+proc g(ghost T: Type, ref p: fun.Proc(Hold, T), use: (r: T) -> i64) -> i64 $<h(T, p, $L); T; use(r)>$
+proc run(ref p: fun.Proc(Hold, $F)) -> i64 { g($F, p, $U) }
+//// refused: alone Proc that gives a fun of f: proc h result Proc(F,T) from generic T
+type Row(T: Type) : Own { row(p: fun.Proc($F, T)) }
+proc h(ghost T: Type, ref q: Row(T), f: $F) -> T { match q { row(p) => fun.call($F, T, p, f) } }
+proc run(ref q: Row($F)) -> i64 $<h($F, q, $L); $F; r(1)>$
+//// ok Eq inside: told by Proc types
+fn g(ghost T: Type, ghost h: Eq(Own, fun.Proc($F, T), fun.Proc($F, $F))) -> i64 { 0 }
+fn run() -> i64 { g($F, refl(Own, fun.Proc($F, $F))) }
+//// refused mutual type functions
+rec {
+fn Ev(n: i64) -> Type decreases n { if n <= 0 { i64 } else { Od(n - 1) } }
+fn Od(n: i64) -> Type decreases n { if n <= 0 { $F } else { Ev(n - 1) } }
+}
+fn run(n: i64, k: (f: $F) -> Ev(n), u: (x: Ev(n)) -> i64) -> i64 { keep(Ev(n), k, u) }
+
+#### Whole programs that the review found
+//// refused a stored function that is not known
+fn nothing(e: Unit) -> Unit { e }
+proc h(ghost T: Type, ref p: fun.Proc($F, T), f: $F) -> T { fun.call($F, T, p, f) }
+proc g(ghost T: Type, ref p: fun.Proc($F, T), use: (r: T) -> i64) -> i64 {
+  let s = Str.from_i64(12345);
+  let r: T = h(T, p, $L);
+  Str.drop(s);
+  use(r)
+}
+proc run() -> i64 {
+  let p = fun.new(Unit, $F, $F, Unit.unit, proc(ref e: Unit, f: $F) => f, nothing);
+  let n = g($F, p, fn(r: $F) => r(1));
+  fun.drop($F, $F, p);
+  n
+}
+//// refused a type that was carried in a value
+type Pack : Type(1) { pack(A: Type) }
+fn Ty(p: Pack) -> Type { match p { pack(A) => A } }
+fn g(ghost p: Pack, f: $F, conv: (h: $F) -> Ty(p)) -> Ty(p) { conv(f) }
+fn bad(p: Pack, conv: (h: $F) -> Ty(p), use: (x: Ty(p)) -> i64) -> i64 {
+  (match p as z returns (conv: (h: $F) -> Ty(z), use: (x: Ty(z)) -> i64) -> i64 {
+    pack(A) => fn(conv: (h: $F) -> A, use: (x: A) -> i64) => {
+      let s = Str.from_i64(12345);
+      let r: A = g(Pack.pack(A), $L, conv);
+      Str.drop(s);
+      use(r)
+    }
+  })(conv, use)
+}
+proc run() -> i64 { bad(Pack.pack($F), fn(h: $F) => h, fn(h: $F) => h(1)) }
+//// refused equations between values that hold types
+type Pack : Type(1) { pack(A: Type) }
+fn Ty(p: Pack) -> Type { match p { pack(A) => A } }
+fn g(ghost p: Pack, ghost e: Eq(Pack, Pack.pack($F), p), f: $F) -> Ty(p) {
+  Eq.elim(Pack, Pack.pack($F), p, fn(q: Pack, e: Eq(Pack, Pack.pack($F), q)) => Ty(q), e, f)
+}
+fn bad(ghost A: Type, ghost e: Eq(Pack, Pack.pack($F), Pack.pack(A)), use: (x: A) -> i64) -> i64 {
+  let s = Str.from_i64(12345);
+  let r: A = g(Pack.pack(A), e, $L);
+  Str.drop(s);
+  use(r)
+}
+fn bad2(ghost p: Pack, ghost e: Eq(Pack, Pack.pack($F), p), use: (x: Ty(p)) -> i64) -> i64 {
+  let s = Str.from_i64(12345);
+  let r = g(p, e, $L);
+  Str.drop(s);
+  use(r)
+}
+proc run() -> i64 { bad($F, refl(Pack, Pack.pack($F)), fn(h: $F) => h(1)) }
+//// refused a continuation that is called with what makes the function
+fn g(ghost T: Type, k: (ghost R: Type, to: (x: T) -> R, c: (q: (f: $F) -> R) -> i64) -> i64, use: (x: T) -> i64) -> i64 {
+  k(T, fn(x: T) => x, fn(q: (f: $F) -> T) => {
+    let s = Str.from_i64(12345);
+    let r: T = q($L);
+    Str.drop(s);
+    use(r)
+  })
+}
+proc run() -> i64 {
+  g($F,
+    fn(ghost R: Type, to: (x: $F) -> R, c: (q: (f: $F) -> R) -> i64) => c(fn(f: $F) => to(f)),
+    fn(r: $F) => r(1))
+}
+//// ok lib
+proc h(ghost T: Type, ref p: fun.Proc($F, T), f: $F) -> T { fun.call($F, T, p, f) }
+fn g4(ghost T: Type, k: (ghost R: Type, to: (x: T) -> R, c: (q: (f: $F) -> R) -> i64) -> i64, use: (x: T) -> i64) -> i64 {
+  k(T, fn(x: T) => x, fn(q: (f: $F) -> T) => { let s = Str.from_i64(12345); let r: T = q($L); Str.drop(s); use(r) })
+}
+fn keep(ghost T: Type, k: (f: $F) -> T, use: (x: T) -> i64) -> i64 { use(k(fn(n) => n + 1)) }
+//// refused imp4
+proc h(ghost T: Type, ref p: fun.Proc($F, T), f: $F) -> T { fun.call($F, T, p, f) }
+fn g4(ghost T: Type, k: (ghost R: Type, to: (x: T) -> R, c: (q: (f: $F) -> R) -> i64) -> i64, use: (x: T) -> i64) -> i64 {
+  k(T, fn(x: T) => x, fn(q: (f: $F) -> T) => { let s = Str.from_i64(12345); let r: T = q($L); Str.drop(s); use(r) })
+}
+fn keep(ghost T: Type, k: (f: $F) -> T, use: (x: T) -> i64) -> i64 { use(k(fn(n) => n + 1)) }
+proc start(a: i64) -> i64 {
+  g4($F, fn(ghost R: Type, to: (x: $F) -> R, c: (q: (f: $F) -> R) -> i64) => c(fn(f: $F) => to(f)), fn(r: $F) => r(a))
+}
+//// ok impkeep
+proc h(ghost T: Type, ref p: fun.Proc($F, T), f: $F) -> T { fun.call($F, T, p, f) }
+fn g4(ghost T: Type, k: (ghost R: Type, to: (x: T) -> R, c: (q: (f: $F) -> R) -> i64) -> i64, use: (x: T) -> i64) -> i64 {
+  k(T, fn(x: T) => x, fn(q: (f: $F) -> T) => { let s = Str.from_i64(12345); let r: T = q($L); Str.drop(s); use(r) })
+}
+fn keep(ghost T: Type, k: (f: $F) -> T, use: (x: T) -> i64) -> i64 { use(k(fn(n) => n + 1)) }
+fn two() -> i64 { keep($F, fn(f) => f, fn(f) => f(1)) }
+//// ok recty
+rec { fn Ev(n: i64) -> Type decreases n { if n <= 0 { i64 } else { Od(n - 1) } }
+ fn Od(n: i64) -> Type decreases n { if n <= 0 { (x: i64) -> i64 } else { Ev(n - 1) } } }
+type D(n: i64) { d(x: Ev(n)) }
+fn keep(ghost T: Type, k: (f: $F) -> T, use: (x: T) -> i64) -> i64 { use(k(fn(n) => n + 1)) }
+fn r1(n: i64, k: (f: $F) -> Ev(n), u: (x: Ev(n)) -> i64) -> i64 { keep(Ev(n), k, u) }
+fn r2(n: i64, k: (f: $F) -> D(n), u: (x: D(n)) -> i64) -> i64 { keep(D(n), k, u) }
+//// ok msg
+fn Vf(n: i64) -> Type { if n == 0 { i64 } else { (x: i64) -> i64 } }
+fn cast(ghost A: Type, ghost B: Type, ghost h: Eq(Type, A, B), x: A) -> B { Eq.elim(Type, A, B, fn(X: Type, e: Eq(Type, A, X)) => X, h, x) }
+fn use(ghost first: i64, ghost second: i64, ghost h: Eq(Type, Vf(first), Vf(second)), f: Vf(first)) -> Vf(second) { cast(Vf(first), Vf(second), h, f) }
+//// refused: alone fold64
+fn w(ref v: vec.Vec(i64)) -> $F { vec.fold(i64, $F, v, fn(n: i64) => n, fn(acc: $F, ref x: i64) => fn(n: i64) => acc(n) + x) }
+//// refused: alone foldstr
+type Hold { hold(f: $F) }
+fn w(ref v: vec.Vec(Str)) -> i64 { let h = vec.fold(Str, $F, v, fn(n: i64) => n, fn(acc: $F, ref x: Str) => { let m = Str.len(x); fn(n: i64) => acc(n) + m }); h(1) }
+//// ok foldhold
+type Hold { hold(f: $F) }
+fn w(ref v: vec.Vec(Str)) -> i64 { let h = vec.fold(Str, Hold, v, Hold.hold(fn(n: i64) => n), fn(acc: Hold, ref x: Str) => { let m = Str.len(x); match acc { hold(f) => Hold.hold(fn(n: i64) => f(n) + m) } }); h.f(1) }
+//// ok foldhold64
+type Hold { hold(f: $F) }
+fn w(ref v: vec.Vec(i64)) -> i64 { let h = vec.fold(i64, Hold, v, Hold.hold(fn(n: i64) => n), fn(acc: Hold, ref x: i64) => match acc { hold(f) => Hold.hold(fn(n: i64) => f(n) + x) }); h.f(1) }
+
+#### Right programs with functions as types
+//// ok u1 state
+fn iter(ghost S: Type, n: i64, s: S, step: (i: i64, s: S) -> S) -> S decreases n { if n <= 0 { s } else { iter(S, n - 1, step(n, s), step) } }
+fn comp(ghost A: Type, ghost B: Type, ghost C: Type, f: (a: A) -> B, g: (b: B) -> C, x: A) -> C { g(f(x)) }
+fn flip(ghost A: Type, ghost B: Type, ghost C: Type, f: (a: A, b: B) -> C, b: B, a: A) -> C { f(a, b) }
+fn sum$F { iter(i64, n, 0, fn(i, s) => i + s) }
+proc run() { print_line(sum(4)); print_line(comp(i64, i64, i64, fn(a) => a + 1, fn(b) => b * 2, 3)); print_line(flip(i64, i64, i64, fn(a, b) => a - b, 1, 5)) }
+//// ok u2 church
+fn comp(ghost A: Type, ghost B: Type, ghost C: Type, f: (a: A) -> B, g: (b: B) -> C, x: A) -> C { g(f(x)) }
+fn id(ghost A: Type, x: A) -> A { x }
+fn curry_apply(f: (n: i64) -> (m: i64) -> i64) -> i64 { comp(i64, (m: i64) -> i64, i64, f, fn(h: (m: i64) -> i64) => h(2), 1) }
+fn apply(ghost A: Type, ghost B: Type, f: (a: A) -> B, x: A) -> B { f(x) }
+fn hof() -> i64 { apply($F, i64, fn(f) => f(1), fn(n) => n + 1) }
+fn twice(ghost A: Type, f: (a: A) -> A, x: A) -> A { f(f(x)) }
+fn tt() -> i64 { twice($F, fn(f) => fn(n) => f(n) + 1, fn(n) => n)(3) }
+//// ok u3 eq
+fn cong(ghost A: Type, ghost B: Type, ghost f: (a: A) -> B, ghost x: A, ghost y: A, ghost h: Eq(A, x, y)) -> Eq(B, f(x), f(y)) {
+  Eq.elim(A, x, y, fn(z: A, e: Eq(A, x, z)) => Eq(B, f(x), f(z)), h, refl(B, f(x))) }
+fn cong_app(ghost f: (a: i64) -> i64, ghost g: (a: i64) -> i64, ghost h: Eq((a: i64) -> i64, f, g), ghost x: i64) -> Eq(i64, f(x), g(x)) {
+  cong((a: i64) -> i64, i64, fn(k: (a: i64) -> i64) => k(x), f, g, h) }
+fn subst(ghost A: Type, ghost P: (a: A) -> Type, ghost x: A, ghost y: A, ghost h: Eq(A, x, y), p: P(x)) -> P(y) {
+  Eq.elim(A, x, y, fn(z: A, e: Eq(A, x, z)) => P(z), h, p) }
+fn Vf(n: i64) -> Type { if n == 0 { i64 } else { (x: i64) -> i64 } }
+fn use(ghost a: i64, ghost b: i64, ghost h: Eq(i64, a, b), f: (x: Vf(a)) -> i64) -> (x: Vf(b)) -> i64 { subst(i64, fn(n: i64) => (x: Vf(n)) -> i64, a, b, h, f) }
+fn cast(ghost A: Type, ghost B: Type, ghost h: Eq(Type, A, B), x: A) -> B { Eq.elim(Type, A, B, fn(X: Type, e: Eq(Type, A, X)) => X, h, x) }
+fn usecast(ghost a: i64, ghost b: i64, ghost h: Eq(i64, a, b), f: Vf(a)) -> Vf(b) { Eq.elim(i64, a, b, fn(n: i64, e: Eq(i64, a, n)) => Vf(n), h, f) }
+fn usecast2(ghost a: i64, ghost b: i64, ghost h: Eq(Type, (x: i64) -> Vf(a), (x: i64) -> Vf(b)), f: (x: i64) -> Vf(a)) -> (x: i64) -> Vf(b) { cast((x: i64) -> Vf(a), (x: i64) -> Vf(b), h, f) }
+//// ok u4 parser
+type Res(A: Type) { fail, ok(a: A, at: i64) }
+fn pure(ghost A: Type, a: A, at: i64) -> Res(A) { Res.ok(A, a, at) }
+fn bind(ghost A: Type, ghost B: Type, p: (at: i64) -> Res(A), k: (a: A, at: i64) -> Res(B), at: i64) -> Res(B) { match p(at) { fail => Res.fail(B), ok(a, at2) => k(a, at2) } }
+fn map(ghost A: Type, ghost B: Type, p: (at: i64) -> Res(A), f: (a: A) -> B, at: i64) -> Res(B) { match p(at) { fail => Res.fail(B), ok(a, at2) => Res.ok(B, f(a), at2) } }
+fn alt(ghost A: Type, p: (at: i64) -> Res(A), q: (at: i64) -> Res(A), at: i64) -> Res(A) { match p(at) { fail => q(at), ok(a, at2) => Res.ok(A, a, at2) } }
+fn digit(ref s: Str, at: i64) -> Res(i64) { if 0 <= at && at < Str.len(s) { Res.ok(i64, Str.byte(s, at) - 48, at + 1) } else { Res.fail(i64) } }
+fn two(ref s: Str) -> Res(i64) { bind(i64, i64, fn(at) => digit(s, at), fn(a, at) => map(i64, i64, fn(at) => digit(s, at), fn(b) => a * 10 + b, at), 0) }
+fn op(ref s: Str) -> Res(i64) { bind(i64, i64, fn(at) => digit(s, at), fn(a, at) => alt(i64, fn(at) => digit(s, at), fn(at) => pure(i64, a, at), at), 0) }
+proc run() -> i64 { match two("42") { fail => print_line(0), ok(a, _) => print_line(a) }; match op("7") { fail => print_line(0), ok(a, _) => print_line(a) }; 0 }
+//// ok u5 parser op
+type Res(A: Type) { fail, ok(a: A, at: i64) }
+fn ap(ghost A: Type, ghost B: Type, p: (at: i64) -> Res((a: A) -> B), q: (at: i64) -> Res(A), at: i64) -> Res(B) {
+  match p(at) { fail => Res.fail(B), ok(f, at2) => match q(at2) { fail => Res.fail(B), ok(a, at3) => Res.ok(B, f(a), at3) } } }
+fn map(ghost A: Type, ghost B: Type, p: (at: i64) -> Res(A), f: (a: A) -> B, at: i64) -> Res(B) { match p(at) { fail => Res.fail(B), ok(a, at2) => Res.ok(B, f(a), at2) } }
+fn bind(ghost A: Type, ghost B: Type, p: (at: i64) -> Res(A), k: (a: A, at: i64) -> Res(B), at: i64) -> Res(B) { match p(at) { fail => Res.fail(B), ok(a, at2) => k(a, at2) } }
+fn num(at: i64) -> Res(i64) { Res.ok(i64, at, at + 1) }
+fn liftA2(f: (a: i64, b: i64) -> i64, at: i64) -> Res(i64) { ap(i64, i64, fn(at) => map(i64, (b: i64) -> i64, num, f, at), num, at) }
+fn opp(at: i64) -> Res((a: i64, b: i64) -> i64) { Res.ok((a: i64, b: i64) -> i64, fn(a, b) => a + b, at + 1) }
+fn chain(at: i64) -> Res(i64) { bind((a: i64, b: i64) -> i64, i64, opp, fn(f, at) => map(i64, i64, num, fn(x) => f(x, 1), at), at) }
+//// ok u6 cps
+fn ret(ghost R: Type, ghost A: Type, a: A, k: (a: A) -> R) -> R { k(a) }
+fn andthen(ghost R: Type, ghost A: Type, ghost B: Type, m: (k: (a: A) -> R) -> R, f: (a: A, k: (b: B) -> R) -> R, k: (b: B) -> R) -> R { m(fn(a) => f(a, k)) }
+fn plain() -> i64 { andthen(i64, i64, i64, fn(k) => k(1), fn(a, k) => k(a + 1), fn(b) => b) }
+//// ok u6b cps state
+fn ret(ghost R: Type, ghost A: Type, a: A, k: (a: A) -> R) -> R { k(a) }
+fn andthen(ghost R: Type, ghost A: Type, ghost B: Type, m: (k: (a: A) -> R) -> R, f: (a: A, k: (b: B) -> R) -> R, k: (b: B) -> R) -> R { m(fn(a) => f(a, k)) }
+fn plain() -> i64 { andthen(i64, i64, i64, fn(k) => k(1), fn(a, k) => k(a + 1), fn(b) => b) }
+fn st() -> i64 { andthen((s: i64) -> i64, i64, i64, fn(k) => fn(s) => k(s)(s), fn(a, k) => fn(s) => k(a + s)(s + 1), fn(b) => fn(s) => b + s)(5) }
+//// ok u6c foldr
+type L { nil, cons(h: i64, t: L) }
+fn foldr(ghost B: Type, l: L, z: B, f: (h: i64, r: B) -> B) -> B { match l { nil => z, cons(h, t) => f(h, foldr(B, t, z, f)) } }
+fn foldl_by_foldr(l: L, z: i64) -> i64 { foldr((acc: i64) -> i64, l, fn(acc) => acc, fn(h, r) => fn(acc) => r(acc + h))(z) }
+fn diff(l: L) -> i64 { foldr((k: $F) -> i64, l, fn(k) => k(0), fn(h, r) => fn(k) => r(fn(n) => k(n + h)))(fn(n) => n) }
+//// ok u7 iface
+interface Fun(T: Type) { fn run(f: T, x: i64) -> i64; fn then(f: T, g: (x: i64) -> i64) -> T; }
+type Op { op(f: (x: i64) -> i64) }
+type Lin { lin(a: i64) }
+instance Fun(Lin) { fn run(f, x) { f.a + x } fn then(f, g) { Lin.lin(g(f.a)) } }
+fn both(ghost T: Type, f: T) -> i64 where T: Fun { Fun.run(Fun.then(f, fn(x) => x + 1), 1) }
+fn ok() -> i64 { both(Lin.lin(3)) }
+proc run() { print_line(ok()) }
+//// ok u7 iface2
+interface Fun(T: Type) { fn run(f: T, x: i64) -> i64; fn then(f: T, g: (x: i64) -> i64) -> T; }
+type Lin { lin(a: i64) }
+instance Fun(Lin) { fn run(f, x) { f.a + x } fn then(f, g) { Lin.lin(g(f.a)) } }
+fn both(ghost T: Type, f: T) -> i64 where T: Fun { Fun.run(Fun.then(f, fn(x) => x + 1), 1) }
+fn ok() -> i64 { both(Lin.lin(3)) }
+//// ok u7b iface op
+interface Fun(T: Type) { fn run(f: T, x: i64) -> i64; fn then(f: T, g: (x: i64) -> i64) -> T; }
+type Lin { lin(a: i64) }
+instance Fun(Lin) { fn run(f, x) { f.a + x } fn then(f, g) { Lin.lin(g(f.a)) } }
+fn both(ghost T: Type, f: T) -> i64 where T: Fun { Fun.run(Fun.then(f, fn(x) => x + 1), 1) }
+fn ok() -> i64 { both(Lin.lin(3)) }
+
+type Op { op(f: (x: i64) -> i64) }
+instance Fun(Op) { fn run(f, x) { f.f(x) } fn then(f, g) { Op.op(fn(x) => g(f.f(x))) } }
+fn bad() -> i64 { both(Op.op(fn(x) => x)) }
+//// ok u8 cmp
+fn by(ghost T: Type, ghost K: Type, key: (x: T) -> K, le: (a: K, b: K) -> Bool, a: T, b: T) -> Bool { le(key(a), key(b)) }
+fn rev(ghost T: Type, le: (a: T, b: T) -> Bool, a: T, b: T) -> Bool { le(b, a) }
+fn best(ghost T: Type, a: T, b: T, le: (a: T, b: T) -> Bool) -> T { if le(a, b) { a } else { b } }
+type Rule { rule(name: i64, run: (x: i64) -> i64) }
+fn pickrule(a: Rule, b: Rule) -> i64 { best(Rule, a, b, fn(p, q) => by(Rule, i64, fn(r) => r.name, fn(x, y) => x <= y, p, q)).run(1) }
+fn mapped(r: Rule) -> Rule { Rule.rule(r.name, fn(x) => r.run(x) + 1) }
+proc run() { print_line(best(3, 4, fn(a, b) => a <= b)) }
+//// ok u9 opt
+fn mapo(ghost A: Type, ghost B: Type, o: option.Option(A), f: (a: A) -> B) -> option.Option(B) { match o { none => option.Option.none(B), some(a) => option.Option.some(B, f(a)) } }
+fn orelse(ghost A: Type, o: option.Option(A), d: A) -> A { match o { none => d, some(a) => a } }
+fn call(o: option.Option($F)) -> i64 { orelse($F, o, fn(n) => n)(1) }
+fn wrap(o: option.Option($F)) -> option.Option($F) { mapo($F, $F, o, fn(f) => fn(n) => f(n) + 1) }
+
+#### Ways around the first version of the rule
+//// refused composed
+fn g(ghost T: Type, k: (f: $F) -> T, use: (r: T) -> i64) -> i64 { let s = Str.from_i64(1234567); let r: T = k($L); Str.drop(s); use(r) }
+fn mid(ghost T: Type, k: (f: $F) -> T, use: (r: T) -> i64) -> i64 { g(T, k, use) }
+fn bad() -> i64 { mid($F, fn(f: $F) => f, fn(r: $F) => r(1)) }
+//// refused cps
+fn g(ghost T: Type, k: (ghost R: Type, f: $F, c: (r: T) -> R) -> R, use: (r: T) -> i64) -> i64 { let s = Str.from_i64(1234567); let r: T = k(T, $L, fn(r: T) => r); Str.drop(s); use(r) }
+fn bad() -> i64 { g($F, fn(ghost R: Type, f: $F, c: (r: $F) -> R) => c(f), fn(r: $F) => r(1)) }
+//// refused cps data
+type Sink(T: Type, R: Type) { sink(c: (r: T) -> R) }
+fn g(ghost T: Type, k: (ghost R: Type, f: $F, c: Sink(T, R)) -> R, use: (r: T) -> i64) -> i64 { let s = Str.from_i64(1234567); let r: T = k(T, $L, Sink.sink(T, T, fn(r: T) => r)); Str.drop(s); use(r) }
+fn bad() -> i64 { g($F, fn(ghost R: Type, f: $F, c: Sink($F, R)) => match c { sink(c) => c(f) }, fn(r: $F) => r(1)) }
+//// refused data
+type Hold { hold(f: $F) }
+fn g(ghost T: Type, k: (f: $F) -> T, use: (r: T) -> i64) -> i64 { let s = Str.from_i64(1234567); let r: T = k($L); Str.drop(s); use(r) }
+fn bad() -> i64 { g(Hold, fn(f: $F) => Hold.hold(f), fn(h: Hold) => match h { hold(f) => f(1) }) }
+//// refused eq
+fn conv(ghost T: Type, ghost h: Eq(Type, $F, T), f: $F) -> T { Eq.elim(Type, $F, T, fn(X: Type, e: Eq(Type, $F, X)) => X, h, f) }
+fn g(ghost T: Type, ghost h: Eq(Type, $F, T), use: (r: T) -> i64) -> i64 { let s = Str.from_i64(1234567); let r: T = conv(T, h, $L); Str.drop(s); use(r) }
+fn bad() -> i64 { g($F, refl(Type, $F), fn(r: $F) => r(1)) }
+//// refused eq boxed
+fn conv(ghost T: Type, ghost h: Eq(Type, $F, T), f: $F) -> T { Eq.elim(Type, $F, T, fn(X: Type, e: Eq(Type, $F, X)) => X, h, f) }
+type Is : Type(1) { is(T: Type) }
+fn un(b: Is) -> Type { match b { is(T) => T } }
+fn g(ghost T: Type, ghost h: Eq(Is, Is.is($F), Is.is(T)), use: (r: T) -> i64) -> i64 { let s = Str.from_i64(1234567); let r: T = conv(T, Eq.elim(Is, Is.is($F), Is.is(T), fn(X: Is, e: Eq(Is, Is.is($F), X)) => Eq(Type, $F, un(X)), h, refl(Type, $F)), $L); Str.drop(s); use(r) }
+fn bad() -> i64 { g($F, refl(Is, Is.is($F)), fn(r: $F) => r(1)) }
+//// refused eq by fn
+fn conv(ghost T: Type, ghost h: Eq(Type, $F, T), f: $F) -> T { Eq.elim(Type, $F, T, fn(X: Type, e: Eq(Type, $F, X)) => X, h, f) }
+fn g(ghost T: Type, ghost p: (n: i64) -> Eq(Type, $F, T), use: (r: T) -> i64) -> i64 { let s = Str.from_i64(1234567); let r: T = conv(T, p(1), $L); Str.drop(s); use(r) }
+fn bad() -> i64 { g($F, fn(n: i64) => refl(Type, $F), fn(r: $F) => r(1)) }
+//// refused eq data
+fn conv(ghost T: Type, ghost h: Eq(Type, $F, T), f: $F) -> T { Eq.elim(Type, $F, T, fn(X: Type, e: Eq(Type, $F, X)) => X, h, f) }
+type Same(T: Type) : Type(1) { same(ghost h: Eq(Type, $F, T)) }
+fn g(ghost T: Type, ghost p: Same(T), use: (r: T) -> i64) -> i64 { let s = Str.from_i64(1234567); let r: T = conv(T, match p { same(h) => h }, $L); Str.drop(s); use(r) }
+fn bad() -> i64 { g($F, Same.same($F, refl(Type, $F)), fn(r: $F) => r(1)) }
+//// refused eq deep
+fn conv(ghost T: Type, ghost h: Eq(Type, $F, T), f: $F) -> T { Eq.elim(Type, $F, T, fn(X: Type, e: Eq(Type, $F, X)) => X, h, f) }
+type Same(T: Type) : Type(1) { same(ghost h: Eq(Type, $F, T)) }
+type Box(A: Type, B: Type) : Type(1) { box(ghost p: Same(B), n: A) }
+fn g(ghost T: Type, ghost p: Box(i64, T), use: (r: T) -> i64) -> i64 { let s = Str.from_i64(1234567); let r: T = conv(T, match p { box(q, n) => match q { same(h) => h } }, $L); Str.drop(s); use(r) }
+fn bad() -> i64 { g($F, Box.box(i64, $F, Same.same($F, refl(Type, $F)), 1), fn(r: $F) => r(1)) }
+//// refused eq family
+fn conv(ghost T: Type, ghost h: Eq(Type, $F, T), f: $F) -> T { Eq.elim(Type, $F, T, fn(X: Type, e: Eq(Type, $F, X)) => X, h, f) }
+fn g(ghost T: Type, ghost h: Eq((i: i64) -> Type, fn(i: i64) => $F, fn(i: i64) => T), use: (r: T) -> i64) -> i64 { let s = Str.from_i64(1234567); let r: T = conv(T, Eq.elim((i: i64) -> Type, fn(i: i64) => $F, fn(i: i64) => T, fn(X: (i: i64) -> Type, e: Eq((i: i64) -> Type, fn(i: i64) => $F, X)) => Eq(Type, $F, X(0)), h, refl(Type, $F)), $L); Str.drop(s); use(r) }
+fn bad() -> i64 { g($F, refl((i: i64) -> Type, fn(i: i64) => $F), fn(r: $F) => r(1)) }
+//// refused eq inferred
+fn g(ghost W: (X: Type) -> Type(1), ghost T: Type, ghost p: W(T), c: (ghost X: Type, ghost p: W(X), f: $F) -> X, use: (r: T) -> i64) -> i64 { let s = Str.from_i64(1234567); let r: T = c(T, p, $L); Str.drop(s); use(r) }
+fn conv(ghost T: Type, ghost h: Eq(Type, $F, T), f: $F) -> T { Eq.elim(Type, $F, T, fn(X: Type, e: Eq(Type, $F, X)) => X, h, f) }
+fn bad() -> i64 { g(fn(X: Type) => Eq(Type, $F, X), $F, refl(Type, $F), conv, fn(r: $F) => r(1)) }
+//// refused eq kind
+fn g(ghost A: Type(1), ghost h: Eq(Type(1), A, Type), ghost x: A, k: (f: $F) -> Eq.elim(Type(1), A, Type, fn(X: Type(1), e: Eq(Type(1), A, X)) => X, h, x), use: (r: Eq.elim(Type(1), A, Type, fn(X: Type(1), e: Eq(Type(1), A, X)) => X, h, x)) -> i64) -> i64 { let s = Str.from_i64(1234567); let r: Eq.elim(Type(1), A, Type, fn(X: Type(1), e: Eq(Type(1), A, X)) => X, h, x) = k($L); Str.drop(s); use(r) }
+fn bad() -> i64 { g(Type, refl(Type(1), Type), $F, fn(f: $F) => f, fn(r: $F) => r(1)) }
+//// refused eq under
+fn g(ghost T: Type, ghost h: Eq(Type, (f: $F) -> $F, (f: $F) -> T), use: (r: T) -> i64) -> i64 {
+  let c: (f: $F) -> T = Eq.elim(Type, (f: $F) -> $F, (f: $F) -> T, fn(X: Type, e: Eq(Type, (f: $F) -> $F, X)) => X, h, fn(f: $F) => f);
+   let s = Str.from_i64(1234567); let r: T = c($L); Str.drop(s); use(r) }
+fn bad() -> i64 { g($F, refl(Type, (f: $F) -> $F), fn(r: $F) => r(1)) }
+//// refused exist
+type Any : Type(1) { any(A: Type, x: A, use: (x: A) -> i64) }
+fn g(mk: (f: $F) -> Any) -> i64 { let s = Str.from_i64(1234567); let r: Any = mk($L); Str.drop(s); match r { any(A, x, use) => use(x) } }
+fn bad() -> i64 { g(fn(f: $F) => Any.any($F, f, fn(r: $F) => r(1))) }
+//// refused exist hidden
+type Any : Type(1) { any(A: Type, x: A, use: (x: A) -> i64) }
+fn g(ghost T: Type(1), mk: (f: $F) -> T, use: (r: T) -> i64) -> i64 { let s = Str.from_i64(1234567); let r: T = mk($L); Str.drop(s); use(r) }
+fn bad() -> i64 { g(Any, fn(f: $F) => Any.any($F, f, fn(r: $F) => r(1)), fn(r: Any) => match r { any(A, x, use) => use(x) }) }
+//// refused family
+fn g(ghost W: (i: i64) -> Type, k: (f: $F) -> W(0), use: (r: W(0)) -> i64) -> i64 { let s = Str.from_i64(1234567); let r: W(0) = k($L); Str.drop(s); use(r) }
+fn bad() -> i64 { g(fn(i: i64) => $F, fn(f: $F) => f, fn(r: $F) => r(1)) }
+//// refused field direct
+type Is : Type(1) { is(T: Type) }
+fn un(b: Is) -> Type { match b { is(T) => T } }
+fn g(b: Is, k: (f: $F) -> un(b), use: (r: un(b)) -> i64) -> i64 {
+  (match b as z returns (k: (f: $F) -> un(z), use: (r: un(z)) -> i64) -> i64 { is(T) => fn(k: (f: $F) -> T, use: (r: T) -> i64) => { let s = Str.from_i64(1234567); let r: T = k($L); Str.drop(s); use(r) } })(k, use)
+}
+fn bad() -> i64 { g(Is.is($F), fn(f: $F) => f, fn(r: $F) => r(1)) }
+//// refused field fn
+type Is : Type(1) { is(T: Type) }
+fn un(b: Is) -> Type { match b { is(T) => T } }
+fn in(ghost T: Type, k: (f: $F) -> T, use: (r: T) -> i64) -> i64 { let s = Str.from_i64(1234567); let r: T = k($L); Str.drop(s); use(r) }
+fn g(b: Is, k: (f: $F) -> un(b), use: (r: un(b)) -> i64) -> i64 {
+  (match b as z returns (k: (f: $F) -> un(z), use: (r: un(z)) -> i64) -> i64 { is(T) => fn(k: (f: $F) -> T, use: (r: T) -> i64) => in(T, k, use) })(k, use)
+}
+fn bad() -> i64 { g(Is.is($F), fn(f: $F) => f, fn(r: $F) => r(1)) }
+//// refused: alone field lent
+type Is : Type(1) { is(T: Type) }
+fn un(b: Is) -> Type { match b { is(T) => T } }
+fn g(b: Is, k: (ref s: Str) -> un(b), use: (r: un(b)) -> i64) -> i64 {
+  (match b as z returns (k: (ref s: Str) -> un(z), use: (r: un(z)) -> i64) -> i64 { is(T) => fn(k: (ref s: Str) -> T, use: (r: T) -> i64) => { let s = Str.from_i64(1234567); let r: T = k(s); Str.drop(s); use(r) } })(k, use)
+}
+fn h(ref s: Str, n: i64) -> i64 { Str.len(s) +% n }
+fn bad() -> i64 { g(Is.is($F), h, fn(r: $F) => r(1)) }
+//// refused higher
+fn g(ghost W: (X: Type) -> Type, ghost T: Type, k: W(T), c: (ghost X: Type, k: W(X), f: $F) -> X, use: (r: T) -> i64) -> i64 { let s = Str.from_i64(1234567); let r: T = c(T, k, $L); Str.drop(s); use(r) }
+fn bad() -> i64 { g(fn(X: Type) => (f: $F) -> X, $F, fn(f: $F) => f, fn(ghost X: Type, k: (f: $F) -> X, f: $F) => k(f), fn(r: $F) => r(1)) }
+//// refused ident
+fn g(ghost T: Type, k: (f: $F) -> T, use: (r: T) -> i64) -> i64 { let s = Str.from_i64(1234567); let r: T = k($L); Str.drop(s); use(r) }
+fn bad() -> i64 { g($F, fn(f: $F) => f, fn(r: $F) => r(1)) }
+//// refused iface
+type Hold { hold(f: $F) }
+interface Keep(T: Type) { fn keep(x: T, f: $F) -> T; fn ask(x: T) -> i64; }
+instance Keep(Hold) { fn keep(x, f) { Hold.hold(f) } fn ask(x) { match x { hold(f) => f(1) } } }
+fn g(ghost T: Type, x: T) -> i64 where T: Keep { let s = Str.from_i64(1234567); let r: T = Keep.keep(x, $L); Str.drop(s); Keep.ask(r) }
+fn bad() -> i64 { g(Hold.hold(fn(n: i64) => n)) }
+//// refused in field
+type Ops(T: Type) { ops(k: (f: $F) -> T, use: (r: T) -> i64) }
+fn g(ghost T: Type, o: Ops(T)) -> i64 { match o { ops(k, use) => { let s = Str.from_i64(1234567); let r: T = k($L); Str.drop(s); use(r) } } }
+fn bad() -> i64 { g($F, Ops.ops($F, fn(f: $F) => f, fn(r: $F) => r(1))) }
+//// refused inner pair
+type Two(A: Type, B: Type) { two(a: A, b: B) }
+fn g(ghost T: Type, k: (ghost A: Type, x: A, f: $F) -> Two(A, T), use: (r: T) -> i64) -> i64 { let s = Str.from_i64(1234567); let r: Two(i64, T) = k(i64, 1, $L); Str.drop(s); match r { two(a, b) => use(b) } }
+fn bad() -> i64 { g($F, fn(ghost A: Type, x: A, f: $F) => Two.two(A, $F, x, f), fn(r: $F) => r(1)) }
+//// refused leibniz
+fn g(ghost T: Type, l: (ghost Q: (X: Type) -> Type, x: Q($F)) -> Q(T), use: (r: T) -> i64) -> i64 { let c: (f: $F) -> T = l(fn(X: Type) => (f: $F) -> X, fn(f: $F) => f);  let s = Str.from_i64(1234567); let r: T = c($L); Str.drop(s); use(r) }
+fn bad() -> i64 { g($F, fn(ghost Q: (X: Type) -> Type, x: Q($F)) => x, fn(r: $F) => r(1)) }
+//// refused loop
+proc g(ghost T: Type, init: T, k: (f: $F) -> T, use: (r: T) -> i64) -> i64 {
+  let s = Str.from_i64(1234567);
+  let r: T = loop (acc: T = init, i: i64 = 0) -> T { if i == 1 { break(acc) } else { continue(k($L), 1) } };
+  Str.drop(s); use(r) }
+proc bad() -> i64 { g($F, fn(n: i64) => n, fn(f: $F) => f, fn(r: $F) => r(1)) }
+//// refused loop var
+proc bad() -> i64 {
+  loop (ghost T: Type = $F, k: (f: $F) -> T = fn(f: $F) => f, use: (r: T) -> i64 = fn(r: $F) => r(1)) -> i64 { let s = Str.from_i64(1234567); let r: T = k($L); Str.drop(s); break(use(r)) } }
+//// refused pure
+fn g(ghost W: (X: Type) -> Type, pure: (ghost A: Type, x: A) -> W(A), use: (r: W($F)) -> i64) -> i64 { let s = Str.from_i64(1234567); let r: W($F) = pure($F, $L); Str.drop(s); use(r) }
+fn bad() -> i64 { g(fn(X: Type) => X, fn(ghost A: Type, x: A) => x, fn(r: $F) => r(1)) }
+//// refused rank2
+fn g(ghost T: Type, k: (ghost A: Type, x: A, back: (x: A) -> $F) -> T, use: (r: T) -> i64) -> i64 { let s = Str.from_i64(1234567); let r: T = k($F, $L, fn(x: $F) => x); Str.drop(s); use(r) }
+fn bad() -> i64 { g($F, fn(ghost A: Type, x: A, back: (x: A) -> $F) => back(x), fn(r: $F) => r(1)) }
+//// refused rank2 id
+fn g(ghost T: Type(1), k: (ghost A: Type, x: A) -> T, use: (r: T) -> i64) -> i64 { let s = Str.from_i64(1234567); let r: T = k($F, $L); Str.drop(s); use(r) }
+type Key : Type(1) { key(ghost A: Type, x: A) }
+fn bad() -> i64 { g(Key, fn(ghost A: Type, x: A) => Key.key(A, x), fn(r: Key) => 1) }
+//// refused refined
+type Two(A: Type, B: Type) { two(a: A, b: B) }
+fn pick(b: Bool) -> Type { if b { $F } else { i64 } }
+fn in(ghost T: Type, k: (f: $F) -> Two(i64, T), use: (r: T) -> i64) -> i64 { let s = Str.from_i64(1234567); let r: Two(i64, T) = k($L); Str.drop(s); match r { two(a, b) => use(b) } }
+fn g(ghost T: Type, b: Bool, k: (f: $F) -> Two(pick(b), T), use: (r: T) -> i64) -> i64 {
+  (match b as z returns (k: (f: $F) -> Two(pick(z), T)) -> i64 { true => fn(k: (f: $F) -> Two($F, T)) => 0, false => fn(k: (f: $F) -> Two(i64, T)) => in(T, k, use) })(k)
+}
+fn bad() -> i64 { g($F, false, fn(f: $F) => Two.two(i64, $F, 1, f), fn(r: $F) => r(1)) }
+//// refused stuck
+type Hold { hold(f: $F) }
+fn wrap(n: i64, T: Type) -> Type decreases n { if n <= 0 { T } else { wrap(n - 1, T) } }
+fn g(ghost T: Type, n: i64, k: (f: $F) -> wrap(n, T), use: (r: wrap(n, T)) -> i64) -> i64 { let s = Str.from_i64(1234567); let r: wrap(n, T) = k($L); Str.drop(s); use(r) }
+fn t(k: (f: $F) -> wrap(0, Hold), use: (r: wrap(0, Hold)) -> i64) -> i64 { g(Hold, 0, k, use) }
+fn bad() -> i64 { 0 }
+//// refused unopt
+type Is : Type(1) { is(T: Type) }
+type Opt(T: Type) { no, yes(x: T) }
+fn un(b: Is) -> Type { match b { is(T) => Opt(T) } }
+fn g(b: Is, k: (f: $F) -> un(b), use: (r: un(b)) -> i64) -> i64 { let s = Str.from_i64(1234567); let r: un(b) = k($L); Str.drop(s); use(r) }
+fn bad() -> i64 { g(Is.is($F), fn(f: $F) => Opt.yes($F, f), fn(r: Opt($F)) => match r { yes(f) => f(1), no => 0 }) }
+//// refused compose
+type Hold { hold(f: $F) }
+fn g(ghost T: Type, k: (h: Hold) -> T, use: (r: T) -> i64) -> i64 { let c = fn(f: $F) => k(Hold.hold(f));  let s = Str.from_i64(1234567); let r: T = c($L); Str.drop(s); use(r) }
+fn bad() -> i64 { g($F, fn(h: Hold) => match h { hold(f) => f }, fn(r: $F) => r(1)) }
+//// refused: alone cps lent
+fn g(ghost T: Type, k: (ghost R: Type, ref s: Str, c: (r: T) -> R) -> R, use: (r: T) -> i64) -> i64 { let s = Str.from_i64(1234567); let r: T = k(T, s, fn(r: T) => r); Str.drop(s); use(r) }
+fn h(ghost R: Type, ref s: Str, c: (r: $F) -> R) -> R { c($L) }
+fn bad() -> i64 { g($F, h, fn(r: $F) => r(1)) }
+//// ok the same with a number
+fn g(ghost T: Type, k: (ghost R: Type, ref s: Str, c: (r: T) -> R) -> R, use: (r: T) -> i64) -> i64 { let s = Str.from_i64(1234567); let r: T = k(T, s, fn(r: T) => r); Str.drop(s); use(r) }
+fn h(ghost R: Type, ref s: Str, c: (r: i64) -> R) -> R { c(Str.len(s)) }
+fn good() -> i64 { g(i64, h, fn(r: i64) => r) }
+//// refused cps lent data
+type Hold { hold(f: $F) }
+fn h(ghost R: Type, ref s: Str, c: (r: $F) -> R) -> R { c($L) }
+fn bad() -> i64 { let s = Str.from_i64(1); let r = h(Hold, s, fn(r: $F) => Hold.hold(r)); Str.drop(s); match r { hold(f) => f(1) } }
+//// refused cps project
+type Two(A: Type, B: Type) { two(a: A, b: B) }
+fn g(ghost T: Type, k: (ghost R: Type, f: $F, to: (r: T) -> R) -> Two($F, R), use: (r: T) -> i64) -> i64 { let c = fn(f: $F) => match k(T, f, fn(r: T) => r) { two(a, b) => b };  let s = Str.from_i64(1234567); let r: T = c($L); Str.drop(s); use(r) }
+fn bad() -> i64 { g($F, fn(ghost R: Type, f: $F, to: (r: $F) -> R) => Two.two($F, R, f, to(f)), fn(r: $F) => r(1)) }
+//// refused cps sink un
+type Is : Type(1) { is(T: Type) }
+fn un(b: Is) -> Type { match b { is(T) => T } }
+type Sink(T: Type, b: Is) { sink(c: (r: T) -> un(b)) }
+fn g(ghost T: Type, k: (ghost b: Is, f: $F, c: Sink(T, b)) -> un(b), use: (r: T) -> i64) -> i64 { let s = Str.from_i64(1234567); let r: T = k(Is.is(T), $L, Sink.sink(T, Is.is(T), fn(r: T) => r)); Str.drop(s); use(r) }
+fn bad() -> i64 { g($F, fn(ghost b: Is, f: $F, c: Sink($F, b)) => match c { sink(c) => c(f) }, fn(r: $F) => r(1)) }
+//// refused cps un
+type Is : Type(1) { is(T: Type) }
+fn un(b: Is) -> Type { match b { is(T) => T } }
+fn g(ghost T: Type, k: (ghost b: Is, f: $F, c: (r: T) -> un(b)) -> un(b), use: (r: T) -> i64) -> i64 { let s = Str.from_i64(1234567); let r: T = k(Is.is(T), $L, fn(r: T) => r); Str.drop(s); use(r) }
+fn bad() -> i64 { g($F, fn(ghost b: Is, f: $F, c: (r: $F) -> un(b)) => c(f), fn(r: $F) => r(1)) }
+//// refused curried
+fn g(ghost T: Type, k: (f: $F) -> ((ghost R: Type, c: (r: T) -> R) -> R), use: (r: T) -> i64) -> i64 { let s = Str.from_i64(1234567); let r: T = k($L, T, fn(r: T) => r); Str.drop(s); use(r) }
+fn bad() -> i64 { g($F, fn(f: $F) => fn(ghost R: Type, c: (r: $F) -> R) => c(f), fn(r: $F) => r(1)) }
+//// refused eq tagged
+fn conv(ghost T: Type, ghost h: Eq(Type, $F, T), f: $F) -> T { Eq.elim(Type, $F, T, fn(X: Type, e: Eq(Type, $F, X)) => X, h, f) }
+type Is : Type(1) { is(T: Type) }
+fn un(b: Is) -> Type { match b { is(T) => T } }
+type D(b: Is) : Type(1) { d(ghost h: Eq(Type, $F, un(b))) }
+fn g(ghost T: Type, ghost p: D(Is.is(T)), use: (r: T) -> i64) -> i64 { let s = Str.from_i64(1234567); let r: T = conv(T, match p { d(h) => h }, $L); Str.drop(s); use(r) }
+fn bad() -> i64 { g($F, D.d(Is.is($F), refl(Type, $F)), fn(r: $F) => r(1)) }
+//// refused ghost call
+fn conv(ghost T: Type, ghost h: Eq(Type, $F, T), f: $F) -> T { Eq.elim(Type, $F, T, fn(X: Type, e: Eq(Type, $F, X)) => X, h, f) }
+fn sym(ghost A: Type(1), ghost a: A, ghost b: A, ghost h: Eq(A, a, b)) -> Eq(A, b, a) { Eq.elim(A, a, b, fn(y: A, e: Eq(A, a, y)) => Eq(A, y, a), h, refl(A, a)) }
+fn g(ghost T: Type, ghost h: Eq(Type, T, $F), use: (r: T) -> i64) -> i64 { let s = Str.from_i64(1234567); let r: T = conv(T, sym(Type, T, $F, h), $L); Str.drop(s); use(r) }
+fn bad() -> i64 { g($F, refl(Type, $F), fn(r: $F) => r(1)) }
+//// refused head
+fn g(ghost W: (X: Type) -> Type, k: (f: $F) -> W(i64), use: (r: W(i64)) -> i64) -> i64 { let s = Str.from_i64(1234567); let r: W(i64) = k($L); Str.drop(s); use(r) }
+fn bad() -> i64 { g(fn(X: Type) => $F, fn(f: $F) => f, fn(r: $F) => r(1)) }
+//// refused left out
+type Two(A: Type, B: Type) { two(a: A, b: B) }
+fn snd(ghost A: Type, ghost B: Type, k: (f: $F) -> Two(A, B), use: (r: B) -> i64) -> i64 { let s = Str.from_i64(1234567); let r: Two(A, B) = k($L); Str.drop(s); match r { two(a, b) => use(b) } }
+fn bad() -> i64 { snd(i64, $F, fn(f: $F) => Two.two(i64, $F, 1, f), fn(r: $F) => r(1)) }
+//// refused loop eq
+fn conv(ghost T: Type, ghost h: Eq(Type, $F, T), f: $F) -> T { Eq.elim(Type, $F, T, fn(X: Type, e: Eq(Type, $F, X)) => X, h, f) }
+proc bad() -> i64 {
+  loop (ghost T: Type = $F, ghost h: Eq(Type, $F, T) = refl(Type, $F), use: (r: T) -> i64 = fn(r: $F) => r(1)) -> i64 { let s = Str.from_i64(1234567); let r: T = conv(T, h, $L); Str.drop(s); break(use(r)) } }
+//// refused own sort
+fn g(ghost T: Own, k: (f: $F) -> T, use: (r: T) -> i64) -> i64 { let s = Str.from_i64(1234567); let r: T = k($L); Str.drop(s); use(r) }
+fn bad() -> i64 { g($F, fn(f: $F) => f, fn(r: $F) => r(1)) }
+//// refused part
+fn g(ghost T: Type, k: (f: $F) -> T, use: (r: T) -> i64) -> i64 { let s = Str.from_i64(1234567); let r: T = k($L); Str.drop(s); use(r) }
+fn bad() -> i64 { let p = g($F); p(fn(f: $F) => f, fn(r: $F) => r(1)) }
+//// refused: alone proc
+proc g(ghost T: Type, k: proc(f: proc$F) -> T, use: proc(r: T) -> i64) -> i64 { let s = Str.from_i64(1234567); let r: T = k(proc(n: i64) => Str.len(s) +% n); Str.drop(s); use(r) }
+proc bad() -> i64 { g(proc$F, proc(f: proc$F) => f, proc(r: proc$F) => r(1)) }
+//// ok the same with a number
+proc g(ghost T: Type, k: proc(f: proc$F) -> T, use: proc(r: T) -> i64) -> i64 { let s = Str.from_i64(1234567); let r: T = k(proc(n: i64) => Str.len(s) +% n); Str.drop(s); use(r) }
+proc good() -> i64 { g(i64, proc(f: proc$F) => f(1), proc(r: i64) => r) }
+//// ok proc gives
+proc kind(n: i64) -> Type { io.print_i64(n); $F }
+proc bad() -> i64 { let T = kind(1); let id: (f: $F, k: (f: $F) -> T) -> T = fn(f: $F, k: (f: $F) -> T) => k(f); 0 }
+//// refused project
+type Two(A: Type, B: Type) { two(a: A, b: B) }
+fn g(ghost T: Type, k: (f: $F) -> Two($F, T), use: (r: T) -> i64) -> i64 { let c = fn(f: $F) => match k(f) { two(a, b) => b };  let s = Str.from_i64(1234567); let r: T = c($L); Str.drop(s); use(r) }
+fn bad() -> i64 { g($F, fn(f: $F) => Two.two($F, $F, f, f), fn(r: $F) => r(1)) }
+//// refused rec type
+rec {
+  fn Fun(n: i64) -> Type decreases n { if n <= 0 { $F } else { Num(n - 1) } }
+  fn Num(n: i64) -> Type decreases n { if n <= 0 { i64 } else { Fun(n - 1) } }
+}
+fn g(ghost T: Type, k: (f: $F) -> T, use: (r: T) -> i64) -> i64 { let s = Str.from_i64(1234567); let r: T = k($L); Str.drop(s); use(r) }
+fn t(k: (f: $F) -> Fun(2), use: (r: Fun(2)) -> i64) -> i64 { g(Fun(2), k, use) }
+fn bad() -> i64 { 0 }
+//// refused refinement
+type Hold { hold(f: $F) }
+type Good = Hold where match self { hold(f) => f(1) == f(1) }
+fn g(ghost T: Type, k: (f: $F) -> T, use: (r: T) -> i64) -> i64 { let s = Str.from_i64(1234567); let r: T = k($L); Str.drop(s); use(r) }
+fn t(k: (f: $F) -> Good, use: (r: Good) -> i64) -> i64 { g(Good, k, use) }
+fn bad() -> i64 { 0 }
+//// refused select
+fn Sel(b: Bool, T: Type) -> Type { if b { $F } else { T } }
+fn in(ghost T: Type, k: (f: $F) -> T, use: (r: T) -> i64) -> i64 { let s = Str.from_i64(1234567); let r: T = k($L); Str.drop(s); use(r) }
+fn g(ghost T: Type, b: Bool, k: (f: $F) -> Sel(b, T), use: (r: Sel(b, T)) -> i64) -> i64 {
+  (match b as z returns (k: (f: $F) -> Sel(z, T), use: (r: Sel(z, T)) -> i64) -> i64 { true => fn(k: (f: $F) -> $F, use: (r: $F) -> i64) => 0, false => fn(k: (f: $F) -> T, use: (r: T) -> i64) => in(T, k, use) })(k, use)
+}
+fn bad() -> i64 { g($F, false, fn(f: $F) => f, fn(r: $F) => r(1)) }
+//// refused arg var
+fn inner(ghost A: Type, ghost T: Type, a: A, k: (a: A) -> T) -> T { k(a) }
+fn g(ghost T: Type, k: (f: $F) -> T, use: (r: T) -> i64) -> i64 { let s = Str.from_i64(1); let r: T = inner($F, T, $L, k); Str.drop(s); use(r) }
+fn bad() -> i64 { g($F, fn(f: $F) => f, fn(r: $F) => r(1)) }
+//// refused gen lambda
+fn g(k: (ghost T: Type, x: T) -> T) -> i64 { let s = Str.from_i64(1); let r: $F = k($F, $L); Str.drop(s); r(1) }
+fn bad() -> i64 { g(fn(ghost T: Type, x: T) => x) }
+//// ok nested A
+fn g(ghost A: Type, ghost T: Type, a: A, k: (a: A) -> T, use: (r: T) -> i64) -> i64 { use(k(a)) }
+fn bad() -> i64 { let s = Str.from_i64(1); let n = g($F, $F, $L, fn(f: $F) => f, fn(r: $F) => r(1)); Str.drop(s); n }
+//// ok ok same
+fn g(ghost T: Type, x: T, k: (x: T) -> T, use: (r: T) -> i64) -> i64 { use(k(x)) }
+fn good() -> i64 { g($F, fn(n: i64) => n, fn(f: $F) => f, fn(r: $F) => r(1)) }
+//// refused package
+type P : Type(1) { p(ghost T: Type, k: (f: $F) -> T, use: (r: T) -> i64) }
+fn g(p: P) -> i64 { match p { p(T, k, use) => { let s = Str.from_i64(1); let r: T = k($L); Str.drop(s); use(r) } } }
+fn bad() -> i64 { g(P.p($F, fn(f: $F) => f, fn(r: $F) => r(1))) }
+//// refused rec dict
+type K(T: Type) { k(f: (f: $F) -> T) }
+fn g(ghost T: Type, k: K(T), use: (r: T) -> i64) -> i64 { match k { k(h) => { let s = Str.from_i64(1); let r: T = h($L); Str.drop(s); use(r) } } }
+fn bad() -> i64 { g($F, K.k($F, fn(f: $F) => f), fn(r: $F) => r(1)) }
+//// refused result fn
+fn g(ghost T: Type, mk: (n: i64) -> ((f: $F) -> T), use: (r: T) -> i64) -> i64 { let s = Str.from_i64(1); let r: T = mk(0)($L); Str.drop(s); use(r) }
+fn bad() -> i64 { g($F, fn(n: i64) => fn(f: $F) => f, fn(r: $F) => r(1)) }
+//// refused two vars
+fn g(ghost A: Type, ghost T: Type, ghost h: Eq(Type, A, T), k: (f: $F) -> A, use: (r: T) -> i64) -> i64 { let s = Str.from_i64(1); let r: T = Eq.elim(Type, A, T, fn(X: Type, e: Eq(Type, A, X)) => X, h, k($L)); Str.drop(s); use(r) }
+fn bad() -> i64 { g($F, $F, refl(Type, $F), fn(f: $F) => f, fn(r: $F) => r(1)) }
+//// refused with default
+type Opt(T: Type) { no, yes(x: T) }
+fn g(ghost T: Type, k: Opt((f: $F) -> T), use: (r: T) -> i64) -> i64 { match k { no => 0, yes(k) => { let s = Str.from_i64(1); let r: T = k($L); Str.drop(s); use(r) } } }
+fn bad() -> i64 { g($F, Opt.yes((f: $F) -> $F, fn(f: $F) => f), fn(r: $F) => r(1)) }
+//// refused decr
+fn A(n: i64) -> Type decreases n { match i64.lt(0, n) { false => i64, true => $F } }
+fn keep(ghost T: Type, k: (f: $F) -> T, use: (x: T) -> i64) -> i64 { let s = Str.from_i64(1); let r = k($L); Str.drop(s); use(r) }
+fn a(ghost n: i64, k: (f: $F) -> A(n), use: (x: A(n)) -> i64) -> i64 { keep(A(n), k, use) }
+//// refused mutfn
+rec {
+  fn A(n: i64) -> Type decreases n { match i64.lt(0, n) { false => i64, true => B(n - 1) } }
+  fn B(n: i64) -> Type decreases n { match i64.lt(0, n) { false => $F, true => A(n - 1) } }
+}
+fn keep(ghost T: Type, k: (f: $F) -> T, use: (x: T) -> i64) -> i64 { let s = Str.from_i64(1); let r = k($L); Str.drop(s); use(r) }
+fn a(ghost n: i64, k: (f: $F) -> A(n), use: (x: A(n)) -> i64) -> i64 { keep(A(n), k, use) }
+fn b(ghost n: i64, k: (f: $F) -> B(n), use: (x: B(n)) -> i64) -> i64 { keep(B(n), k, use) }
+//// ok mutok
+rec {
+  fn A(n: i64) -> Type decreases n { match i64.lt(0, n) { false => i64, true => B(n - 1) } }
+  fn B(n: i64) -> Type decreases n { match i64.lt(0, n) { false => Bool, true => A(n - 1) } }
+}
+fn keep(ghost T: Type, k: (f: $F) -> T, use: (x: T) -> i64) -> i64 { let s = Str.from_i64(1); let r = k($L); Str.drop(s); use(r) }
+fn a(ghost n: i64, k: (f: $F) -> A(n), use: (x: A(n)) -> i64) -> i64 { keep(A(n), k, use) }
+//// ok mutok1
+fn A(n: i64) -> Type decreases n { match i64.lt(0, n) { false => i64, true => A(n - 1) } }
+fn keep(ghost T: Type, k: (f: $F) -> T, use: (x: T) -> i64) -> i64 { let s = Str.from_i64(1); let r = k($L); Str.drop(s); use(r) }
+fn a(ghost n: i64, k: (f: $F) -> A(n), use: (x: A(n)) -> i64) -> i64 { keep(A(n), k, use) }
+//// refused: alone partial
+fn g(k: (a: Str, n: i64) -> i64, s: Str) -> i64 { let f = k(s); f(1) }
+fn h(a: Str, n: i64) -> i64 { let m = Str.len(a); Str.drop(a); m + n }
+fn i(s: Str) -> i64 { let f = h(s); f(1) }
+//// ok the same with all arguments
+fn g(k: (a: Str, n: i64) -> i64, s: Str) -> i64 { k(s, 1) }
+fn h(a: Str, n: i64) -> i64 { let m = Str.len(a); Str.drop(a); m + n }
+fn i(s: Str) -> i64 { h(s, 1) }
+//// refused: alone var alias
+fn F() -> Type { $F }
+fn g(k: (ref a: Str) -> F(), s: Str) -> i64 { let f = k(s); Str.drop(s); f(1) }
+fn h(ref s: Str, n: i64) -> i64 { Str.len(s) + n }
+fn bad(s: Str) -> i64 { g(h, s) }
+//// refused: alone var r
+fn g(k: (ghost R: Type, a: Str) -> R, s: Str) -> i64 { let f: $F = k($F, s); f(1) }
+//// ok the same with a number
+fn g(k: (ghost R: Type, a: Str) -> R, s: Str) -> i64 { let f: i64 = k(i64, s); f }
+
+#### Groups and recursion
+type N { z, s(n: N) }
+type Two(A: Type, B: Type) { two(a: A, b: B) }
+//// refused the one that does it is called by the other
+rec {
+  fn a(ghost T: Type, n: i64, k: (f: $F) -> T, use: (x: T) -> i64) -> i64 decreases n { if n <= 0 { 0 } else { b(T, n - 1, k, use) } }
+  fn b(ghost U: Type, n: i64, k: (f: $F) -> U, use: (x: U) -> i64) -> i64 decreases n { if n <= 0 { $<k($L); U; use(r)>$ } else { a(U, n - 1, k, use) } }
+}
+fn run() -> i64 { a($F, 1, fn(f: $F) => f, $U) }
+//// ok the same with a number
+rec {
+  fn a(ghost T: Type, n: i64, k: (f: $F) -> T, use: (x: T) -> i64) -> i64 decreases n { if n <= 0 { 0 } else { b(T, n - 1, k, use) } }
+  fn b(ghost U: Type, n: i64, k: (f: $F) -> U, use: (x: U) -> i64) -> i64 decreases n { if n <= 0 { $<k($L); U; use(r)>$ } else { a(U, n - 1, k, use) } }
+}
+fn run() -> i64 { a(i64, 1, fn(f: $F) => f(1), fn(x: i64) => x) }
+//// refused a member gives another one a function
+rec {
+  fn a(n: i64) -> i64 decreases n { if n <= 0 { 0 } else { b($F, n - 1, fn(f: $F) => f, $U) } }
+  fn b(ghost U: Type, n: i64, k: (f: $F) -> U, use: (x: U) -> i64) -> i64 decreases n { if n <= 0 { $<k($L); U; use(r)>$ } else { a(n - 1) } }
+}
+//// refused a function that calls itself with another type
+fn g(ghost T: Type, n: N, k: (f: $F) -> T, use: (x: T) -> i64) -> i64 { match n { z => $<k($L); T; use(r)>$, s(m) => g($F, m, fn(f: $F) => f, $U) } }
+//// refused one that calls itself with a type around its own
+fn g(ghost T: Type, n: N, k: (f: $F) -> T, use: (x: T) -> i64) -> i64 {
+  match n { z => $<k($L); T; use(r)>$, s(m) => g(Two(T, T), m, fn(f: $F) => Two.two(T, T, k(f), k(f)), fn(x: Two(T, T)) => match x { two(a, b) => use(b) }) } }
+fn run() -> i64 { g($F, N.s(N.z), fn(f: $F) => f, $U) }
+//// ok the same with a number
+fn g(ghost T: Type, n: N, k: (f: $F) -> T, use: (x: T) -> i64) -> i64 {
+  match n { z => $<k($L); T; use(r)>$, s(m) => g(Two(T, T), m, fn(f: $F) => Two.two(T, T, k(f), k(f)), fn(x: Two(T, T)) => match x { two(a, b) => use(b) }) } }
+fn run() -> i64 { g(i64, N.s(N.z), fn(f: $F) => f(1), fn(x: i64) => x) }
+//// refused two parameters that change places
+fn g(ghost A: Type, ghost B: Type, n: N, k: (f: $F) -> A, j: (f: $F) -> B, use: (x: A) -> i64, see: (x: B) -> i64) -> i64 {
+  match n { z => $<k($L); A; use(r)>$, s(m) => g(B, A, m, j, k, see, use) } }
+fn run() -> i64 { g(i64, $F, N.s(N.z), fn(f: $F) => f(1), fn(f: $F) => f, fn(x: i64) => x, $U) }
+//// refused a generic function that is handed on as a value
+fn leak(ghost T: Type, k: (f: $F) -> T, use: (x: T) -> i64) -> i64 $<k($L); T; use(r)>$
+fn ask(h: (ghost T: Type, k: (f: $F) -> T, use: (x: T) -> i64) -> i64) -> i64 { h($F, fn(f: $F) => f, $U) }
+fn run() -> i64 { ask(leak) }
+//// ok a lambda around it that says the type
+fn leak(ghost T: Type, k: (f: $F) -> T, use: (x: T) -> i64) -> i64 $<k($L); T; use(r)>$
+fn ask(h: (k: (f: $F) -> i64, use: (x: i64) -> i64) -> i64) -> i64 { h(fn(f: $F) => f(1), fn(x: i64) => x) }
+fn run() -> i64 { ask(leak(i64)) }
+//// ok its name in a proof
+fn leak(ghost T: Type, k: (f: $F) -> T, use: (x: T) -> i64) -> i64 $<k($L); T; use(r)>$
+fn same(ghost k: (f: $F) -> $F, ghost use: (x: $F) -> i64) -> Eq(i64, leak($F, k, use), leak($F, k, use)) { refl(i64, leak($F, k, use)) }
+
+#### Types that are computed from values
+//// refused a type in a box, of a kind that is a parameter
+type Box(K: Type(1)) : Type(1) { box(x: K) }
+fn open(b: Box(Type)) -> Type { match b { box(x) => x } }
+fn keep(ghost K: Type(1), ghost x: K, ghost f: (k: K) -> Type, k: (g: $F) -> f(x), use: (x: f(x)) -> i64) -> i64 { let s = Str.from_i64(1); let r = k($L); Str.drop(s); use(r) }
+fn bad() -> i64 { keep(Box(Type), Box.box(Type, $F), open, fn(f: $F) => f, fn(f: $F) => f(1)) }
+//// refused a code for a type
+type Code { num, fn1 }
+fn El(c: Code) -> Type { match c { num => i64, fn1 => $F } }
+fn keep(ghost c: Code, k: (f: $F) -> El(c), use: (x: El(c)) -> i64) -> i64 { let s = Str.from_i64(1); let r = k($L); Str.drop(s); use(r) }
+fn bad() -> i64 { keep(Code.fn1, fn(f: $F) => f, fn(f: $F) => f(1)) }
+//// refused a code, with a function that says its type
+type Code { num, fn1 }
+fn El(c: Code) -> Type { match c { num => i64, fn1 => $F } }
+fn keep(ghost D: (c: Code) -> Type, ghost c: Code, k: (f: $F) -> D(c), use: (x: D(c)) -> i64) -> i64 { let s = Str.from_i64(1); let r = k($L); Str.drop(s); use(r) }
+fn bad() -> i64 { keep(El, Code.fn1, fn(f: $F) => f, fn(f: $F) => f(1)) }

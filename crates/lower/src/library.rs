@@ -229,6 +229,7 @@ impl Lowerer<'_> {
             compile: false,
             decreases: None,
             ends: vow_core::Ends::Unsaid,
+            assumes: Vec::new(),
             constant: false,
             member: None,
             span: f.span,

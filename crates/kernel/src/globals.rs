@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use vow_core::builtins::{HANDLES, SEQUENCES};
 use vow_core::later::{brings, Later};
-use vow_core::{Arith, DataDecl, Decl, Name, TermRef};
+use vow_core::{Arith, DataDecl, Decl, Name, NoFunction, TermRef};
 
 use crate::ends::Group;
 use crate::sought::Sought;
@@ -148,9 +148,12 @@ struct Constants {
     parts: Cell<u32>,
     /// Which parameters of a function are proofs that two truth values are equal (auto.rs). It takes no steps to find out.
     proofs: RefCell<HashMap<Name, Rc<[bool]>, Fast>>,
-    /// Whether a value of a data type may have a function in it, whatever its arguments are (hidden.rs).
-    functions: RefCell<HashMap<Name, bool, Fast>>,
+    /// Whether a type is without a function if its arguments are, by the name of the type or type function (hidden.rs).
+    free: RefCell<Free>,
 }
+
+/// What is known of types, and which of it was found since the first of those that are not finished.
+type Free = (HashMap<(Name, NoFunction), bool, Fast>, Vec<(Name, NoFunction)>);
 
 impl Clone for Constants {
     fn clone(&self) -> Self {
@@ -284,13 +287,28 @@ impl Globals {
         found
     }
 
-    /// Whether a value of the data type `name` may have a function in it, as `find` says the first time.
-    pub fn has_functions(&self, name: &Name, find: impl FnOnce() -> bool) -> bool {
-        if let Some(known) = self.constants.functions.borrow().get(name) {
+    /// Whether the type or type function `name` is without a function if its arguments are, as `find` says the first time. What needs itself,
+    /// also by way of others, holds if it does when that is taken to hold.
+    pub fn holds(&self, name: &Name, what: NoFunction, find: impl FnOnce() -> bool) -> bool {
+        let (key, free) = ((name.clone(), what), &self.constants.free);
+        if let Some(known) = free.borrow().0.get(&key) {
             return *known;
         }
+        let before = {
+            let (known, taken) = &mut *free.borrow_mut();
+            known.insert(key.clone(), true);
+            taken.push(key.clone());
+            taken.len() - 1
+        };
         let found = find();
-        self.constants.functions.borrow_mut().insert(name.clone(), found);
+        let (known, taken) = &mut *free.borrow_mut();
+        if !found {
+            // What was found to hold since then may hold only if this does.
+            taken.drain(before..).for_each(|k| _ = known.remove(&k));
+            known.insert(key, false);
+        } else if before == 0 {
+            taken.clear();
+        }
         found
     }
 

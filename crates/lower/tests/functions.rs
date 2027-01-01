@@ -375,35 +375,48 @@ proc main() -> i64 {{ f("abc") }}
     check_files(&[&back("(x: i64) -> i64", "same((x: i64) -> i64, fn(x: i64) => x + 1)")]).expect("accepted");
 }
 
-/// Code that is generic over `T` cannot see that a `T` keeps a function. The message names the type that is given, what it is given
-/// for, and what to write instead.
+/// Code that is generic over `T` cannot see that a `T` keeps a function. The message names the type that is given, as its caller writes it,
+/// the call in the generic code because of which it may have none, and what to write instead.
 #[test]
 fn a_type_that_hides_a_function_is_named() {
-    let keep = "fn keep(ghost T: Type, k: (f: (n: i64) -> i64) -> T, use: (x: T) -> i64) -> i64 { use(k(fn(n) => n + 1)) }";
-    let lent = "fn lent(ghost T: Type, s: Str, k: (s: Str) -> T, use: (x: T) -> i64) -> i64 { use(k(s)) }";
-    let told = "fn told(ghost T: Type, ghost h: Eq(Type, T, (n: i64) -> i64)) -> i64 { 0 }";
+    let keep = "fn keep(ghost T: Type, k: (f: (n: i64) -> i64) -> T, use: (x: T) -> i64) -> i64 {\n\
+                let m = Str.from_i64(1); let r = k(fn(n) => n + Str.len(m)); Str.drop(m); use(r) }";
+    let lent = "fn lent(ghost A: Type, s: Str, k: (s: Str) -> A, use: (x: A) -> i64) -> i64 { use(k(s)) }";
+    let f = "(n: i64) -> i64";
     let cases = [
+        (keep, format!("fn f() -> i64 {{ keep({f}, fn(f) => f, fn(f) => f(1)) }}"), "T = i64 -> i64", "a `T` has no function in it", "k(fn(n) => n + Str.len(m))"),
+        (lent, format!("fn f() -> i64 {{ lent({f}, \"a\", fn(s) => {{ Str.drop(s); fn(n) => n }}, fn(f) => f(1)) }}"), "A = i64 -> i64", "`A` is no function type", "k(s)"),
+        // With the names of the caller, those of its caller, and one that is only known by a number.
         (
             keep,
-            "keep((n: i64) -> i64, fn(f) => f, fn(f) => f(1))",
-            "for: k: (i64 -> i64) -> T",
-            "let the function that is given call the other one",
+            format!("type Of(n: i64) {{ of(x: if n == 0 {{ {f} }} else {{ i64 }}) }} fn f(ghost first: i64, ghost second: i64, k: (f: {f}) -> Of(second)) -> i64 {{ keep(Of(second), k, fn(x) => 1) }}"),
+            "T = Of(second)",
+            "a `T` has no function in it",
+            "k(fn(n) => n + Str.len(m))",
         ),
         (
-            lent,
-            "lent((n: i64) -> i64, \"a\", fn(s) => { Str.drop(s); fn(n) => n }, fn(f) => f(1))",
-            "for: k: Str -> T",
-            "let this call give a value that is no function",
+            keep,
+            format!("fn mid(ghost B: Type, k: (f: {f}) -> B) -> i64 {{ keep(B, k, fn(x) => 1) }} fn f() -> i64 {{ mid({f}, fn(f) => f) }}"),
+            "B = i64 -> i64",
+            "a `B` has no function in it",
+            "keep(B",
         ),
-        (told, "told((n: i64) -> i64, refl(Type, (n: i64) -> i64))", "for: h: ", "leave out the equation"),
     ];
-    for (code, call, place, hint) in cases {
-        let p = format!("{code}\nfn f() -> i64 {{ {call} }}\nproc main() -> i64 {{ f() }}\n");
+    for (code, more, given, without, because) in cases {
+        let p = format!("{code}\n{more}\nproc main() -> i64 {{ 0 }}\n");
         let refused = check_files(&[&p]).err().unwrap_or_else(|| panic!("accepted: {p}"));
         let d = refused.iter().find(|d| d.code == "E2509").unwrap_or_else(|| panic!("{refused:#?}"));
-        assert_eq!(d.notes[0], "given: T = i64 -> i64", "{d:#?}");
-        assert!(d.notes[1].starts_with(place) && d.notes[2].starts_with(&format!("hint: {hint}")), "{d:#?}");
+        assert!(d.message.contains(without), "{d:#?}");
+        assert_eq!(d.notes[0], format!("given: {given}"), "{d:#?}");
+        // The place is that of the argument, by which one finds the call.
+        let at = d.notes[1].strip_prefix("because: the call at ").and_then(|n| n.split_once("..")).unwrap_or_else(|| panic!("{d:#?}"));
+        let at: usize = at.0.parse().unwrap_or_else(|_| panic!("{d:#?}"));
+        assert!(because.contains(p[at..].split([',', ')']).next().expect("something")), "{}: {d:#?}", &p[at..]);
+        assert!(d.notes[2].starts_with("hint: give a type without a function"), "{d:#?}");
     }
-    check_files(&[&format!("{keep}\nfn f() -> i64 {{ keep(i64, fn(f) => f(1), fn(x) => x) }}\nproc main() -> i64 {{ f() }}\n")])
-        .expect("accepted");
+    let right = format!("{keep}\nfn f() -> i64 {{ keep(i64, fn(f) => f(1), fn(x) => x) }}\nproc main() -> i64 {{ f() }}\n");
+    check_files(&[&right]).expect("accepted");
+    let value = format!("{keep}\nfn ask(h: (ghost T: Type, k: (f: {f}) -> T, use: (x: T) -> i64) -> i64) -> i64 {{ 1 }}\nfn f() -> i64 {{ ask(keep) }}\nproc main() -> i64 {{ 0 }}\n");
+    let refused = check_files(&[&value]).err().expect("refused");
+    assert!(refused[0].message.ends_with("so it is no function for all types"), "{refused:#?}");
 }

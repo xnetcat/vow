@@ -921,6 +921,7 @@ impl<'a> Resolver<'a> {
             params: core_params,
             ret,
             lends,
+            assumes: Vec::new(),
             body,
             export,
             compile,

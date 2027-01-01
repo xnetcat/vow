@@ -66,7 +66,7 @@ mod value;
 mod wide;
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use vow_core::builtins::*;
@@ -115,6 +115,8 @@ pub struct Env {
     finds: Option<look::Finds>,
     /// Set by [`Env::with_ownership_aside`]: what the ownership checker said, instead of a refusal.
     ownership: Option<Rc<RefCell<Vec<Diag>>>>,
+    /// What the bodies assume that were checked and are not declared yet (hidden.rs).
+    claims: RefCell<HashMap<Name, Vec<hidden::Claim>>>,
 }
 
 impl Default for Env {
@@ -406,6 +408,7 @@ impl Env {
             watch: None,
             finds: None,
             ownership: None,
+            claims: RefCell::default(),
         }
     }
 
@@ -902,6 +905,7 @@ impl Env {
         ck.in_constant = f.constant;
         ck.again = how.again;
         ck.checking = Some(f.name.clone());
+        ck.params = f.params.len();
         ck.states = !is_proc && matches!(**ret, Val::Eq(..));
         ck.passing.known = alive;
         ck.passing.shown = self.watch.as_ref().map(|_| Vec::new());
@@ -931,6 +935,7 @@ impl Env {
                 if let (Some(all), Some(aside)) = (&self.ownership, &ck.aside) {
                     all.borrow_mut().append(&mut aside.borrow_mut());
                 }
+                self.claims.borrow_mut().insert(f.name.clone(), ck.claims);
                 Ok((body, ck.passing.taken))
             }
             _ => Err(failed(ck.diags, f.span)),
@@ -1051,7 +1056,8 @@ impl Env {
         let lemma = elab.has_unfold().then(|| unfold_name(&f.name));
         self.check_ownership(&elab)?;
         self.check_compile(&elab)?;
-        let elab = self.settled(elab, &ends::Group::default())?;
+        let mut elab = self.settled(elab, &ends::Group::default())?;
+        self.settle_assumed(std::slice::from_mut(&mut elab))?;
         let rc = Rc::new(Decl::Fn(elab.clone()));
         self.within_budget(f.span)?;
         if let Some(lemma) = lemma {
@@ -1215,6 +1221,7 @@ impl Env {
         if !diags.is_empty() {
             return Err(known_after(r, once(diags)));
         }
+        self.settle_assumed(&mut members).map_err(|ds| known_after(r, once(ds)))?;
         let mut lemmas = Vec::new();
         for elab in members.iter().filter(|f| f.has_unfold()) {
             lemmas.push(self.on_own_budget(elab.span, |env| env.lemma_type(elab))?);

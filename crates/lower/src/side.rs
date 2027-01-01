@@ -401,6 +401,7 @@ impl Lowerer<'_> {
         let args: Vec<TermRef> = args.into_iter().cloned().collect();
         let field = |(i, f): (usize, &vow_core::Param)| vow_core::Param { ty: subst_params(&f.ty, &args, i as u32), ..f.clone() };
         Some(Shape::Data(Box::new(FnDecl {
+            assumes: Vec::new(),
             kind: FnKind::Total,
             // Two types can have the same text.
             name: format!("{} {}", pretty(t, &[]), key(t)).as_str().into(),

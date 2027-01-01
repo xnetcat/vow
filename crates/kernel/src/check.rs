@@ -16,6 +16,7 @@ use crate::bound::Deep;
 use crate::codes::*;
 use crate::ends::from_above;
 use crate::globals::{data_decl, Global, Globals, Kind};
+use crate::hidden::Claim;
 use crate::instances::{by_instance, calls_member, is_member_name, Laws, Members, Ready};
 use crate::laws::{extended, told, under_laws, Law, Of, Param, Tried, GOAL_FALSE};
 use crate::passing::{is_try, Passing};
@@ -195,9 +196,6 @@ pub(crate) struct Ctx {
     pub functions: Vec<usize>,
     /// The functions among the variables of a `let` that borrow what is around them, ascending (returned.rs).
     pub borrowing: Vec<usize>,
-    /// The types, and the functions that give types, among the variables that were read from a field or that a proc gave, ascending
-    /// (hidden.rs).
-    pub types: Vec<usize>,
     /// The sums that were tested in front of a statement around this place (ran.rs).
     pub ran: Vec<Ran>,
 }
@@ -234,9 +232,6 @@ impl Ctx {
         while self.borrowing.last().is_some_and(|l| *l >= self.depth()) {
             self.borrowing.pop();
         }
-        while self.types.last().is_some_and(|l| *l >= self.depth()) {
-            self.types.pop();
-        }
     }
 
     /// Takes the innermost `n` variables out.
@@ -250,7 +245,6 @@ impl Ctx {
             lets: self.lets.split_off(at),
             functions: self.functions.split_off(self.functions.partition_point(|l| *l < at)),
             borrowing: self.borrowing.split_off(self.borrowing.partition_point(|l| *l < at)),
-            types: self.types.split_off(self.types.partition_point(|l| *l < at)),
             ran: Vec::new(),
         }
     }
@@ -264,7 +258,6 @@ impl Ctx {
         self.lets.append(&mut other.lets);
         self.functions.append(&mut other.functions);
         self.borrowing.append(&mut other.borrowing);
-        self.types.append(&mut other.types);
     }
 }
 
@@ -350,6 +343,9 @@ pub(crate) struct Checker<'g> {
     pub(crate) told: Option<Rc<Told>>,
     /// See `Env::with_ownership_aside`.
     pub(crate) aside: Option<Rc<RefCell<Vec<Diag>>>>,
+    /// How many of the variables in scope are parameters of the declaration, and what its body assumes of these (hidden.rs).
+    pub(crate) params: usize,
+    pub(crate) claims: Vec<Claim>,
     /// The types in scope that can be facts, as terms.
     pub(crate) quoted: RefCell<Quoted>,
 }
@@ -451,6 +447,8 @@ impl<'g> Checker<'g> {
             told: None,
             checking: None,
             aside: None,
+            params: 0,
+            claims: Vec::new(),
             laws: Laws::default(),
             converted: Vec::new(),
             quoted: RefCell::default(),
@@ -1211,7 +1209,10 @@ impl<'g> Checker<'g> {
         let mut view = false;
         let mut borrowing: Vec<Span> = Vec::new();
         let mut owned: Vec<Given> = Vec::new();
-        let whole = fty.clone();
+        let assumed = match head {
+            Term::Global { name, .. } if mode == Mode::Runtime => self.assumed(name),
+            _ => Vec::new(),
+        };
         let mut vals: Vec<(V, Span)> = Vec::new();
         let mut passed: Vec<Passed> = Vec::new();
         let n = args.len();
@@ -1268,7 +1269,8 @@ impl<'g> Checker<'g> {
                     // A codomain that ignores the argument does not need its value; this
                     // keeps long operator chains linear instead of quadratic.
                     let needed = rec.as_ref().is_some_and(|(_, (arity, _))| rec_args.len() < *arity);
-                    let av = if needed || members.are_about(i) || has_var(&c.body, 0) { self.eval(ctx, &ae) } else { vbad() };
+                    let asked = assumed.iter().any(|a| a.0 as usize == i);
+                    let av = if needed || asked || members.are_about(i) || has_var(&c.body, 0) { self.eval(ctx, &ae) } else { vbad() };
                     members.are_for(i, &av);
                     if needed {
                         rec_args.push(av.clone());
@@ -1326,8 +1328,10 @@ impl<'g> Checker<'g> {
         if mode == Mode::Runtime {
             self.projection_ok(ctx, head, nargs, &fty, t.span(), pos)?;
             self.no_function_keeps(ctx, head, nargs, &owned, &fty);
-            self.no_result_keeps(ctx, (head, nargs), &borrowing, &fty);
-            self.call_hides(ctx, &whole, &vals, t.span());
+            self.no_result_keeps(ctx, &borrowing, &fty);
+            if let (Term::Global { name, .. }, false) = (head, assumed.is_empty()) {
+                self.discharge(ctx, name, &assumed, &vals, t.span());
+            }
         }
         let fty = self.proc_call(ctx, t, head, nargs, fty, (mode, pos))?;
         Ok((fe, fty))
@@ -1458,9 +1462,6 @@ impl<'g> Checker<'g> {
         if mode == Mode::Runtime && m == Mult::Many && borrows_around(ctx, val) {
             ctx.borrowing.push(ctx.depth());
         }
-        if opaque && self.is_of_types(ctx, &tv) {
-            ctx.types.push(ctx.depth());
-        }
         ctx.push(name.clone(), m, tv, vv, true);
         // What follows is a statement of its own.
         let statement = self.statement.take();
@@ -1510,9 +1511,6 @@ impl<'g> Checker<'g> {
         let dgoal = self.ev.apply(&self.ev.apply(&pv, lv.clone()), refl);
         let de = self.check(ctx, base, &dgoal, mode, Pos::Other)?;
         let rty = self.ev.apply(&self.ev.apply(&pv, rv.clone()), hv);
-        if mode == Mode::Runtime {
-            self.elim_hides(ctx, &pv, [&lv, &rv], [&dgoal, &rty], span);
-        }
         let e = mk(Term::EqElim { ty: te, lhs: le, rhs: re, motive: pe, proof: he, base: de, span });
         Ok((e, rty))
     }
@@ -1826,9 +1824,6 @@ impl<'g> Checker<'g> {
             if matches!(*fty, Val::Pi(..)) {
                 ctx.functions.push(ctx.depth());
             }
-            if self.is_of_types(ctx, &fty) {
-                ctx.types.push(ctx.depth());
-            }
             ctx.push_var(x.clone(), mult, fty);
             fenv.push(v);
             mults.push(mult);
@@ -1851,19 +1846,10 @@ impl<'g> Checker<'g> {
         Arm { ctor: arm.ctor.clone(), binders, mults, body, span: arm.span }
     }
 
-    /// Rule 9 for the fields that an arm binds (hidden.rs).
-    fn arm_hides(&mut self, ctx: &Ctx, m: &MatchInfo, ci: usize, arm: &Arm, mode: Mode) {
-        if mode == Mode::Runtime && !m.args.is_empty() {
-            let tys: Vec<TermRef> = m.decl.ctors[ci].fields.iter().map(|f| f.ty.clone()).collect();
-            self.fields_hide(ctx, m.args, &tys, arm.span);
-        }
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn arm(&mut self, ctx: &mut Ctx, m: &MatchInfo, motive: &Clo, ci: usize, arm: &Arm, mode: Mode, pos: Pos) -> R<Arm> {
         let base = ctx.depth();
         let (cval, mults, like) = self.open_arm(ctx, m, ci, arm)?;
-        self.arm_hides(ctx, m, ci, arm, mode);
         let cgoal = self.ev.inst(motive, cval);
         let r = self.apart(|me| me.check(ctx, &arm.body, &cgoal, mode, pos));
         ctx.pop(ctx.depth() - base);
@@ -1875,7 +1861,6 @@ impl<'g> Checker<'g> {
     fn infer_arm(&mut self, ctx: &mut Ctx, m: &MatchInfo, ci: usize, arm: &Arm, mode: Mode, pos: Pos) -> R<(Arm, TermRef)> {
         let base = ctx.depth();
         let (_, mults, like) = self.open_arm(ctx, m, ci, arm)?;
-        self.arm_hides(ctx, m, ci, arm, mode);
         let k = ctx.depth() - base;
         let r = self.apart(|me| me.infer(ctx, &arm.body, mode, pos));
         let r = r.and_then(|(e, ty)| Ok((e, self.quote_outside(ctx, &ty, k, arm.body.span())?)));
@@ -1964,7 +1949,6 @@ impl<'g> Checker<'g> {
         };
         let found = RefCell::new(found);
         let frame = Rc::new(LoopFrame { outer_env: self.ev.capture(&ctx.env), tys, mults, names, ret: rv.clone(), gives, measure, found });
-        self.round_hides(ctx, &frame.outer_env, &frame.tys, &init_env[ctx.depth()..], *span);
         self.loops.push(frame.clone());
         let r = self.apart(|me| me.check(&mut inner, body, &rv, mode, Pos::LoopTail));
         self.loops.pop();
@@ -2070,7 +2054,6 @@ impl<'g> Checker<'g> {
                     passed.push((how, ae.clone(), g, frame.names.get(out.len()).cloned().unwrap_or_else(|| "_".into())));
                     out.push(ae);
                 }
-                self.round_hides(ctx, &frame.outer_env, &frame.tys, &env[frame.outer_env.len()..], *span);
                 let laws = self.next_round(ctx, &frame, &env, *span)?;
                 let first = self.read_first(ctx, &passed, *span)?;
                 let next = bind_before(&out, &first, *span, &|args, _| mk(Term::Continue { args, span: *span }));

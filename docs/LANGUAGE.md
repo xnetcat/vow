@@ -21,7 +21,7 @@ own document:
 | [`FFI.md`](FFI.md) | calling C: libraries of the system, structs, handles, calls back, Objective-C; libraries for C, Rust, Python and Swift |
 | [`UI.md`](UI.md) | interfaces from controls, and tests of them |
 | [`TERMINAL.md`](TERMINAL.md) | starting programs, questions of a script, programs that fill the terminal |
-| [`internals/`](internals/) | how threads share the runtime, the vector pass, the Wasm emitter, speed of the library |
+| [`internals/`](internals/) | how threads share the runtime, the vector pass, the Wasm emitter, speed of the library, functions behind type variables |
 
 The declarations of the builtins and `std/std.vow` are listed at the [end](#reference-every-operator-builtin-and-form).
 
@@ -2178,52 +2178,58 @@ positions are ignored. Evaluation order is left to right.
    if its type may still become a function type, as `if b { (a: i64) -> i64 } else { i64 }` with an unknown `b`, or if
    it is that of a proc that returns one.
 
-   Generic code does not see that its `T` is a function type, or that a `T` has a function in it. So this is asked where `T` gets
-   such a type. That is `E2509` if one of the types that the generic code sees is
+   In generic code the result may be a `T`, and the code does not see that this is a function type, or a type with a function in it. There the call
+   is accepted, and the declaration is right only for a `T` without a function: where it is called with another one is `E2509`. This is so for a `T`
+   that is the result, or a part of the type of the result, of
 
-   - a function that takes something linear or borrowed and returns `T`, as `(a: Str) -> T`, where `T` gets a function type;
-   - a function that is given a function, or something with one in it, and returns `T` or a type with `T` in it, as
-     `(f: (n: i64) -> i64) -> T`;
-   - one that returns an `R` that each call chooses, and gets one of these two things and a function that takes a `T`, as
-     `(ghost R: Type, a: Str, then: (x: T) -> R) -> R`;
-   - something that says which type `T` is: an equation such as `Eq(Type, T, i64)`, ghost or not, or `T` as the argument of a
-     type function that is not known or does not unfold, as in `P(T)` with a parameter `P: (A: Type) -> Type`.
+   - a call that is given a function which borrows: no function may be in the type given for `T`;
+   - a call that is given something linear or borrowed, of a function that is not known, as the parameter `k: (a: Str) -> T`: the type given for `T`
+     may be no function type.
 
-   These types are those of the other parameters and of the result of the function that is called, also where they stand inside
-   another type or in a field, a ghost one too, of a data type that gets `T`. An interface (5.10) is a parameter like any other. The same is asked where a constructor, a
-   loop variable or the motive of an `Eq.elim` gets a type, and for the fields of a value that is matched, without the last
-   point for these fields and the motive. A type that was read from a field, or that a proc gave, may always be a function type.
+   If a caller gives its own `T`, the same holds for that one. A generic function that makes no such call takes every type, and so does
+   every one that is only used in proofs. Two things are refused in the generic code itself: such a call whose result has a type that is no
+   parameter of the declaration (one that a lambda takes, that was read from a field, or the variable of a loop), and the name of such a
+   declaration as an argument for a function that takes all types.
 
-   A `vec.fold` that collects a function is accepted over a `Vec(i64)`, whose elements may be copied, and refused over a `Vec(Str)`,
-   whose elements the step borrows. No such call can be built (`E3003`, `E3004`), so only proofs can meet this rule. Let the call give a
-   value that is no function, and write the function that uses it after the call; or write the generic code once more
-   for the function type itself, where it is checked with what it knows.
+   `k` below could give back the lambda, which borrows `s`, and `use` would call it after `s` was freed:
 
    ```vow-error
    // expect: E2509
-   fn twice(ghost U: Type, a: Str, f: (a: Str) -> U, k: (u: U) -> i64) -> i64 { k(f(a)) }
-   fn bad(s: Str) -> i64 {
-     twice((ref b: Str) -> Str, s, Str.concat, fn(g) => 0)
+   fn keep(ghost T: Type, k: (f: (n: i64) -> i64) -> T, use: (x: T) -> i64) -> i64 {
+     let s = Str.from_i64(1);
+     let r = k(fn(n) => Str.len(s) + n);
+     Str.drop(s);
+     use(r)
    }
-   proc main() -> i64 { 0 }
-   ```
-
-   Here `keep` could call `k` with a lambda that borrows a text, free the text, and call what it got:
-
-   ```vow-error
-   // expect: E2509
-   fn keep(ghost T: Type, k: (f: (n: i64) -> i64) -> T, use: (x: T) -> i64) -> i64 { use(k(fn(n) => n + 1)) }
    fn bad() -> i64 { keep((n: i64) -> i64, fn(f) => f, fn(f) => f(1)) }
    proc main() -> i64 { 0 }
    ```
 
-   With a number for `T` the same `keep` is accepted:
+   Let the function that is given call the other one, and return what comes out:
 
    ```vow
-   fn keep(ghost T: Type, k: (f: (n: i64) -> i64) -> T, use: (x: T) -> i64) -> i64 { use(k(fn(n) => n + 1)) }
+   fn keep(ghost T: Type, k: (f: (n: i64) -> i64) -> T, use: (x: T) -> i64) -> i64 {
+     let s = Str.from_i64(1);
+     let r = k(fn(n) => Str.len(s) + n);
+     Str.drop(s);
+     use(r)
+   }
    fn good() -> i64 { keep(i64, fn(f) => f(1), fn(x) => x) }
    proc main() -> i64 { good() - 2 }
    ```
+
+   The second kind of call, where what `f` gives could be a function that waits for more and holds `a`:
+
+   ```vow-error
+   // expect: E2509
+   fn twice(ghost U: Type, a: Str, f: (a: Str) -> U, k: (u: U) -> i64) -> i64 { k(f(a)) }
+   fn bad(s: Str) -> i64 { twice((ref b: Str) -> Str, s, Str.concat, fn(g) => 0) }
+   proc main() -> i64 { 0 }
+   ```
+
+   Or write the code once more for the function type, where it is checked with what it knows. `vec.fold` is such a generic function: what
+   it collects is no function, whatever the vector holds. It may be a data type with a function in it. No program is built from one that collects
+   either (`E3003`, `E3004`). [`internals/hidden.md`](internals/hidden.md) has the exact rule and why it is enough.
 
    A function without a name (a block, the result of another call, a field of a data value) takes no borrowed
    argument, since nothing would say who frees it (`E2509`); a linear one it consumes. Such calls are

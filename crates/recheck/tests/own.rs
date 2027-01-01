@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{read, repo};
+use common::{read, repo, with_functions};
 use vow_core::Diag;
 use vow_kernel::Env;
 use vow_recheck::Rechecker;
@@ -364,7 +364,7 @@ fn services_are_functions_like_others() {
 }
 
 /// Rule 9 where the function type is given for a type variable: the code that uses the result cannot see that it
-/// is a function, so the place that gives the type is refused. `vow check` accepted all of these.
+/// is a function, so the place that gives the type is refused. Code that could not go wrong with a function takes one.
 #[test]
 fn a_type_that_is_given_hides_no_function() {
     let g = "fn len(s: Str) -> i64 { let n = Str.len(s); Str.drop(s); n } \
@@ -386,34 +386,47 @@ fn a_type_that_is_given_hides_no_function() {
         // An alias, a part of the arguments, and a parameter that is generic itself.
         ("E4107", with(&format!("fn f(s: Str) -> i64 {{ let T: Type = {f}; twice(T, s, Str.concat, {h}) }}"))),
         ("E4107", with(&format!("fn f(s: Str) -> i64 {{ let t = twice({f}); t(s, Str.concat, {h}) }}"))),
-        ("E4107", with(&format!("fn f(s: Str, k: (ghost T: Type, s: Str, f: (a: Str) -> T) -> i64) -> i64 {{ k({f}, s, Str.concat) }}"))),
-        ("E4107", with(&format!("fn t(ghost T: Type, f: W(T)) -> i64 {{ 0 }} fn f(n: i64) -> i64 {{ t({f}, Str.concat) }}"))),
-        ("E4107", with(&format!("fn t(ghost P: i64 -> Type, f: (a: Str) -> P(1)) -> i64 {{ 0 }} fn f(n: i64) -> i64 {{ t(fn(n: i64) => {f}, Str.concat) }}"))),
+        ("ok", with(&format!("fn f(s: Str, k: (ghost T: Type, s: Str, f: (a: Str) -> T) -> i64) -> i64 {{ k({f}, s, Str.concat) }}"))),
+        ("E4107", with(&format!("fn f(s: Str, k: (ghost T: Type, s: Str, f: (a: Str) -> T) -> i64) -> i64 {{ k({f}, s, Str.concat) }} \
+                                 fn t(ghost T: Type, s: Str, f: (a: Str) -> T) -> i64 {{ let g = f(s); 0 }} fn b(s: Str) -> i64 {{ f(s, t) }}"))),
+        ("E4107", with(&format!("fn t(ghost T: Type, s: Str, f: W(T)) -> i64 {{ let g = f(s); 0 }} fn f(s: Str) -> i64 {{ t({f}, s, Str.concat) }}"))),
+        ("ok", with(&format!("fn t(ghost T: Type, s: Str, f: W(T)) -> i64 {{ len(s) }} fn f(s: Str) -> i64 {{ t({f}, s, Str.concat) }}"))),
+        ("E4107", with(&format!("fn t(ghost P: i64 -> Type, s: Str, f: (a: Str) -> P(1)) -> i64 {{ let g = f(s); 0 }} \
+                                 fn f(s: Str) -> i64 {{ t(fn(n: i64) => {f}, s, Str.concat) }}"))),
+        ("ok", with(&format!("fn t(ghost P: i64 -> Type, s: Str, f: (a: Str) -> P(1)) -> i64 {{ len(s) }} \
+                              fn f(s: Str) -> i64 {{ t(fn(n: i64) => {f}, s, Str.concat) }}"))),
         ("E4107", with(&format!("fn f(ref s: Str) -> i64 {{ let g = lent({f}, s, fn(ref a: Str) => fn(ref b: Str) => Str.concat(Str.clone(a), b)); 0 }}"))),
         // In a value.
-        ("E4107", with(&format!("fn f(n: i64) -> Maker({f}) {{ Maker.m({f}, Str.concat, {h}) }}"))),
-        ("E4107", with(&format!("fn f(n: i64) -> Some {{ Some.e({f}, Str.concat) }}"))),
+        ("ok", with(&format!("fn f(n: i64) -> Maker({f}) {{ Maker.m({f}, Str.concat, {h}) }}"))),
+        ("E4107", with(&format!("fn t(ghost T: Type, s: Str, x: Maker(T)) -> i64 {{ match x {{ m(f, h) => {{ let g = f(s); h(g) + h(g) }} }} }} \
+                                 fn f(s: Str) -> i64 {{ t({f}, s, Maker.m({f}, Str.concat, {h})) }}"))),
+        ("ok", with(&format!("fn f(n: i64) -> Some {{ Some.e({f}, Str.concat) }}"))),
+        ("E4107", with("fn t(s: Str, x: Some) -> i64 { match x { e(T, f) => { let g = f(s); 0 } } }")),
         ("E4107", with(&format!("fn f(s: Str) -> i64 {{ match runs({f}, {h}) {{ r(run) => run(s, Str.concat) }} }}"))),
-        ("E4107", with(&format!("fn f(s: Str, k: Runs({f})) -> i64 {{ match k {{ r(run) => run(s, Str.concat) }} }}"))),
+        ("ok", with(&format!("fn f(s: Str, k: Runs({f})) -> i64 {{ match k {{ r(run) => run(s, Str.concat) }} }}"))),
         // By an equation of types.
         (
             "E4107",
             with(&format!(
                 "fn f(ghost T: Type, ghost e: Eq(Type, {f}, T), s: Str, h: (x: T) -> i64) -> i64 {{ \
-                 let k: (a: Str) -> T = Eq.elim(Type, {f}, T, fn(X: Type, p: Eq(Type, {f}, X)) => (a: Str) -> X, e, Str.concat); let g = k(s); h(g) + h(g) }}"
+                 let k: (a: Str) -> T = Eq.elim(Type, {f}, T, fn(X: Type, p: Eq(Type, {f}, X)) => (a: Str) -> X, e, Str.concat); let g = k(s); h(g) + h(g) }} \
+                 fn b(s: Str) -> i64 {{ f({f}, refl(Type, {f}), s, {h}) }}"
             )),
         ),
-        // By the variables of a loop, at its start and later.
-        ("E4107", with(&format!("proc f(n: i64) -> i64 {{ loop (ghost T: Type = {f}, f: (a: Str) -> T = Str.concat) -> i64 {{ break(1) }} }}"))),
-        ("E4107", with(&format!("proc f(n: i64) -> i64 {{ loop (ghost T: Type = i64, f: (a: Str) -> T = len) -> i64 {{ if n < 0 {{ break(1) }} else {{ continue({f}, Str.concat) }} }} }}"))),
+        // By the variables of a loop: nobody is asked what they become.
+        ("ok", with(&format!("proc f(n: i64) -> i64 {{ loop (ghost T: Type = {f}, f: (a: Str) -> T = Str.concat) -> i64 {{ break(1) }} }}"))),
+        ("E4107", with(&format!("proc f(n: i64) -> i64 {{ loop (ghost T: Type = {f}, f: (a: Str) -> T = Str.concat) -> i64 {{ let g = f(Str.from_i64(1)); break(1) }} }}"))),
+        ("E4107", with(&format!("proc f(n: i64) -> i64 {{ loop (ghost T: Type = i64, f: (a: Str) -> T = len) -> i64 {{ \
+                                 if n < 0 {{ let g = f(Str.from_i64(1)); break(1) }} else {{ continue({f}, Str.concat) }} }} }}"))),
         // The result of a proc is not a function type to the eye.
         ("E4107", with(&format!("proc f(s: Str, k: proc(a: Str) -> ({f})) -> i64 {{ let g = k(s); 0 }}"))),
-        ("E4107", with(&format!("proc t(ghost T: Type, f: proc(a: Str) -> T) {{ }} proc f() {{ t({f}, proc(a: Str) => fn(ref b: Str) => Str.concat(a, b)); }}"))),
+        ("E4107", with(&format!("proc t(ghost T: Type, f: proc(a: Str) -> T) {{ let g = f(Str.from_i64(1)); }} proc f() {{ t({f}, proc(a: Str) => fn(ref b: Str) => Str.concat(a, b)); }}"))),
         // A type that nothing decides yet, and what is found out about it later.
         ("E4107", with("fn f(c: Bool, s: Str, k: (a: Str) -> Op(c)) -> i64 { let g = k(s); 0 }")),
         ("E4107", with("fn f(n: N, s: Str, k: (a: Str) -> Fam(n)) -> i64 { let g = k(s); 0 }")),
-        ("E4107", with(&format!("fn t(ghost T: Type, n: N, f: (a: Str) -> Pick(T, n)) -> i64 {{ 0 }} fn f(n: N, k: (a: Str) -> Pick({f}, n)) -> i64 {{ t({f}, n, k) }}"))),
-        ("E4107", with(&format!("fn t(ghost T: Type, c: Bool, f: Either(T, c)) -> i64 {{ 0 }} fn f(c: Bool, k: Either({f}, c)) -> i64 {{ t({f}, c, k) }}"))),
+        ("E4107", with(&format!("fn t(ghost T: Type, n: N, s: Str, f: (a: Str) -> Pick(T, n)) -> i64 {{ let g = f(s); 0 }} fn f(n: N, s: Str, k: (a: Str) -> Pick({f}, n)) -> i64 {{ t({f}, n, s, k) }}"))),
+        ("ok", with("fn t(ghost T: Type, n: N, s: Str, f: (a: Str) -> Pick(T, n)) -> i64 { let g = f(s); 0 } fn f(n: N, s: Str, k: (a: Str) -> Pick(i64, n)) -> i64 { t(i64, n, s, k) }")),
+        ("E4107", with(&format!("fn t(ghost T: Type, s: Str, f: Either(T, true)) -> i64 {{ let g = f(s); 0 }} fn f(s: Str, k: Either({f}, true)) -> i64 {{ t({f}, s, k) }}"))),
         // Nothing is hidden: no function type, nothing that is owned, or the function is a part of what is returned.
         ("ok", with("fn f(s: Str) -> i64 { twice(i64, s, len, fn(n: i64) => n) }")),
         ("ok", with("fn f(ghost T: Type, s: Str, k: (a: Str) -> T, h: (x: T) -> i64) -> i64 { twice(T, s, k, h) }")),
@@ -422,8 +435,8 @@ fn a_type_that_is_given_hides_no_function() {
         ("ok", with(&format!("fn t(ghost T: Type, x: T, s: Str, h: (a: Str, x: T) -> i64) -> i64 {{ h(s, x) }} fn f(s: Str, k: {f}) -> i64 {{ t({f}, k, s, fn(a: Str, x: {f}) => len(x(a))) }}")).replace("len(x(a))", "len(a)")),
         ("ok", with(&format!("proc f(n: i64) -> i64 {{ loop (ghost T: Type = {f}, x: T = Str.clone, i: i64 = 0) -> i64 {{ if i < n {{ continue(T, x, i + 1) }} else {{ break(i) }} }} }}"))),
         ("ok", with("fn f(s: Str, k: (a: Str) -> Pick(i64, N.z)) -> i64 { k(s) }")),
-        // A fold that collects a function: over what may be copied, and over what the step borrows.
-        ("ok", with("fn w(ref v: vec.Vec(i64)) -> i64 { vec.fold(i64, (a: i64) -> i64, v, fn(a: i64) => a, fn(acc: (a: i64) -> i64, ref x: i64) => fn(a: i64) => acc(a) + x)(1) }")),
+        // A fold that collects a function: its step borrows an element, which may be a text.
+        ("E4107", with("fn w(ref v: vec.Vec(i64)) -> i64 { vec.fold(i64, (a: i64) -> i64, v, fn(a: i64) => a, fn(acc: (a: i64) -> i64, ref x: i64) => fn(a: i64) => acc(a) + x)(1) }")),
         ("E4107", with("fn w(ref v: vec.Vec(Str)) -> i64 { vec.fold(Str, (a: i64) -> i64, v, fn(a: i64) => a, fn(acc: (a: i64) -> i64, ref x: Str) => fn(a: i64) => acc(a) + 1)(1) }")),
         ("ok", with("fn map(T: Type, U: Type, x: T, f: (x: T) -> U) -> U { f(x) } fn m(n: i64) -> i64 { map(i64, (a: i64) -> i64, n, fn(x: i64) => fn(a: i64) => a + x)(2) }")),
         ("ok", with("proc p() -> fun.Proc(i64, i64) { fun.new(Unit.unit, proc(ref e: Unit, a: i64) => a + 1, fn(e: Unit) => Unit.unit) }")),
@@ -863,6 +876,7 @@ fn a_type_is_another_one_with_other_arguments() {
         type In(T: Type) : Type { in(x: T, n: i64) }
         type Of(n: i64) : Type { end, of(a: A(n), next: Of(n)) }
         type Next(n: i64) : Type { next(a: A(1), b: Of(n + 1)) }
+        type Grow(n: i64) : Type { end, grow(a: A(n), next: Grow(n + 1)) }
         type Two : Type { two(p: A(1), q: A(0)) }
         type Same : Type { same(p: A(1), q: A(1), r: A(2 - 1)) }
         type Far : Type { far(p: A(1), q: In(In(A(0)))) }
@@ -890,8 +904,9 @@ fn a_type_is_another_one_with_other_arguments() {
         ("ok", call("Of(1)")),
         ("E4107", call("Of(0)")),
         ("E4107", call("Next(-1)")),
-        // Nothing is known of the arguments that come second, so `Of(2)` counts as one that may have a function.
         ("E4107", call("Next(1)")),
+        // Another one in each, without an end.
+        ("E4107", call("Grow(1)")),
     ];
     all(&cases.iter().map(|(c, s)| (*c, s.as_str())).collect::<Vec<_>>());
 }
@@ -930,20 +945,6 @@ fn constants_are_only_lent() {
     ];
     let texts: Vec<(&str, String)> = cases.iter().map(|(code, src)| (*code, format!("{HEAD}{src}"))).collect();
     all(&texts.iter().map(|(code, src)| (*code, src.as_str())).collect::<Vec<_>>());
-}
-
-/// What the cases below have in common. `$F` is a function type and `$L` a function that borrows `s`. `$<CALL; TYPE; USE>$` is code that
-/// makes such an `s`, calls something with it, frees it and then uses what came out.
-fn with_functions(src: &str) -> String {
-    let mut s = src.to_string();
-    while let Some(at) = s.find("$<") {
-        let end = at + s[at..].find(">$").expect("ends");
-        let parts: Vec<&str> = s[at + 2..end].split("; ").collect();
-        let [call, ty, rest] = parts[..] else { panic!("{src}") };
-        let code = format!("{{ let s = Str.from_i64(1); let r: {ty} = {call}; Str.drop(s); {rest} }}");
-        s.replace_range(at..end + 2, &code);
-    }
-    s.replace("$L", "fn(n: i64) => Str.len(s) + n").replace("$U", "fn(r: $F) => r(1)").replace("$F", "(n: i64) -> i64")
 }
 
 /// Cases of code `g` that sees only `T`: refused where `T` gets a type with a function in it, and accepted with a number for it.
@@ -1185,7 +1186,10 @@ fn a_type_from_a_field_may_be_a_function() {
         ("E4107", over("$<k($L); T; use(r)>$")),
         ("E4107", format!("{inner} {}", over("at(T, k, use)"))),
         ("E4107", lent("$<k(s); T; use(r)>$")),
-        ("E4107", format!("{opt} $<k($L); in_opt(b); use(r)>$")),
+        // This one is a parameter. Who gives it is asked.
+        ("ok", format!("{opt} $<k($L); in_opt(b); use(r)>$")),
+        ("ok", format!("{opt} $<k($L); in_opt(b); use(r)>$ fn g() -> i64 {{ f(Is.is(i64), fn(f: $F) => Opt.yes(i64, f(1)), fn(r: Opt(i64)) => 1) }}")),
+        ("E4107", format!("{opt} $<k($L); in_opt(b); use(r)>$ fn g() -> i64 {{ f(Is.is($F), fn(f: $F) => Opt.yes($F, f), fn(r: Opt($F)) => 1) }}")),
         ("E4107", "type Any : Type(1) { any(A: Type, x: A) } fn f(k: (f: $F) -> Any) -> i64 $<k($L); Any; 1>$".into()),
         ("E4107", "type Any : Type(1) { any(ghost A: Type, x: A) } fn g(ghost T: Type(1), k: (ghost A: Type, x: A, f: $F) -> T) -> i64 $<k($F, fn(n: i64) => n, $L); T; 1>$ \
                    fn f() -> i64 { g(Any, fn(ghost A: Type, x: A, f: $F) => Any.any(A, x)) }".into()),
@@ -1223,7 +1227,8 @@ fn every_place_that_gives_a_type_is_asked() {
         ("ok", format!("{keep} instance Keep(i64) {{ fn keep(x, f) {{ f(x) }} fn ask(x) {{ x }} }} fn f() -> i64 {{ all(1) }}")),
         ("E4107", "proc f() -> i64 { loop (ghost T: Type = $F, k: (f: $F) -> T = fn(f: $F) => f, use: (r: T) -> i64 = $U) -> i64 { \
                    let s = Str.from_i64(1); let r: T = k($L); Str.drop(s); break(use(r)) } }".into()),
-        ("ok", "proc f() -> i64 { loop (ghost T: Type = i64, k: (f: $F) -> T = fn(f: $F) => f(1), use: (r: T) -> i64 = fn(r: i64) => r) -> i64 { \
+        // Here it is a number, and nobody looks.
+        ("E4107", "proc f() -> i64 { loop (ghost T: Type = i64, k: (f: $F) -> T = fn(f: $F) => f(1), use: (r: T) -> i64 = fn(r: i64) => r) -> i64 { \
                 let s = Str.from_i64(1); let r: T = k($L); Str.drop(s); break(use(r)) } }".into()),
         ("E4107", format!("{tie} proc f() -> i64 {{ loop (ghost T: Type = $F, ghost h: Eq(Type, $F, T) = refl(Type, $F), use: (r: T) -> i64 = $U) -> i64 {{ \
                    let s = Str.from_i64(1); let r: T = conv(T, h, $L); Str.drop(s); break(use(r)) }} }}")),
