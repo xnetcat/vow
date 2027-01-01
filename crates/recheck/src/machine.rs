@@ -30,7 +30,7 @@ type Unequal = HashMap<(*const Term, *const Term, usize), (TermRef, TermRef), Fa
 
 /// How far a term is computed (`Machine::written`).
 #[derive(Clone, Copy)]
-enum Form {
+pub(crate) enum Form {
     Full,
     Short,
     Open,
@@ -1117,7 +1117,7 @@ impl<'g> Machine<'g> {
             Some(Kind::Fn { arity, body: Some(_), rec_arg: None, .. }) if args.len() < *arity)
     }
 
-    fn under<T>(&self, ctx: &mut Ctx, k: usize, f: impl FnOnce(&mut Ctx) -> R<T>) -> R<T> {
+    pub(crate) fn under<T>(&self, ctx: &mut Ctx, k: usize, f: impl FnOnce(&mut Ctx) -> R<T>) -> R<T> {
         for _ in 0..k {
             ctx.push("_".into(), hole(), Mult::Ghost);
         }
@@ -1382,19 +1382,24 @@ impl<'g> Machine<'g> {
         self.opened_one.set(self.opened_one.get() || opened);
     }
 
+    /// `t` in weak-head normal form, or in one of the short ones.
+    pub(crate) fn head_form(&self, ctx: &Ctx, t: &TermRef, form: Form) -> R<TermRef> {
+        match form {
+            Form::Full => self.whnf(ctx, t),
+            Form::Short => self.whnf_short(ctx, t),
+            Form::Open => {
+                let (t, took) = self.whnf_open(ctx, t)?;
+                self.opened_one.set(self.opened_one.get() || took);
+                Ok(t)
+            }
+        }
+    }
+
     /// `t` with every part of it in weak-head normal form, or in one of the short ones.
     fn written(&self, ctx: &mut Ctx, t: &TermRef, form: Form) -> R<TermRef> {
         let _g = self.enter()?;
         let go = |c: &mut Ctx, t: &TermRef| self.written(c, t, form);
-        let t = match form {
-            Form::Full => self.whnf(ctx, t)?,
-            Form::Short => self.whnf_short(ctx, t)?,
-            Form::Open => {
-                let (t, took) = self.whnf_open(ctx, t)?;
-                self.opened_one.set(self.opened_one.get() || took);
-                t
-            }
-        };
+        let t = self.head_form(ctx, t, form)?;
         let out = match &*t {
             Term::Var { .. }
             | Term::Global { .. }

@@ -34,6 +34,7 @@ mod laws;
 mod look;
 mod narrow;
 mod needed;
+mod numbered;
 mod operators;
 mod other_proof;
 mod overflow;
