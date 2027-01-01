@@ -1,4 +1,4 @@
-//! What was checked is what is written: the statement of each declaration in core terms, which the kernel
+//! What was checked is what is written: each declaration in core terms, which the kernel
 //! made and both checkers looked at, against the text of the file, read again by [`crate::read`].
 //!
 //! The parser, the desugaring and the elaboration run once. A mistake there would make both checkers prove
@@ -6,48 +6,66 @@
 //! `decreases`, `needs`, fields, laws) is compared with its text by the meaning that docs/LANGUAGE.md gives to
 //! the form. Nothing is elaborated a second time. Where the text leaves something out, the core term may have
 //! there only what the reference allows: an `auto` for a fact (3.6), and for a first argument (3.7) or the type of a
-//! binder of a lambda what the types say. The second checker has verified that these have the right types. Which value
-//! of the right type was put there is not looked at again.
+//! binder of a lambda what the types say. The second checker has verified that these have the right types, and
+//! [`crate::shown`] reads the type off the text where a refinement hides another one.
 //!
-//! Not compared: the bodies of functions. The text that `derive` writes is compared like a file; that it is the
+//! The bodies of functions are walked in [`crate::body`]. The text that `derive` writes is compared like a file; that it is the
 //! right text for the type is for the reader of `vow expand`.
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use vow_core::builtins::*;
-use vow_core::{Arm, CtorDecl, DataDecl, Decl, Diag, Ends, FnDecl, FnKind, Lends, Link, Mult, Name, Param, Sort, Span, Term, TermRef};
+use vow_core::{
+    Arm, CtorDecl, DataDecl, Decl, Diag, Ends, FnDecl, FnKind, Lends, Link, Mult, Name, Overflow, Param, Run, Sort, Span, Term, TermRef,
+};
 
+use crate::body::{End, Given, Inside, Operand, Sum, Whole};
+use crate::chosen::has_operators;
 use crate::codes::*;
 use crate::computed::*;
-use crate::env::{global, spine, var};
+use crate::env::{global, head_of, spine, var, Fast};
 use crate::foreign::{is_word, RESULT};
+use crate::forms::{self, BodyText, Runs};
 use crate::interfaces::{is_hidden, About, Full, Hidden, Made};
 use crate::machine::Machine;
+use crate::print::print;
 use crate::read::{self, Binder, Expr, Function, Operation, Origin, Says, Statement};
 use crate::single::{begins_with_float, float_of, single, SINGLE};
-use crate::wide::{begins_with_number, is_literal, is_number, is_wrapping};
+use crate::wide::{begins_with_number, is_literal, is_number, wide_sum};
 use crate::FUEL;
 
 pub use crate::read::{words, Unread};
 
 /// The declarations of a program as their files say them.
 pub struct Statements<'s> {
-    all: HashMap<String, Statement<'s>>,
+    all: HashMap<String, Statement<'s>, Fast>,
     unread: Vec<Unread>,
     pub(crate) known: Known,
     /// The names that were looked for since [`Statements::start`].
-    asked: RefCell<BTreeSet<String>>,
+    asked: RefCell<HashSet<String, Fast>>,
     /// The files of the program. All others are the library's.
     program: BTreeSet<u32>,
     /// Names that two files declare.
     twice: Vec<Diag>,
+    /// What a sum does that does not fit (5.13), by file. It is not in the text of the file.
+    overflow: HashMap<u32, Overflow>,
+    /// The files that each file imports, directly or not, of those for which that was said.
+    imports: HashMap<u32, HashSet<u32>>,
+}
+
+/// A body of a declaration that is compared.
+struct Body<'s> {
+    /// The function that has it.
+    of: String,
+    text: BodyText<'s>,
+    read: Result<Expr<'s>, Unread>,
 }
 
 /// The names of the library that this checker looks for: they mean something in a statement or for a proof, so no file of a program may
 /// declare one (docs/LANGUAGE.md 4.1). Those of the compiler (`f64.add`) and all under `std` cannot be declared at all.
-pub const KNOWN: [&str; 30] = [
+pub const KNOWN: [&str; 37] = [
     "arc.Arc",
     "f32",
     "f32.add",
@@ -58,17 +76,24 @@ pub const KNOWN: [&str; 30] = [
     "f32.mul",
     "f32.of",
     "f32.sub",
+    "float.push",
     "fun.call",
     "fun.drop",
     "fun.drop_once",
     "fun.run",
     "option.Option",
     "option.Owned",
+    "text.Part",
     "text.part_at",
+    "text.part_len",
+    "vec.Part",
     "vec.Table",
     "vec.Vec",
     "vec.at",
+    "vec.drop",
+    "vec.len",
     "vec.part_at",
+    "vec.part_len",
     "vec.table_2",
     "vec.table_3",
     "vec.table_4",
@@ -86,12 +111,14 @@ pub type Declared<'d> = &'d dyn Fn(&str) -> Option<&'d Decl>;
 impl Default for Statements<'_> {
     fn default() -> Self {
         Statements {
-            all: HashMap::new(),
+            all: HashMap::default(),
             unread: Vec::new(),
             known: no_declarations(),
             asked: RefCell::default(),
             program: BTreeSet::new(),
             twice: Vec::new(),
+            overflow: HashMap::new(),
+            imports: HashMap::new(),
         }
     }
 }
@@ -111,6 +138,17 @@ impl<'s> Statements<'s> {
     /// Adds the declarations of `text`, which `derive` writes for the word at `span`.
     pub fn read_derived(&mut self, span: Span, text: &'s str) {
         self.add(Origin::Derive(span), text);
+    }
+
+    /// The file number `file` imports these, directly or not: it can mention what they declare. Without a call a name that is a
+    /// field, or a declaration of another file, is noted.
+    pub fn imports(&mut self, file: u32, others: impl IntoIterator<Item = u32>) {
+        self.imports.insert(file, others.into_iter().collect());
+    }
+
+    /// Sums in the file number `file` that do not fit do this. Without a call they wrap around.
+    pub fn overflows(&mut self, file: u32, overflow: Overflow) {
+        self.overflow.insert(file, overflow);
     }
 
     fn add(&mut self, of: Origin, text: &'s str) {
@@ -158,7 +196,7 @@ impl<'s> Statements<'s> {
 
     /// The names whose statements were looked for since [`Statements::start`], those that have none included.
     pub fn asked(&self) -> BTreeSet<String> {
-        self.asked.borrow().clone()
+        self.asked.borrow().iter().cloned().collect()
     }
 
     /// The hash of all that each statement of the file number `file` says, but not of its place.
@@ -182,7 +220,7 @@ impl<'s> Statements<'s> {
         }
     }
 
-    fn service(&self, name: &str) -> Option<(&[Written<'s>], &[Operation<'s>])> {
+    pub(crate) fn service(&self, name: &str) -> Option<(&[Written<'s>], &[Operation<'s>])> {
         match &self.find(name)?.says {
             Says::Service { params, ops } => Some((params, ops)),
             _ => None,
@@ -202,6 +240,24 @@ impl<'s> Statements<'s> {
     }
 
     fn compare_here<'p>(&'p self, decl: &Decl, declared: Declared<'p>) -> Result<Vec<Unread>, Vec<Diag>> {
+        let bodies: Vec<_> = decl.fns().filter_map(|f| self.body(f)).collect();
+        self.compare_with(decl, &|n| declared(n), &bodies)
+    }
+
+    /// The text of the body of `f`, if it is a function that has one.
+    fn body(&self, f: &FnDecl) -> Option<Body<'s>> {
+        let (s, member) = match self.find(&f.name) {
+            Some(s) => (s, String::new()),
+            None => match self.made(&f.name)? {
+                (Made::Instance(full, _) | Made::Default(full), s) => (s, full.member.name.to_string()),
+                (Made::Member(_), _) => return None,
+            },
+        };
+        let text = *s.bodies.iter().find(|b| b.of == member)?;
+        Some(Body { of: f.name.to_string(), text, read: forms::body(s, &text, &f.name) })
+    }
+
+    fn compare_with<'p>(&'p self, decl: &Decl, declared: Declared<'p>, bodies: &'p [Body<'s>]) -> Result<Vec<Unread>, Vec<Diag>> {
         if self.program.contains(&decl.span().file) {
             let ctors = |d: &Decl| match d {
                 Decl::Data(d) => d.ctors.iter().map(|c| format!("{}.{}", d.name, c.name)).collect(),
@@ -215,65 +271,72 @@ impl<'s> Statements<'s> {
                 return Err(vec![Diag::new(E_STATEMENT, decl.span(), msg)]);
             }
         }
-        type What<'w, 'p, 's> = &'w dyn Fn(&mut Look<'p, 's, 'p>, &'p Statement<'s>) -> Said;
+        type What<'w, 'p, 's> = &'w dyn Fn(&mut Look<'p, 's, 'p>, &'p Statement<'s>) -> Result<(), Wrong>;
         let mut wrong = Vec::new();
         let mut unsure = Vec::new();
         let mut look = |name: &str, span: Span, what: What<'_, 'p, 's>| {
             let Some(s) = self.find(name).or_else(|| self.made(name).map(|(_, s)| s)) else {
                 if !self.unread.iter().any(|u| u.name == name) {
                     let msg = format!("`{name}` was checked, and no declaration of this name is in the file");
-                    wrong.push(Diag::new(E_NO_STATEMENT, span, msg));
+                    wrong.push(fault(E_NO_STATEMENT, span, msg));
                 }
                 return;
             };
             let mut l = Look::new(self, s, declared);
-            if let Err(part) = what(&mut l, s) {
-                let msg = format!("the checked statement of `{name}` does not say what the file says: {part}");
-                wrong.push(Diag::new(E_STATEMENT, s.span, msg));
+            match what(&mut l, s) {
+                Ok(()) => {}
+                Err(Wrong::Statement(part)) => {
+                    let msg = format!("the checked statement of `{name}` does not say what the file says: {part}");
+                    wrong.push(fault(E_STATEMENT, s.span, msg));
+                }
+                Err(Wrong::Body(d)) => wrong.push(d),
             }
             unsure.extend(l.unsure.into_iter().map(|what| Unread { span: s.span, name: name.to_string(), what }));
         };
         match decl {
             Decl::Data(d) => look(self.source(&d.name), d.span, &|l, s| match &s.says {
-                Says::Procedure(p) => l.record(p, d),
-                _ => l.data(d, s),
+                Says::Procedure(p) => Ok(l.record(p, d)?),
+                _ => Ok(l.data(d, s)?),
             }),
             Decl::Fn(_) | Decl::Rec(_) => {
                 for f in decl.fns() {
                     // The real operation `S.op` of a service `S` is written in `S`.
                     match f.name.rsplit_once('.').filter(|(of, _)| self.find(&f.name).is_none() && self.service(of).is_some()) {
-                        Some((of, op)) => look(of, f.span, &|l, _| l.real(f, of, op)),
-                        None => look(&f.name, f.span, &|l, s| match self.made(&f.name).filter(|_| !self.all.contains_key(&*f.name)) {
-                            Some((made, _)) => l.made(f, &made),
-                            None if f.member.is_some() => Err("the instance it is a member of".into()),
-                            None => l.function(f, s),
+                        Some((of, op)) => look(of, f.span, &|l, _| Ok(l.real(f, of, op)?)),
+                        None => look(&f.name, f.span, &|l, s| {
+                            match self.made(&f.name).filter(|_| !self.all.contains_key(&*f.name)) {
+                                Some((made, _)) => l.made(f, &made)?,
+                                None if f.member.is_some() => return Err("the instance it is a member of".to_string().into()),
+                                None => l.function(f, s)?,
+                            }
+                            l.body_of(f, s, bodies.iter().find(|b| *b.of == *f.name))
                         }),
                     }
                 }
             }
             Decl::Axiom(a) => look(&a.name, a.span, &|l, s| match &s.says {
                 Says::Axiom(e) if l.same(e, &a.ty) => Ok(()),
-                _ => Err("the law".into()),
+                _ => Err("the law".to_string().into()),
             }),
             Decl::Extern(e) => look(&e.name, e.span, &|l, s| {
                 if let (Says::Procedure(p), Link::C(c)) = (&s.says, &e.link) {
-                    return l.procedure(p, e, c);
+                    return Ok(l.procedure(p, e, c)?);
                 }
-                let Says::Function(f) = &s.says else { return Err("the kind of the declaration".into()) };
+                let Says::Function(f) = &s.says else { return Err("the kind of the declaration".to_string().into()) };
                 let link = match &e.link {
                     Link::Builtin => f.link == read::Link::Builtin,
                     Link::C(_) => false,
                     Link::Import { module, name } => f.link == read::Link::Host(module.as_bytes().into(), name.as_bytes().into()),
                 };
                 if !link || f.is_proc != (e.kind == FnKind::Proc) {
-                    return Err("the kind of the declaration".into());
+                    return Err("the kind of the declaration".to_string().into());
                 }
-                l.signature(f, &e.params, (&e.ret, &e.lends), false, UNIT)
+                Ok(l.signature(f, &e.params, (&e.ret, &e.lends), false, UNIT)?)
             }),
             Decl::TypeConst(t) => look(&t.name, t.span, &|l, s| match &s.says {
-                Says::BuiltinType { params, sort } if same_sort(*sort, t.sort) => l.params(params, &t.params),
+                Says::BuiltinType { params, sort } if same_sort(*sort, t.sort) => Ok(l.params(params, &t.params)?),
                 Says::Opaque if t.sort == Sort::Own && t.params.is_empty() => Ok(()),
-                _ => Err("the kind of the declaration".into()),
+                _ => Err("the kind of the declaration".to_string().into()),
             }),
         }
         if wrong.is_empty() {
@@ -294,7 +357,7 @@ impl<'s> Statements<'s> {
         for s in self.all.values().filter(|s| of(s.span.file)) {
             if let Some(names) = self.stands_for(s) {
                 for name in names.into_iter().filter(|n| declared(n).is_none()) {
-                    out.push(Diag::new(E_NO_STATEMENT, s.span, format!("`{name}` is in the file and was not checked")));
+                    out.push(fault(E_NO_STATEMENT, s.span, format!("`{name}` is in the file and was not checked")));
                 }
                 continue;
             }
@@ -306,7 +369,7 @@ impl<'s> Statements<'s> {
             let results = matches!(&s.says, Says::Procedure(p) if p.has_record()).then(|| format!("{}.{RESULT}", s.name));
             for name in std::iter::once(s.name.clone()).chain(operations).chain(results) {
                 if declared(&name).is_none() {
-                    out.push(Diag::new(E_NO_STATEMENT, s.span, format!("`{name}` is in the file and was not checked")));
+                    out.push(fault(E_NO_STATEMENT, s.span, format!("`{name}` is in the file and was not checked")));
                 }
             }
         }
@@ -333,10 +396,12 @@ pub(crate) enum Means<'p, 's> {
     Given(&'p Expr<'s>, usize),
     /// Nothing before this is in scope: here the text of an interface starts.
     Barrier,
+    /// In a body, a value that can have more than one form in a term.
+    Whole(Rc<Whole<'p, 's>>),
 }
 
 /// What a path means whose first parts are not all of it (3.5).
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) enum Path<'p, 's> {
     /// The declaration with this name.
     Global,
@@ -346,6 +411,8 @@ pub(crate) enum Path<'p, 's> {
     Given(&'p Expr<'s>, usize),
     /// Fields of the constant whose name is so many parts.
     Constant(usize),
+    /// Fields of this value.
+    Whole(Rc<Whole<'p, 's>>),
 }
 
 /// The variable or the constant whose fields are read.
@@ -371,14 +438,14 @@ pub(crate) struct Look<'p, 's, 'd> {
     /// The types that could not be compared.
     pub(crate) unsure: Vec<String>,
     /// The levels of the variables that a short form has made up (3.7).
-    invented: Vec<usize>,
+    pub(crate) invented: Vec<usize>,
     /// The texts that are equal to the value of one of these. The form can mention it more than once.
-    equal: Vec<(usize, *const Expr<'s>, bool)>,
+    pub(crate) equal: Vec<(usize, *const Expr<'s>, bool, bool)>,
     /// How many literals were a `u64` or an `i128` in the checked term, which the text of one does not show ([`crate::wide`]). It never starts
     /// again, and each counts in `passed`, too.
     pub(crate) wide: u32,
     /// How many forms that the text does not show were looked through.
-    looked: u32,
+    pub(crate) looked: u32,
     /// The same count, which never starts again and has the forms that `equal` knows already.
     pub(crate) passed: u32,
     /// The value that was just taken out of a change into a refinement (`true`) or out of it (`false`).
@@ -391,6 +458,8 @@ pub(crate) struct Look<'p, 's, 'd> {
     pub(crate) about: Option<About<'p, 's>>,
     /// The members of the interfaces that were asked for, by the name of the interface.
     pub(crate) listed: HashMap<String, Rc<Vec<Full<'p, 's>>>>,
+    /// Where in a body it is.
+    pub(crate) inside: Inside<'p, 's>,
 }
 
 /// The most forms that one declaration can have there. More than one way to look at a term could multiply.
@@ -400,6 +469,25 @@ const MOST_LOOKED: u32 = 200_000;
 pub(crate) const MOST_LAYERS: usize = 32;
 
 pub(crate) type Said = Result<(), String>;
+
+/// A difference for which no program can be blamed, with what its reader can do.
+fn fault(code: &'static str, at: Span, message: String) -> Diag {
+    Diag::new(code, at, message)
+        .note("this is a fault of Vow, not of the program: please report it with the program, https://github.com/xnetcat/vow/issues")
+        .note("hint: `vow check`, `run`, `test` and `build` with `--no-recheck` do without this comparison and the second checker. What runs then can do something else than the file says")
+}
+
+/// What differs: a part of the statement, or something in the body.
+enum Wrong {
+    Statement(String),
+    Body(Diag),
+}
+
+impl From<String> for Wrong {
+    fn from(part: String) -> Wrong {
+        Wrong::Statement(part)
+    }
+}
 
 /// Whether `t` is what the kernel puts where nobody wrote a proof and the solver was enough: `auto`, or `refl` for a fact about
 /// literals, after the laws that it takes into account (8.1). The second checker has verified that it proves the condition.
@@ -411,8 +499,21 @@ pub(crate) fn found(t: &Term) -> bool {
     }
 }
 
-fn is_global(t: &Term, want: &str) -> bool {
+pub(crate) fn is_global(t: &Term, want: &str) -> bool {
     matches!(t, Term::Global { name, .. } if &**name == want)
+}
+
+/// The names of the parameters of a function of the kernel, which is in no file (5.2). The third one is a condition.
+fn of_the_kernel(name: &str) -> Option<&'static [&'static str]> {
+    let params = BUILTINS.iter().find(|(n, _)| *n == name)?.1;
+    Some(match params {
+        GlobalKind::Fn { params: 3 } if matches!(name, I64_DIV | I64_REM) => &["a", "b", "nz"],
+        GlobalKind::Fn { params: 3 } => &["a", "b", "fits"],
+        GlobalKind::Fn { params: 2 } => &["a", "b"],
+        GlobalKind::Fn { .. } => &["a"],
+        GlobalKind::Proc { .. } => &["x"],
+        _ => return None,
+    })
 }
 
 /// The constants `true` and `false`.
@@ -463,7 +564,13 @@ where
             members: Vec::new(),
             about: None,
             listed: HashMap::new(),
+            inside: Inside::of(all.overflow.get(&of.span.file).copied().unwrap_or(Overflow::Wrap)),
         }
+    }
+
+    /// The file of the text that is compared.
+    pub(crate) fn file(&self) -> u32 {
+        self.of.span.file
     }
 
     pub(crate) fn bind(&mut self, name: &'p str, ty: Option<&TermRef>) {
@@ -500,6 +607,11 @@ where
         Ok(())
     }
 
+    /// The same for a variable in a body.
+    pub(crate) fn same_bound(&mut self, e: &'p Expr<'s>, t: &TermRef, mult: Mult, name: &str) -> bool {
+        self.computed_if(false, |l| l.same_binder(e, t, mult, name))
+    }
+
     /// Whether `t` is the type `e` of a parameter that is called `name`. One that exists at run time and whose type is
     /// computed has the function type that comes out (5.5).
     fn same_binder(&mut self, e: &'p Expr<'s>, t: &TermRef, mult: Mult, name: &str) -> bool {
@@ -524,7 +636,7 @@ where
         let declared = self.declared;
         let given = |x: &str| match self.names.iter().rev().find(|(n, m)| *n == x || matches!(m, Means::Barrier)) {
             Some((_, Means::Variable(level))) => self.values[*level].is_some(),
-            Some((_, Means::Given(..))) => true,
+            Some((_, Means::Given(..) | Means::Whole(_))) => true,
             Some((_, Means::Barrier)) | None => false,
         };
         is_computed(e, &|f| is_type_function(declared(f)), &given)
@@ -560,8 +672,13 @@ where
         // The result does not depend on what is needed: it is compared in the scope that it is written in.
         let mut services = core;
         let around = self.names.len();
-        for (name, args) in f.needs.iter().filter(|_| !first) {
-            self.need(name, args, &mut services)?;
+        for (name, args) in &f.needs {
+            if first {
+                let ops = self.all.service(name).map_or(0, |(_, ops)| ops.len());
+                self.inside.services.push(Given { name: name.clone(), levels: vec![None; ops], types: args });
+            } else {
+                self.need(name, args, &mut services)?;
+            }
         }
         if services.next().is_some() {
             return Err("it has a parameter that is not in the file".into());
@@ -587,6 +704,7 @@ where
         if params.len() != args.len() {
             return bad();
         }
+        let mut levels = Vec::new();
         for op in ops {
             let Some(c) = core.next() else { return bad() };
             let around = self.names.len();
@@ -598,8 +716,10 @@ where
             if !same {
                 return bad();
             }
+            levels.push(Some(self.depth));
             self.bind("_", Some(&c.ty));
         }
+        self.inside.services.push(Given { name: name.to_string(), levels, types: args });
         Ok(())
     }
 
@@ -695,6 +815,45 @@ where
         self.measure(w.decreases.as_ref(), f)
     }
 
+    /// Compares the body of `f`, after its parameters. One without a text was compared with the statement, or is noted.
+    fn body_of(&mut self, f: &FnDecl, s: &Statement<'s>, body: Option<&'p Body<'s>>) -> Result<(), Wrong> {
+        let Some(body) = body else {
+            if !f.constant && !self.is_made_body(f, s) {
+                let names: Vec<String> = f.params.iter().map(|p| p.name.to_string()).collect();
+                let msg = format!(
+                    "the checked body of `{}` is not the one that the file stands for: what was checked is `{}`",
+                    f.name,
+                    print(&f.body, &names, 60)
+                );
+                return Err(Wrong::Body(fault(E_STATEMENT, s.span, msg)));
+            }
+            return Ok(());
+        };
+        let e = match &body.read {
+            Ok(e) => e,
+            Err(u) => {
+                self.unsure.push(format!("its body, which has {}", u.what));
+                return Ok(());
+            }
+        };
+        if self.body((e, body.text), &f.body, f.kind == FnKind::Proc || !self.is_type_of_nothing(&f.ret)) {
+            return Ok(());
+        }
+        let (mut span, mut written, mut checked) = (s.span, String::new(), String::new());
+        if let Some(d) = &self.inside.furthest {
+            let n = |x: usize| u32::try_from(x).unwrap_or(u32::MAX);
+            if !s.derived {
+                span = Span { file: s.span.file, start: n(d.at), end: n(d.end) };
+            }
+            (written, checked) = (d.written(&body.text), d.checked.clone());
+        }
+        let msg = format!(
+            "the checked body of `{}` does not do what the file says: the file says `{written}`, and what was checked is `{checked}`",
+            f.name
+        );
+        Err(Wrong::Body(fault(E_STATEMENT, span, msg)))
+    }
+
     /// Whether `written` is the measure of `f`.
     pub(crate) fn measure(&mut self, written: Option<&'p Expr<'s>>, f: &FnDecl) -> Said {
         match (written, &f.decreases) {
@@ -714,10 +873,13 @@ where
         if !self.same(ty, &f.ret) {
             return Err("its type".into());
         }
+        // The compiler computes it, and then its sums do what the file says (5.13).
+        self.inside.runs = true;
         let same = match value {
             Expr::List(elements) => self.table(elements, &f.body)?,
             e => self.same(e, &f.body),
         };
+        self.inside.runs = false;
         if !same {
             return Err("its value".into());
         }
@@ -786,25 +948,67 @@ where
     /// and the change from a refinement type to the type under it and back (5.11). Where it has to be follows from the types,
     /// which the second checker has compared.
     pub(crate) fn same(&mut self, e: &'p Expr<'s>, t: &TermRef) -> bool {
+        let same = match e {
+            Expr::Let { .. } => self.statement(e, |l| l.same_there(e, t)),
+            Expr::Runs(r) if matches!(**r, Runs::Par(..) | Runs::Spawn(..)) => self.statement(e, |l| l.same_there(e, t)),
+            _ => self.same_there(e, t),
+        };
+        if !same && self.inside.on {
+            self.differs(e, t);
+        }
+        same
+    }
+
+    fn same_there(&mut self, e: &'p Expr<'s>, t: &TermRef) -> bool {
         if self.looked >= MOST_LOOKED {
             return true;
         }
-        if let Term::Let { name, .. } = &**t {
-            if name.starts_with('%') {
+        if self.inside.on {
+            if let Some(same) = self.bound_by_passing(e, t) {
+                return same;
+            }
+            // The variable that a match looks at is its value, which was found where the match begins.
+            if let Expr::Name(path) = e {
+                let inner = self.refined(t);
+                if let ([name], Some(_)) = (path.as_slice(), self.made_up_variable(inner.as_ref().unwrap_or(t))) {
+                    if let Some(Means::Whole(w)) = self.variable(name) {
+                        self.passed += u32::from(inner.is_some());
+                        return self.is_whole(&w, t);
+                    }
+                }
+            }
+        }
+        if !matches!(e, Expr::Let { name: "proof", .. }) && self.is_law(e, t) {
+            return true;
+        }
+        if let Term::Let { name, val, ty, mult, .. } = &**t {
+            // What the language adds for a proof is not computed, but for the test of a sum (5.13).
+            let is_proof = *mult != Mult::Ghost && !self.is_test(val) && ty.as_ref().is_some_and(|ty| self.is_type_of_proof(ty));
+            // Those of a `par let` have such a name, too, when a `?` stands behind them.
+            let is_par = matches!(&**t, Term::Let { run: Run::WithNext, .. });
+            if !is_par && !(self.inside.on && is_proof) && self.is_made(name, val, e) || self.is_found_fact(e, t) {
                 return self.under_made_up(t, &mut |l, body| l.same(e, body));
             }
         }
+        if self.is_passing(e, t) {
+            return self.passing(t, &mut |l, t| l.same(e, t));
+        }
+        if self.inside.end == End::Round {
+            return self.same_here(e, t);
+        }
         if let Some(level) = self.made_up_variable(t) {
-            if let Some((.., is_wide)) = self.equal.iter().find(|(l, of, _)| *l == level && std::ptr::eq(*of, e)) {
-                self.passed += 1;
+            if let Some((.., is_wide, is_passed)) = self.equal.iter().find(|(l, of, ..)| *l == level && std::ptr::eq(*of, e)) {
+                self.passed += u32::from(*is_passed);
                 self.wide += u32::from(*is_wide);
                 return true;
             }
-            let wide = self.wide;
+            let (wide, passed) = (self.wide, self.passed);
             self.looks();
-            let same = self.value_of(level).is_some_and(|val| self.same(e, &val));
+            // In a body the type of the variable is that of its value, which nothing around it has changed.
+            self.passed = if self.inside.on { passed } else { self.passed };
+            let same = matches!(e, Expr::Runs(r) if self.tried_there(r, t)) || self.meets_value(level, |l, val| l.same(e, val));
             if same {
-                self.equal.push((level, e, self.wide != wide));
+                self.equal.push((level, e, self.wide != wide, self.passed != passed));
             }
             return same;
         }
@@ -865,30 +1069,44 @@ where
         if self.looked >= MOST_LOOKED {
             return true;
         }
-        if matches!(&**t, Term::Let { name, .. } if name.starts_with('%')) {
+        if matches!(&**t, Term::Let { name, run: Run::Here, .. } if name.starts_with('%')) {
             return self.under_made_up(t, &mut |l, body| l.through(body, is_field, of));
         }
-        let next = match self.made_up_variable(t) {
+        let level = self.made_up_variable(t);
+        let next = match level {
             Some(level) => self.value_of(level),
             None => self.refined(t),
         };
         let Some(next) = next else { return of(self, t) };
+        let (passed, wrapped) = (self.passed, self.wrapped_at(t));
         self.looks();
+        // As in [`Self::same_there`].
+        let is_variable = self.inside.on && level.is_some();
+        self.passed = if is_variable { passed } else { self.passed };
         (is_field && of(self, t)) || {
-            self.wrapped = Some((next.clone(), false));
-            self.through(&next, is_field, of)
+            let around = |next: &TermRef| if is_variable { wrapped.map(|into| (next.clone(), into)) } else { Some((next.clone(), false)) };
+            self.wrapped = around(&next);
+            match level {
+                Some(level) => self.meets_value(level, |l, next| {
+                    l.wrapped = around(next);
+                    l.through(next, is_field, of)
+                }),
+                None => self.through(&next, is_field, of),
+            }
         }
     }
 
     /// Whether `of` accepts the body of `t`, a `let` that a short form has made up.
-    fn under_made_up(&mut self, t: &TermRef, of: &mut dyn FnMut(&mut Self, &TermRef) -> bool) -> bool {
-        let Term::Let { ty, val, body, .. } = &**t else { return false };
+    pub(crate) fn under_made_up(&mut self, t: &TermRef, of: &mut dyn FnMut(&mut Self, &TermRef) -> bool) -> bool {
+        // Only a `par let` and a `spawn` of the text run beside something.
+        let Term::Let { mult, ty, val, body, run: Run::Here, .. } = &**t else { return false };
+        let is_proof = ty.as_ref().is_some_and(|ty| self.is_type_of_proof(ty));
         let level = self.depth;
         self.bind("_", ty.as_ref());
         self.values[level] = Some(val.clone());
         self.invented.push(level);
-        let same = of(self, body);
-        self.invented.pop();
+        let same = self.with_made(level, (*mult, is_proof, val), |l| of(l, body));
+        self.invented.retain(|l| *l != level);
         self.equal.retain(|(of, ..)| *of != level);
         self.unbind(1);
         same
@@ -912,9 +1130,9 @@ where
     /// The value and the proof in a call of the constructor of a refinement type, and its name.
     pub(crate) fn refining(&self, t: &TermRef) -> Option<(Name, TermRef, TermRef)> {
         let Term::App { .. } = &**t else { return None };
-        let (head, args) = spine(t);
-        let Term::Global { name, .. } = &*head else { return None };
+        let Term::Global { name, .. } = head_of(t) else { return None };
         let d = self.refinement(name.strip_suffix(REFINED)?.strip_suffix('.')?)?;
+        let args = spine(t).1;
         match args.get(d.params.len()..)? {
             [value, proof] => Some((name.clone(), value.clone(), proof.clone())),
             _ => None,
@@ -924,12 +1142,19 @@ where
     /// `m` in `m.self`, for a `m` of a refinement type.
     pub(crate) fn refined(&self, t: &TermRef) -> Option<TermRef> {
         let Term::Match { scrut, scrut_ty: Some(ty), eq_name: None, arms, .. } = &**t else { return None };
-        let ([arm], (head, _)) = (arms.as_slice(), spine(ty)) else { return None };
-        let (Term::Global { name, .. }, Term::Var { idx: 1, .. }) = (&*head, &*arm.body) else { return None };
+        let [arm] = arms.as_slice() else { return None };
+        let (Term::Global { name, .. }, Term::Var { idx: 1, .. }) = (head_of(ty), &*arm.body) else { return None };
         (*arm.ctor == *REFINED && arm.binders.len() == 2 && self.refinement(name).is_some()).then(|| scrut.clone())
     }
 
     fn same_here(&mut self, e: &'p Expr<'s>, t: &TermRef) -> bool {
+        let end = std::mem::take(&mut self.inside.end);
+        if end == End::Round && !matches!(e, Expr::Let { .. } | Expr::If { .. } | Expr::Match { .. }) {
+            let goes_on = |r: &Runs| matches!(r, Runs::Par(..) | Runs::Spawn(..));
+            if !matches!(e, Expr::Runs(r) if goes_on(r)) {
+                return self.at_round(e, t);
+            }
+        }
         // A condition where a type is expected (3.7).
         if let Term::Eq { ty, lhs, rhs, .. } = &**t {
             let written = matches!(e, Expr::Call(f, _) if matches!(&**f, Expr::Name(p) if p.as_slice() == [SPECIAL_EQ]));
@@ -939,9 +1164,9 @@ where
         }
         match e {
             Expr::Name(path) => self.path(path, t),
-            Expr::Int(n) => self.literal(t, *n),
-            Expr::Float(x) => self.float(t, *x),
-            Expr::Text(b) => matches!(&**t, Term::Str { bytes, .. } if bytes[..] == b[..]),
+            Expr::Int(n, _) => self.literal(t, *n),
+            Expr::Float(x, _) => self.float(t, *x),
+            Expr::Text(b, _) => matches!(&**t, Term::Str { bytes, .. } if bytes[..] == b[..]),
             Expr::Type(n) => matches!(&**t, Term::Type { level, .. } if level == n),
             Expr::Own => matches!(&**t, Term::Own { .. }),
             Expr::Auto => self.proved(t),
@@ -953,49 +1178,64 @@ where
             Expr::Field(of, name) => self.field(t, name, |l, s| l.same(of, s)),
             Expr::At(a, i) => self.element(a, i, t),
             Expr::Two(op, a, b) => self.operator(op, a, b, t),
+            Expr::Apart(e) => self.same(e, t),
             Expr::Within { value, lo, hi, closed } => self.within_range(value, (lo, hi, *closed), t),
             Expr::Among(value, bytes) => self.among(value, bytes, t),
             Expr::With(value, new) => self.changed(value, new, t),
             Expr::Not(a) => self.not(t, |l, s| l.same(a, s)),
             Expr::Minus(a) => match (&**a, &**t) {
-                (Expr::Int(n), _) => self.literal(t, n.wrapping_neg()),
-                (Expr::Float(x), _) => self.float(t, -x),
-                _ => computed(t, I64_SUB)
-                    .or_else(|| operands(t, I64_SUB))
-                    .is_some_and(|(z, b)| matches!(&**z, Term::Int { value: 0, .. }) && self.same(a, b)),
+                // `-(7)` is `0 - 7`.
+                (Expr::Int(n, _), _) if self.literal(t, n.wrapping_neg()) => true,
+                (Expr::Float(x, _), _) => self.float(t, -x),
+                _ => sum(t, I64_SUB).is_some_and(|(z, b, how)| {
+                    self.may_sum(how) && matches!(&**z, Term::Int { value: 0, .. }) && self.same(a, b) && self.is_tested(t, how)
+                }),
             },
             Expr::Arrow(params, to) => self.arrows(params, t, &mut |l, t| l.same(to, t)),
             Expr::Proc(params, to) => self.arrows(params, t, &mut |l, t| l.proc_result(to.as_deref(), t)),
             Expr::Lambda(binders, body) => self.lambda(binders, body, t),
             Expr::Let { ghost, name, ty, val, body: _ } => {
-                let Term::Let { mult, ty: ty2, val: val2, .. } = &**t else { return false };
+                let Expr::Let { body, .. } = e else { return false };
+                let Term::Let { mult, ty: ty2, val: val2, run: Run::Here, body: rest, .. } = &**t else { return false };
                 let same_ty = match (ty, ty2) {
-                    (Some(ty), Some(ty2)) => self.same(ty, ty2),
+                    (Some(ty), Some(ty2)) => self.same_bound(ty, ty2, *mult, name),
                     // The type of the value, which the second checker has compared.
                     (None, _) => true,
                     (Some(_), None) => false,
                 };
                 let before = self.passed;
-                if *ghost != (*mult == Mult::Ghost) || !same_ty || !self.same(val, val2) {
+                if *ghost != (*mult == Mult::Ghost) || !same_ty || !self.computed_if(!ghost, |l| l.same(val, val2)) {
                     return false;
                 }
                 // The variable has the type that the text of its value shows, and what is called with it depends on that.
-                if let (None, Some(ty2), true) = (ty, ty2, self.passed != before) {
+                if let (None, Some(ty2), true) = (ty, ty2, self.passed != before && *name != "_") {
                     let answer = self.has_type(val, val2, ty2);
                     if !self.is_noted(answer, || format!("the type of `{name}`, which is computed")) {
                         return false;
                     }
                 }
+                if self.inside.on {
+                    return self.settled() && self.then(name, ty2.as_ref(), val2, body, rest, end);
+                }
                 self.ends(e, t, &mut |l, body, t| l.same(body, t))
             }
             Expr::If { cond, .. } => {
                 let Some((scrut, ..)) = two_arms(t) else { return false };
-                self.same(cond, scrut) && self.ends(e, t, &mut |l, e, t| l.same(e, t))
+                self.same(cond, scrut) && self.ends(e, t, &mut |l, e, t| l.same_at(e, t, end))
+            }
+            Expr::Match { on, with, arms, .. } if self.is_tree(arms, t) => {
+                self.tree((on, *with), arms, t, &mut |l, e, t| l.same_at(e, t, end))
             }
             Expr::Match { on, returns, arms, .. } => {
-                self.scrutinee(on, returns.as_ref(), arms, t) && self.ends(e, t, &mut |l, e, t| l.same(e, t))
+                self.scrutinee(on, returns.as_ref(), arms, t) && self.ends(e, t, &mut |l, e, t| l.same_at(e, t, end))
             }
+            Expr::Runs(form) => self.runs(form, t, end),
         }
+    }
+
+    fn same_at(&mut self, e: &'p Expr<'s>, t: &TermRef, end: End) -> bool {
+        self.inside.end = end;
+        self.same(e, t)
     }
 
     /// Whether `of` accepts each end of `e`, an `if`, a `match` or a `let`: its arms or its body, in the scope that they have.
@@ -1004,7 +1244,7 @@ where
         let wrapped = self.wrapped_at(t);
         let of = &mut |l: &mut Self, e: &'p Expr<'s>, t: &TermRef| {
             l.wrapped = wrapped.map(|into| (t.clone(), into));
-            of(l, e, t)
+            l.branch(|l| of(l, e, t))
         };
         match (e, &**t) {
             (Expr::If { with, yes, no, .. }, _) => {
@@ -1012,6 +1252,7 @@ where
                 self.under_equation(equation, *with, |l| of(l, yes, of_true))
                     && self.under_equation(equation, *with, |l| of(l, no, of_false))
             }
+            (Expr::Match { on, with, arms, .. }, _) if self.is_tree(arms, t) => self.tree((on, *with), arms, t, of),
             (Expr::Match { on, with, arms, .. }, _) => self.cases(on, *with, arms, t, of),
             (Expr::Let { name, body, .. }, Term::Let { ty, val, body: core, .. }) => {
                 self.bind(name, ty.as_ref());
@@ -1037,13 +1278,20 @@ where
         let variable = self.variable(path[0]).map(|m| match m {
             Means::Variable(level) => Path::Variable(level),
             Means::Given(e, scope) => Path::Given(e, scope),
+            Means::Whole(w) => Path::Whole(w),
             Means::Barrier => Path::Global,
         });
-        let part = || (1..path.len()).rev().find(|n| self.is_constant(&path[..*n].join(".")));
+        // The name of the first `n` parts.
+        let first = |n: usize| &name[..path[..n].iter().map(|p| p.len() + 1).sum::<usize>() - 1];
+        let part = || (1..path.len()).rev().find(|n| self.is_constant(first(*n)));
         if self.is_constant(&name) {
             return match (variable, part()) {
                 (Some(v), _) => (v, None),
-                (None, Some(n)) => (Path::Constant(n), (!self.is_here(&path[..n].join("."))).then_some(Path::Global)),
+                (None, Some(n)) => match self.is_seen(first(n)) {
+                    Some(true) => (Path::Constant(n), None),
+                    Some(false) => (Path::Global, None),
+                    None => (Path::Constant(n), Some(Path::Global)),
+                },
                 (None, None) => (Path::Global, None),
             };
         }
@@ -1052,9 +1300,18 @@ where
         if !is_builtin && ((self.declared)(&name).is_none() || self.is_later(&name)) {
             return (fields.unwrap_or(Path::Global), None);
         }
+        // A name of one part is that of the variable in front of any declaration.
+        let [_, field, ..] = path else { return (fields.unwrap_or(Path::Global), None) };
         // A constant has the field, or nothing has that name.
-        let other = fields.filter(|v| !matches!(v, Path::Variable(level) if !self.has_field(*level, path[1])));
-        (Path::Global, other.filter(|_| !is_builtin && !self.is_here(&name)))
+        let other = fields.filter(|v| !matches!(v, Path::Variable(level) if !self.has_field(*level, field)));
+        match other {
+            Some(other) if !is_builtin => match self.is_seen(&name) {
+                Some(true) => (Path::Global, None),
+                Some(false) => (other, None),
+                None => (Path::Global, Some(other)),
+            },
+            _ => (Path::Global, None),
+        }
     }
 
     /// What the innermost variable with this name is.
@@ -1063,13 +1320,27 @@ where
         near.find(|(n, _)| *n == name && *n != "_").map(|(_, m)| m.clone())
     }
 
+    /// Whether `name` alone means nothing yet.
+    pub(crate) fn is_new(&self, name: &str) -> bool {
+        self.variable(name).is_none() && (self.all.find(name).is_none() || self.is_seen(name) == Some(false))
+    }
+
     fn is_constant(&self, name: &str) -> bool {
         matches!((self.declared)(name), Some(Decl::Fn(f)) if f.constant && *f.name == *name)
     }
 
-    /// Whether the declaration `name` is in the file of this statement.
-    fn is_here(&self, name: &str) -> bool {
-        self.declares(name).is_some_and(|s| s.span.file == self.of.span.file)
+    /// Whether the declaration `name` is in the file of this statement or one that it imports, if that is known.
+    fn is_seen(&self, name: &str) -> Option<bool> {
+        let (at, here) = (self.declares(name)?.span.file, self.of.span.file);
+        if at == here {
+            return Some(true);
+        }
+        Some(self.all.imports.get(&here)?.contains(&at))
+    }
+
+    /// Whether the function `name` stands before this one, in its file or in one that this imports, so that it was known here for certain.
+    pub(crate) fn is_before(&self, name: &str) -> bool {
+        self.is_seen(name) != Some(false) && !self.is_later(name)
     }
 
     /// The statement that declares `name`, which can be a constructor.
@@ -1081,6 +1352,11 @@ where
     /// that it is. All that is written for the words of one `derive` is at that place, and there only its own name is new.
     fn is_later(&self, name: &str) -> bool {
         let Some(s) = self.declares(name) else { return false };
+        // In a body the function itself and those of its group are known.
+        let is_known = s.name == self.of.name || s.group.is_some() && s.group == self.of.group && s.derived == self.of.derived;
+        if self.inside.on && is_known && s.span.file == self.of.span.file {
+            return false;
+        }
         if s.name == self.of.name {
             return s.name != name || !matches!(s.says, Says::Data { .. });
         }
@@ -1091,10 +1367,25 @@ where
     }
 
     fn path(&mut self, path: &'p [&'s str], t: &TermRef) -> bool {
+        // A function that is passed on is one that calls it with its arguments (5.5).
+        if self.inside.on && matches!(**t, Term::Lam { .. }) {
+            if let Some(f) = self.passed_on(t) {
+                return self.path(path, &f);
+            }
+        }
+        if let (true, [.., op]) = (self.inside.on, path) {
+            if let Some(level) = self.operation_level(&path[..path.len() - 1], op) {
+                return match level {
+                    Some(level) => matches!(&**t, Term::Var { idx, .. } if *idx as usize + level + 1 == self.depth),
+                    None => is_global(t, &path.join(".")),
+                };
+            }
+        }
         if let [name] = path {
             return match self.variable(name) {
                 Some(Means::Variable(level)) => self.fields(path, Base::Level(level), t),
                 Some(Means::Given(e, scope)) => self.given(&[], (e, scope), t),
+                Some(Means::Whole(w)) => self.is_whole(&w, t),
                 Some(Means::Barrier) | None => {
                     is_global(t, if matches!(*name, "true" | "false") { bool_name(*name == "true") } else { name })
                 }
@@ -1109,11 +1400,18 @@ where
         same
     }
 
+    /// The fields `path` of the value `w`.
+    fn whole_fields(&mut self, path: &'p [&'s str], w: &Whole<'p, 's>, t: &TermRef) -> bool {
+        let Some((last, before)) = path.split_last() else { return self.is_whole(w, t) };
+        self.field(t, last, |l, s| l.through(s, before.last() == Some(&REFINED_VALUE), &mut |l, s| l.whole_fields(before, w, s)))
+    }
+
     fn meant(&mut self, what: Path<'p, 's>, path: &'p [&'s str], t: &TermRef) -> bool {
         match what {
             Path::Global => is_global(t, &path.join(".")),
             Path::Variable(level) => self.fields(path, Base::Level(level), t),
             Path::Given(e, scope) => self.given(&path[1..], (e, scope), t),
+            Path::Whole(w) => self.whole_fields(&path[1..], &w, t),
             Path::Constant(n) => self.fields(&path[n - 1..], Base::Constant(&path[..n].join(".")), t),
         }
     }
@@ -1133,7 +1431,7 @@ where
     }
 
     /// The fields `path` of the expression `e`, in which the first `scope` names are in scope.
-    fn given(&mut self, path: &'p [&'s str], (e, scope): (&'p Expr<'s>, usize), t: &TermRef) -> bool {
+    pub(crate) fn given(&mut self, path: &'p [&'s str], (e, scope): (&'p Expr<'s>, usize), t: &TermRef) -> bool {
         let Some((last, before)) = path.split_last() else {
             let hidden = self.names.split_off(scope);
             let same = self.same(e, t);
@@ -1187,7 +1485,10 @@ where
     }
 
     /// Whether `t` reads the field `name` of what `of` accepts: a match with one arm that is this field (6.4).
-    fn field(&mut self, t: &TermRef, name: &str, of: impl FnOnce(&mut Self, &TermRef) -> bool) -> bool {
+    fn field(&mut self, t: &TermRef, name: &str, mut of: impl FnMut(&mut Self, &TermRef) -> bool) -> bool {
+        if self.part(t, name, &mut of) {
+            return true;
+        }
         let Term::Match { scrut, scrut_ty: Some(ty), eq_name: None, arms, .. } = &**t else { return false };
         let ([arm], (head, _)) = (arms.as_slice(), spine(ty)) else { return false };
         let (Term::Var { idx, .. }, Term::Global { name: data, .. }) = (&*arm.body, &*head) else { return false };
@@ -1217,9 +1518,9 @@ where
     }
 
     fn lambda(&mut self, binders: &'p [Binder<'s>], body: &'p Expr<'s>, t: &TermRef) -> bool {
-        let Some((b, rest)) = binders.split_first() else { return self.same(body, t) };
+        let Some((b, rest)) = binders.split_first() else { return self.lambda_body(|l| l.same(body, t)) };
         let Term::Lam { mult, dom, body: inner, .. } = &**t else { return false };
-        if !same_mult(b.mult, *mult) || !b.ty.as_ref().is_none_or(|ty| self.same_binder(ty, dom, *mult, b.name)) {
+        if !same_mult(b.mult, *mult) || !b.ty.as_ref().is_none_or(|ty| self.same_bound(ty, dom, *mult, b.name)) {
             return false;
         }
         self.bind(b.name, Some(dom));
@@ -1245,8 +1546,25 @@ where
                 return special && names.is_empty();
             }
         }
+        if let (Expr::Name(path), true) = (head, self.inside.on) {
+            if let Some(same) = self.printed(path, &given, t).or_else(|| self.service_call(path, (&names, &given), t)) {
+                return same;
+            }
+        }
+        // With its types alone a function is passed on, as it is by its name (5.5).
+        if let (Expr::Name(path), true, Term::Lam { .. }) = (head, self.inside.on, &**t) {
+            let Some(f) = self.passed_on(t) else { return false };
+            let ghosts = self.ghost_places(&path.join("."));
+            return (0..given.len()).all(|i| !self.inside.runs || ghosts.get(i) == Some(&true)) && self.call(e, &f);
+        }
         let wrapped = self.wrapped_at(t);
         let (core, args) = spine(t);
+        // The result of a proc that is called again has a `let` of its own.
+        if let ([.., last], Expr::Call(f, _), Some(_)) = (lists.as_slice(), e, self.made_up_variable(&core)) {
+            if lists.len() > 1 && args.len() == last.len() {
+                return self.same(f, &core) && last.iter().zip(&args).all(|(e, a)| self.same(e, a));
+            }
+        }
         if let Expr::Name(path) = head {
             if let Some(same) = self.member_call(path, (&names, &given), (&core, &args), wrapped, false) {
                 return same;
@@ -1272,14 +1590,17 @@ where
                 let Term::App { fun, .. } = &**f else { return false };
                 f = fun;
             }
-            return self.same(head, f) && self.all(&given, &args[n..]);
+            let ghosts = self.ghosts_of_variable(f);
+            return self.same(head, f) && self.all_but(&ghosts, &given, &args[n..]);
         };
         if !is_global(&core, &name) {
             return false;
         }
+        let Some(args) = self.without_services(&name, args) else { return false };
         // As it is written, or without what a call may leave out.
         if args.len() == given.len() {
-            return self.fit(&names, &name, 0) && self.all(&given, &args);
+            let ghosts = self.ghost_places(&name);
+            return self.fit(&names, &name, 0) && self.all_but(&ghosts, &given, &args);
         }
         let all = args.clone();
         let Some(args) = self.without_members(&name, args) else { return false };
@@ -1299,7 +1620,8 @@ where
         }
         let (rest, last) = args[first..].split_at(given.len());
         let (before, wide) = (self.passed, self.wide);
-        let same = self.last_facts(&name, last) && self.all(&given, rest);
+        let ghosts = self.ghost_places(&name);
+        let same = self.last_facts(&name, last) && self.all_but(ghosts.get(first..).unwrap_or_default(), &given, rest);
         let is_through = self.passed != before || wrapped.is_some();
         same && (first == 0 || !is_through || self.left_out_types((&name, first, wrapped), &given, &all, self.wide != wide))
     }
@@ -1310,8 +1632,43 @@ where
         if names.is_empty() {
             return true;
         }
+        if let Some(own) = of_the_kernel(name) {
+            return names.iter().all(|(i, n)| own.get(first + i) == Some(n));
+        }
+        if let Some((Made::Instance(full, _), _)) = self.all.made(name) {
+            // The parameters of the type stand first.
+            let own = &full.member.params;
+            let of_type = self.of_the_type(name, own.len());
+            let is = |i: usize, n: &str| (first + i).checked_sub(of_type).and_then(|i| own.get(i)).is_some_and(|p| p.name == n);
+            return names.iter().all(|(i, n)| *n != "_" && is(*i, n));
+        }
         let Some((params, ..)) = self.written(name) else { return false };
         names.iter().all(|(i, n)| *n != "_" && params.get(first + i).is_some_and(|p| p.name == *n))
+    }
+
+    /// The same for arguments of which `ghosts` says which ones are not computed.
+    fn all_but(&mut self, ghosts: &[bool], written: &[&'p Expr<'s>], core: &[TermRef]) -> bool {
+        written.len() == core.len()
+            && written.iter().zip(core).enumerate().all(|(i, (e, t))| self.computed_if(ghosts.get(i) != Some(&true), |l| l.same(e, t)))
+    }
+
+    /// Whether each parameter that a call of `name` can give is ghost. Nothing where nothing is computed.
+    pub(crate) fn ghost_places(&self, name: &str) -> Vec<bool> {
+        if !self.inside.runs {
+            return Vec::new();
+        }
+        let of = |params: &[Param]| params.iter().filter(|p| !is_hidden(&p.name)).map(|p| p.mult == Mult::Ghost).collect::<Vec<_>>();
+        match (self.declared)(name) {
+            Some(d @ (Decl::Fn(_) | Decl::Rec(_))) => d.fns().find(|f| &*f.name == name).map(|f| of(&f.params)).unwrap_or_default(),
+            Some(Decl::Extern(e)) => of(&e.params),
+            Some(Decl::Data(d)) if *d.name != *name => {
+                let ctor = d.ctors.iter().find(|c| name.strip_prefix(&*d.name).and_then(|n| n.strip_prefix('.')) == Some(&*c.name));
+                ctor.map(|c| vec![true; d.params.len()].into_iter().chain(of(&c.fields)).collect()).unwrap_or_default()
+            }
+            // Of a type nothing is computed.
+            Some(Decl::Data(_) | Decl::TypeConst(_)) => vec![true; 64],
+            _ => Vec::new(),
+        }
     }
 
     fn all(&mut self, written: &[&'p Expr<'s>], core: &[TermRef]) -> bool {
@@ -1320,6 +1677,15 @@ where
 
     /// `Eq`, `refl` and `Eq.elim` (3.6).
     fn special(&mut self, path: &[&str], given: &[&'p Expr<'s>], t: &TermRef) -> Option<bool> {
+        // In an instance the short name of a member comes first (5.14).
+        if self.inside.on && path == ["refl"] && self.is_member(path) {
+            return None;
+        }
+        // What `Eq.elim` gives can be a function, which is called at once.
+        if let ([SPECIAL_EQ, "elim"], Some((first, more @ [_, ..]))) = (path, given.split_at_checked(6)) {
+            let (head, args) = spine(t);
+            return Some(args.len() == more.len() && self.special(path, first, &head) == Some(true) && self.all(more, &args));
+        }
         let core: Vec<TermRef> = match (path, &**t) {
             ([SPECIAL_EQ], Term::Eq { ty, lhs, rhs, .. }) => vec![ty.clone(), lhs.clone(), rhs.clone()],
             (["refl"], Term::Refl { ty, val, .. }) => vec![ty.clone(), val.clone()],
@@ -1329,15 +1695,34 @@ where
             ([SPECIAL_EQ] | ["refl"] | [SPECIAL_EQ, "elim"], _) => return Some(false),
             _ => return None,
         };
-        Some(self.all(given, &core))
+        // Only the last argument of `Eq.elim` is a value, and the rest is about types.
+        let Some(((last, value), (rest, types))) = given.split_last().zip(core.split_last()).map(|((a, b), (c, d))| ((a, c), (b, d)))
+        else {
+            return Some(core.is_empty());
+        };
+        let is_value = matches!(&**t, Term::EqElim { .. });
+        Some(self.computed_if(false, |l| l.all(rest, types)) && self.computed_if(is_value, |l| l.same(last, value)))
+    }
+
+    /// How many parameters the function `name` of an instance has in front of the `own` ones of the member.
+    fn of_the_type(&self, name: &str, own: usize) -> usize {
+        self.parameters(name).map_or(0, |n| self.written_places(name, n).len()).saturating_sub(own)
     }
 
     /// How many first arguments and how many facts a call of `name` leaves out that has `lists` lists of
     /// arguments, `given` arguments in all (3.6, 3.7).
     pub(crate) fn left_out(&self, name: &str, lists: usize, given: usize) -> (usize, usize) {
-        // The two functions of the kernel that have a condition are not in a file (5.2).
-        if matches!(name, I64_DIV | I64_REM) && given == 2 {
-            return (0, 1);
+        if let Some(names) = of_the_kernel(name) {
+            return (0, usize::from(names.len() == 3 && given == 2));
+        }
+        // The function of an instance is in no file. It has the parameters of the type first, which the values show, and then those of
+        // the member.
+        if let Some((Made::Instance(full, _), _)) = self.all.made(name) {
+            let own = &full.member.params;
+            let facts = own.iter().rev().take_while(|p| p.condition).count();
+            let first = self.of_the_type(name, own.len());
+            let left = own.len().checked_sub(given).filter(|left| lists == 1 && (*left == 0 || *left == facts));
+            return left.map_or((0, 0), |facts| (first, facts));
         }
         let params = self.ghosts_of(name);
         let n = params.len();
@@ -1360,9 +1745,19 @@ where
         self.ghosts_of(name).iter().rev().take_while(|fact| **fact).count()
     }
 
+    /// `f`, if `name` is its lemma `f.unfold`, which no file has.
+    fn unfolded<'n>(&self, name: &'n str) -> Option<&'n str> {
+        name.strip_suffix(".unfold").filter(|_| !(self.declared)(name).is_some_and(|d| d.names().any(|n| **n == *name)))
+    }
+
     /// For each parameter of the declaration `name`, whether it is ghost and of the type of a fact. Empty for a
     /// type, whose arguments are never left out.
     fn ghosts_of(&self, name: &str) -> Vec<bool> {
+        // In the lemma every parameter is ghost (6.5).
+        if let Some(of) = self.unfolded(name) {
+            let f = (self.declared)(of).and_then(|d| d.fns().find(|f| *f.name == *of));
+            return f.map(|f| f.params.iter().filter(|p| !is_hidden(&p.name)).map(|p| is_fact(&p.ty)).collect()).unwrap_or_default();
+        }
         let of = |params: &[Param]| {
             params.iter().filter(|p| !is_hidden(&p.name)).map(|p| p.mult == Mult::Ghost && is_fact(&p.ty)).collect::<Vec<_>>()
         };
@@ -1394,13 +1789,15 @@ where
         let written = &params[..n - facts];
         let shows = |ty: &Expr, i: usize| self.shows(ty, params[i].name);
         let types = written.iter().rposition(|p| matches!(p.ty, Expr::Type(_) | Expr::Own)).map_or(0, |i| i + 1);
+        let is_lemma = self.unfolded(name).is_some();
         let follows = |m: usize| {
             (0..m).all(|i| {
-                // Another parameter of the same name hides it.
-                let hidden = params[i].name == "_" || params[i + 1..n - facts].iter().any(|p| p.name == params[i].name);
-                let ghost = i < of_data || params[i].mult == Mult::Ghost;
-                let result = i < of_data || ret.is_some_and(|r| shows(r, i));
-                !hidden && ((ghost && result) || written[m..].iter().any(|p| shows(&p.ty, i)))
+                // Another parameter of the same name hides it from those behind that one.
+                let next = params[i + 1..n - facts].iter().position(|p| p.name == params[i].name).map_or(n - facts, |k| i + 1 + k);
+                let hidden = params[i].name == "_" || next < m;
+                let ghost = i < of_data || is_lemma || params[i].mult == Mult::Ghost;
+                let result = i < of_data || (next == n - facts && ret.is_some_and(|r| shows(r, i)));
+                !hidden && ((ghost && result) || written[m..].iter().take((next + 1).saturating_sub(m)).any(|p| shows(&p.ty, i)))
             })
         };
         (types.max(1)..=written.len()).rev().find(|m| follows(*m)).unwrap_or(0)
@@ -1425,11 +1822,17 @@ where
                 _ => None,
             }
         };
+        if let Some(f) = self.unfolded(name) {
+            return self.written(f);
+        }
         let all = self.all;
+        if let Some(s) = all.find(name) {
+            return of(s).or_else(|| self.of_results(name));
+        }
         if let Some((Made::Member(full) | Made::Default(full), _)) = all.made(name) {
             return Some((full.written(), 0, Some(&full.member.ret)));
         }
-        all.find(name).and_then(of).or_else(|| self.of_results(name)).or_else(|| {
+        self.of_results(name).or_else(|| self.of_results(name)).or_else(|| {
             let (data, ctor) = name.rsplit_once('.')?;
             let Says::Data { params, ctors, .. } = &all.find(data)?.says else { return None };
             let fields = &ctors.iter().find(|(c, _)| *c == ctor)?.1;
@@ -1493,8 +1896,7 @@ where
         if matches!(self.all.find(name).map(|s| &s.says), Some(Says::Data { .. } | Says::BuiltinType { .. })) {
             return true;
         }
-        // The body is not read a second time. It says here only what a call may leave out, and the arguments that were
-        // found for that are checked by their types.
+        // This says only what a call may leave out, and the arguments that were found for that are checked by their types.
         let Some(Decl::Fn(f)) = (self.declared)(name) else { return false };
         *f.name == *name
             && f.decreases.is_none()
@@ -1522,31 +1924,14 @@ where
     fn element(&mut self, a: &'p Expr<'s>, i: &'p Expr<'s>, t: &TermRef) -> bool {
         let (head, args) = spine(t);
         let Term::Global { name, .. } = &*head else { return false };
-        // The number of arguments before the array.
-        let before = match &**name {
-            "Array.get" => 2,
-            "vec.at" | "vec.part_at" | "Bytes.get" | "I32s.get" | "I16s.get" | "F32s.get" => 1,
-            "Str.byte" | "text.part_at" => 0,
-            _ => match self.is_element(name) {
-                Some(before) => before,
-                None => return false,
-            },
-        };
+        let Some(before) = self.element_of(name) else { return false };
         let [of, at, facts @ ..] = args.get(before..).unwrap_or_default() else { return false };
         self.same(a, of) && self.same(i, at) && facts.iter().all(|f| self.proved(f))
     }
 
-    /// Whether `name` is `D.at` for a type `D`, the function of `a[i]` for its values (3.7), and how many parameters `D` has.
-    fn is_element(&self, name: &str) -> Option<usize> {
-        let of = name.strip_suffix(".at")?;
-        let Some(Decl::Data(d)) = (self.declared)(of) else { return None };
-        let before = d.params.len();
-        (self.declared)(name)?.fns().find(|f| &*f.name == name && f.kind == FnKind::Total)?;
-        Some(before)
-    }
-
     /// The call `member(a, b)` of an interface of the library, which an operator stands for (5.14). `turned` says that `b` is its first operand.
-    fn by_instance(&mut self, member: [&str; 3], a: &'p Expr<'s>, b: &'p Expr<'s>, turned: bool, t: &TermRef) -> bool {
+    /// `op` is the operator in the text.
+    fn by_instance(&mut self, (op, member): (&str, [&str; 3]), a: &'p Expr<'s>, b: &'p Expr<'s>, turned: bool, t: &TermRef) -> bool {
         let (head, args) = spine(t);
         // Those of `Str` and `Bool` have names of their own.
         if let (["std", "Ord", "le"], Term::Global { name, .. }, [x, y]) = (member, &*head, args.as_slice()) {
@@ -1554,18 +1939,36 @@ where
                 return self.same(a, x) && self.same(b, y);
             }
         }
+        if matches!(&*head, Term::Global { name, .. } if matches!(self.all.made(name), Some((Made::Instance(_, i), _)) if has_operators(&i.of)))
+        {
+            return false;
+        }
         let wide = self.wide;
-        // `a +% b` of a `u64` is `u64.add_wraps(a, b)`. So is `a + b` in a package where sums wrap around, and elsewhere the two are equal
-        // by definition.
-        let wraps = matches!((member, &*head), (["std", "Add" | "Sub" | "Mul", op], Term::Global { name, .. }) if is_wrapping(name, op));
+        // `a +% b` of a `u64` is `u64.add_wraps(a, b)`, and so is `a + b` in a package where sums wrap around. Elsewhere `a + b` is the
+        // function of the instance, which ends the program (5.13).
+        let of_sum = match (member, &*head) {
+            (["std", "Add" | "Sub" | "Mul", f], Term::Global { name, .. }) => wide_sum(name, member[1], f),
+            _ => None,
+        };
+        let has_to_wrap = op.ends_with('%') || self.inside.overflow == Overflow::Wrap;
+        if of_sum.is_some_and(|wraps| wraps != has_to_wrap) {
+            return false;
+        }
         let same = match args.as_slice() {
-            [x, y] if wraps => self.same(a, x) && self.same(b, y),
+            [x, y] if of_sum == Some(true) => self.same(a, x) && self.same(b, y),
             _ => self.member_call(&member, (&[], &[a, b]), (&head, &args), None, true) == Some(true),
         };
         let [.., x, y] = args.as_slice() else { return false };
         let compares = matches!(member, ["std", "Ord" | "Equal", _]);
         let (first, second) = if turned { ((b, y), (a, x)) } else { ((a, x), (b, y)) };
         same && (self.wide == wide || self.of_operands(first, second, compares))
+    }
+
+    /// The same with the operands in the other order. The one that stands first in the text runs first.
+    fn turned_instance(&mut self, (op, member): (&str, [&str; 3]), a: &'p Expr<'s>, b: &'p Expr<'s>, t: &TermRef) -> bool {
+        let (_, args) = spine(t);
+        let [.., x, y] = args.as_slice() else { return false };
+        self.in_order(&[(b, y), (a, x)], &mut |l| l.by_instance((op, member), a, b, true, t))
     }
 
     /// Whether the text of the two operands of an operator, with a literal of a `u64` or an `i128` in them, shows that type. The first one
@@ -1579,11 +1982,25 @@ where
 
     // ----- operators ----------------------------------------------------------------
 
-    fn operator(&mut self, op: &str, a: &'p Expr<'s>, b: &'p Expr<'s>, t: &TermRef) -> bool {
+    pub(crate) fn operator(&mut self, op: &str, a: &'p Expr<'s>, b: &'p Expr<'s>, t: &TermRef) -> bool {
         let (name, swapped) = match op {
             "==" => return self.equality(a, b, t),
             "!=" => return self.not(t, |l, s| l.equality(a, b, s)),
             "!=." => return self.not(t, |l, s| l.operator("==.", a, b, s)),
+            "&&" | "||" if self.inside.on => {
+                let mut es = vec![Operand::Value(a)];
+                let mut rest = b;
+                while let Expr::Two(more, a, b) = rest {
+                    if *more != op {
+                        break;
+                    }
+                    es.push(Operand::Value(a));
+                    rest = b;
+                }
+                // What stands in brackets is one operand.
+                es.push(Operand::Value(rest));
+                return self.chain(op == "&&", &es, t);
+            }
             "&&" | "||" => {
                 let Some((scrut, equation, yes, no)) = two_arms(t) else { return false };
                 let (second, constant) = if op == "&&" { (yes, no) } else { (no, yes) };
@@ -1596,8 +2013,12 @@ where
                 None => return false,
             },
         };
-        let tested = if matches!(op, "+" | "-" | "*") { computed(t, name) } else { None };
-        if let Some((x, y)) = tested.or_else(|| operands(t, name)) {
+        if matches!(op, "+" | "-" | "*") {
+            if let Some((x, y, how)) = sum(t, name) {
+                // The test of a sum stands behind what its operands do.
+                return self.may_sum(how) && self.same(a, x) && self.same(b, y) && self.is_tested(t, how);
+            }
+        } else if let Some((x, y)) = operands(t, name) {
             let (x, y) = if swapped { (y, x) } else { (x, y) };
             return self.same(a, x) && self.same(b, y);
         }
@@ -1607,16 +2028,21 @@ where
         const LE: [&str; 3] = ["std", "Ord", "le"];
         match op {
             // `+%` of a type with an instance of its own is its `+`, except for `u64` and `i128`.
-            "+" | "+%" => self.by_instance(["std", "Add", "add"], a, b, false, t),
-            "-" | "-%" => self.by_instance(["std", "Sub", "sub"], a, b, false, t),
-            "*" | "*%" => self.by_instance(["std", "Mul", "mul"], a, b, false, t),
-            "<=" => self.by_instance(LE, a, b, false, t),
-            ">=" => self.by_instance(LE, b, a, true, t),
+            "+" | "+%" => self.by_instance((op, ["std", "Add", "add"]), a, b, false, t),
+            "-" | "-%" => self.by_instance((op, ["std", "Sub", "sub"]), a, b, false, t),
+            "*" | "*%" => self.by_instance((op, ["std", "Mul", "mul"]), a, b, false, t),
+            "<=" => self.by_instance((op, LE), a, b, false, t),
+            ">=" => self.turned_instance((op, LE), b, a, t),
             // `a < b` is `!(b <= a)`.
-            "<" => turned(t).is_some_and(|le| self.by_instance(LE, b, a, true, le)),
-            ">" => turned(t).is_some_and(|le| self.by_instance(LE, a, b, false, le)),
+            "<" => turned(t).is_some_and(|le| self.turned_instance((op, LE), b, a, le)),
+            ">" => turned(t).is_some_and(|le| self.by_instance((op, LE), a, b, false, le)),
             _ => false,
         }
+    }
+
+    /// Whether the test of the sum `t`, which was just compared, may stand here, if it has one.
+    fn is_tested(&mut self, t: &TermRef, how: Sum) -> bool {
+        how != Sum::Exact || matches!(&**t, Term::App { arg, .. } if self.fits(arg))
     }
 
     /// Whether an operator of `f32` with the operands `x` and `y` is that of the text with the operands `a` and `b`. Where a literal is among them, what says
@@ -1647,29 +2073,21 @@ where
                 return self.same(a, x) && self.same(b, y) && (self.wide == wide || self.of_operands((a, x), (b, y), true));
             }
         }
-        self.by_instance(["std", "Equal", "eq"], a, b, false, t)
-    }
-
-    /// Whether `name` is `D.eq` for a data type or a builtin type `D`, whose last two of `n` parameters are values of `D`. Of a
-    /// refinement the values are compared.
-    fn is_equality(&self, name: &str, n: usize) -> bool {
-        let Some(of) = name.strip_suffix(".eq").filter(|of| ![F64, SINGLE].contains(of) && self.refinement(of).is_none()) else {
-            return false;
-        };
-        let Some(d @ (Decl::Fn(_) | Decl::Rec(_))) = (self.declared)(name) else { return false };
-        let is_of = |p: &Param| is_global(&spine(&p.ty).0, of);
-        d.fns().any(|f| {
-            let last = f.params.len().checked_sub(2).map(|i| &f.params[i..]);
-            &*f.name == name && f.kind == FnKind::Total && f.params.len() == n && last.is_some_and(|two| two.iter().all(is_of))
-        })
+        // Without a `D.eq` an instance has it.
+        let is_it = !matches!(&*head, Term::Global { name, .. } if !self.is_of_instance(name, "std.Equal.eq"));
+        is_it && self.by_instance(("==", ["std", "Equal", "eq"]), a, b, false, t)
     }
 
     /// `value in lo..hi`: `lo <= value && value < hi`, each what it is for the type of the values.
     fn within_range(&mut self, value: &'p Expr<'s>, (lo, hi, closed): (&'p Expr<'s>, &'p Expr<'s>, bool), t: &TermRef) -> bool {
+        let to = if closed { "<=" } else { "<" };
+        if self.inside.on {
+            return self.chain(true, &[Operand::From(value, lo), Operand::To(value, to, hi)], t);
+        }
         let Some((first, equation, second, no)) = two_arms(t) else { return false };
         self.operator("<=", lo, value, first)
             && is_global(no, BOOL_FALSE)
-            && self.under_equation(equation, None, |l| l.operator(if closed { "<=" } else { "<" }, value, hi, second))
+            && self.under_equation(equation, None, |l| l.operator(to, value, hi, second))
     }
 
     /// `value in "ab"`: `value == 'a' || value == 'b'`.
@@ -1690,6 +2108,14 @@ where
     /// `value with { f = e }`: the constructor with these fields and those of `value`. What a proof says about a field
     /// that is new is proved again.
     fn changed(&mut self, value: &'p Expr<'s>, new: &'p [(&'s str, Expr<'s>)], t: &TermRef) -> bool {
+        if self.inside.on {
+            if matches!(&**t, Term::Let { .. }) {
+                return self.under_made_up(t, &mut |l, t| l.changed(value, new, t));
+            }
+            if let Some(same) = self.taken_apart(value, t, &mut |l, t| l.changed(value, new, t)) {
+                return same;
+            }
+        }
         let (head, args) = spine(t);
         let Term::Global { name, .. } = &*head else { return false };
         let Some(Decl::Data(d)) = (self.declared)(name) else { return false };
@@ -1700,9 +2126,23 @@ where
             return false;
         }
         let mut is_read = false;
-        for (f, a) in c.fields.iter().zip(&args[d.params.len()..]) {
-            let same = match new.iter().find(|(field, _)| *field == &*f.name) {
-                Some((_, e)) => self.same(e, a),
+        // The old value is computed also if nothing of it is left.
+        let old = if self.inside.on { self.old_value(value) } else { None };
+        let own = &args[d.params.len()..];
+        // Up to the last one with a `?` they stand in front of a `par let` around this (7.4).
+        let last = new.iter().rposition(|(_, e)| crate::body::tries_out(e));
+        // The old value comes first, and then the new ones in the order of the text.
+        let is_new = |f: &Param| new.iter().position(|(field, _)| *field == &*f.name);
+        let mut order: Vec<_> = c.fields.iter().zip(own).collect();
+        order.sort_by_key(|(f, _)| is_new(f).map_or(0, |i| i + 1));
+        for (f, a) in order {
+            let same = match is_new(f) {
+                Some(i) => {
+                    let beside = if last.is_some_and(|last| i <= last) { self.inside.beside.take() } else { None };
+                    let same = self.computed_if(f.mult != Mult::Ghost, |l| l.same(&new[i].1, a));
+                    self.inside.beside = self.inside.beside.or(beside);
+                    same
+                }
                 None if self.field(a, &f.name, |l, s| l.same(value, s)) => {
                     is_read = true;
                     true
@@ -1716,8 +2156,15 @@ where
         if is_read {
             return true;
         }
+        if old.is_none() && self.inside.on && self.inside.runs && !matches!(value, Expr::Name(_)) {
+            return false;
+        }
         // Nothing of the old value is left, so only its type says which constructor it is.
-        match self.is_value_of(value, &d.name) {
+        let answer = match old {
+            Some(t) => self.is_changed(value, &t, &d.name),
+            None => self.is_value_of(value, &d.name),
+        };
+        match answer {
             Answer::Same => true,
             Answer::Different => false,
             Answer::Unknown => {
@@ -1734,7 +2181,7 @@ where
     }
 
     /// In an arm after its fields: the match may bind an equation, with the name that the text gives.
-    fn under_equation(&mut self, equation: Option<&Name>, with: Option<&'p str>, arm: impl FnOnce(&mut Self) -> bool) -> bool {
+    pub(crate) fn under_equation(&mut self, equation: Option<&Name>, with: Option<&'p str>, arm: impl FnOnce(&mut Self) -> bool) -> bool {
         match (equation, with) {
             (Some(core), _) if with.is_none_or(|w| w == &**core) => {
                 self.bind(with.unwrap_or("_"), None);
@@ -1772,7 +2219,7 @@ where
         if let Some((name, ty)) = returns {
             let Some(m) = motive else { return false };
             self.bind(name.unwrap_or("_"), scrut_ty.as_ref());
-            let same = self.same(ty, &m.body);
+            let same = self.computed_if(false, |l| l.same(ty, &m.body));
             self.unbind(1);
             if !same {
                 return false;
@@ -1813,6 +2260,24 @@ where
         used.into_iter().all(|u| u)
     }
 
+    /// The declaration of the constructor `ctor` of the type `ty`.
+    pub(crate) fn ctor_of(&self, ty: &TermRef, ctor: &str) -> Option<&'d CtorDecl> {
+        let Term::Global { name, .. } = head_of(ty) else { return None };
+        let Some(Decl::Data(d)) = (self.declared)(name) else { return None };
+        d.ctors.iter().find(|c| *c.name == *ctor)
+    }
+
+    /// The names of the fields of the constructor `ctor` of the type `ty`.
+    pub(crate) fn fields_of(&self, ty: &TermRef, ctor: &str) -> Option<Vec<Name>> {
+        Some(self.ctor_of(ty, ctor)?.fields.iter().map(|f| f.name.clone()).collect())
+    }
+
+    /// Their types, for a value of the type `ty`, each under the fields before it.
+    pub(crate) fn types_of_fields(&self, ty: Option<&TermRef>, ctor: &str) -> Vec<Option<TermRef>> {
+        let Some(ty) = ty else { return Vec::new() };
+        self.ctor_of(ty, ctor).map_or_else(Vec::new, |c| self.field_types(&spine(ty).1, c))
+    }
+
     fn arm(
         &mut self,
         w: &'p read::Arm<'s>,
@@ -1826,12 +2291,7 @@ where
         if w.fields.len() > arm.binders.len() || (!is_rest && arm.mults[w.fields.len()..].iter().any(|m| *m != Mult::Ghost)) {
             return false;
         }
-        let types = ty.map_or_else(Vec::new, |ty| {
-            let (head, args) = spine(ty);
-            let Term::Global { name, .. } = &*head else { return Vec::new() };
-            let Some(Decl::Data(d)) = (self.declared)(name) else { return Vec::new() };
-            d.ctors.iter().find(|c| c.name == arm.ctor).map_or_else(Vec::new, |c| self.field_types(&args, c))
-        });
+        let types = self.types_of_fields(ty, &arm.ctor);
         for i in 0..arm.binders.len() {
             self.bind(w.fields.get(i).copied().unwrap_or("_"), types.get(i).cloned().flatten().as_ref());
         }
@@ -1869,24 +2329,28 @@ pub(crate) fn arguments<'p, 's>(lists: &[&'p [Expr<'s>]]) -> (Vec<(usize, &'s st
 pub(crate) type Written<'s> = read::Param<'s>;
 
 /// `f(a, b)` for the function `name`.
-fn operands<'t>(t: &'t TermRef, name: &str) -> Option<(&'t TermRef, &'t TermRef)> {
+pub(crate) fn operands<'t>(t: &'t TermRef, name: &str) -> Option<(&'t TermRef, &'t TermRef)> {
     let Term::App { fun, arg: b, .. } = &**t else { return None };
     let Term::App { fun, arg: a, .. } = &**fun else { return None };
     is_global(fun, name).then_some((a, b))
 }
 
-/// The same where the value of a constant is computed: with a proof that the result of `wraps` fits, which the second checker has
+/// The same for the sum that `wraps` is, computed in any way: with a proof that the result fits, which the second checker has
 /// looked at, or with a test (5.13). Both are equal to `wraps` by definition.
-fn computed<'t>(t: &'t TermRef, wraps: &str) -> Option<(&'t TermRef, &'t TermRef)> {
+pub(crate) fn sum<'t>(t: &'t TermRef, wraps: &str) -> Option<(&'t TermRef, &'t TermRef, Sum)> {
+    if let Some((a, b)) = operands(t, wraps) {
+        return Some((a, b, Sum::Wraps));
+    }
     let of = OVERFLOWING.iter().find(|of| of.wraps == wraps)?;
-    operands(t, of.or_stop).or_else(|| match &**t {
-        Term::App { fun, .. } => operands(fun, of.exact),
+    let as_exact = || match &**t {
+        Term::App { fun, .. } => operands(fun, of.exact).map(|(a, b)| (a, b, Sum::Exact)),
         _ => None,
-    })
+    };
+    operands(t, of.or_stop).map(|(a, b)| (a, b, Sum::Stops)).or_else(as_exact)
 }
 
 /// The parts of a match on a `Bool`: what it looks at, the name of its equation, and the arms for true and false.
-fn two_arms(t: &TermRef) -> Option<(&TermRef, Option<&Name>, &TermRef, &TermRef)> {
+pub(crate) fn two_arms(t: &TermRef) -> Option<(&TermRef, Option<&Name>, &TermRef, &TermRef)> {
     let Term::Match { scrut, eq_name, arms, .. } = &**t else { return None };
     let arm = |name: &str| arms.iter().find(|a| &*a.ctor == name && a.binders.is_empty()).map(|a| &a.body);
     let (yes, no) = (arm("true")?, arm("false")?);
@@ -1894,7 +2358,7 @@ fn two_arms(t: &TermRef) -> Option<(&TermRef, Option<&Name>, &TermRef, &TermRef)
 }
 
 /// `Eq(Bool, ..)` or `Eq(i64, ..)`.
-fn is_fact(ty: &Term) -> bool {
+pub(crate) fn is_fact(ty: &Term) -> bool {
     matches!(ty, Term::Eq { ty, .. } if is_global(ty, BOOL) || is_global(ty, I64))
 }
 
@@ -1902,6 +2366,8 @@ fn is_fact(ty: &Term) -> bool {
 pub(crate) fn at_variable<'t>(pattern: &Term, idx: u32, ty: &'t TermRef, inside: usize) -> Option<(&'t TermRef, usize)> {
     match (pattern, &**ty) {
         (Term::Var { idx: i, .. }, _) if *i == idx => Some((ty, inside)),
+        // Two types with other names have no parts that belong together.
+        (Term::App { .. }, Term::App { .. }) if are_other_names(head_of(pattern), head_of(ty)) => None,
         (Term::App { fun: f, arg: a, .. }, Term::App { fun: g, arg: b, .. }) => {
             at_variable(f, idx, g, inside).or_else(|| at_variable(a, idx, b, inside))
         }
@@ -1913,6 +2379,10 @@ pub(crate) fn at_variable<'t>(pattern: &Term, idx: u32, ty: &'t TermRef, inside:
         }
         _ => None,
     }
+}
+
+fn are_other_names(a: &Term, b: &Term) -> bool {
+    matches!((a, b), (Term::Global { name: a, .. }, Term::Global { name: b, .. }) if a != b)
 }
 
 /// `b` of the call `std.not(b)`.

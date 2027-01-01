@@ -36,7 +36,7 @@ use vow_syntax::{
 
 use crate::disk;
 use crate::host::{Host, Program, Rules};
-use crate::outline;
+use crate::{outline, said};
 
 /// How many declarations [`Engine::found`] keeps its answers for.
 const MAX_FOUND: usize = 2000;
@@ -84,6 +84,8 @@ struct Root {
     pass: Option<Pass>,
     /// Whether something changed since the last pass began.
     stale: bool,
+    /// Whether [`Engine::compare`] has looked at the analysis.
+    compared: bool,
 }
 
 /// A file of a loaded program, with the session's number.
@@ -305,6 +307,10 @@ pub struct Engine {
     prelude: Option<Rc<State>>,
     prelude_size: usize,
     stages: HashMap<Hash, Weak<Stage>>,
+    /// Those whose declarations say what their file says.
+    agreed: HashSet<Hash>,
+    /// See [`Engine::compared`].
+    compared: usize,
     /// The texts of declarations that cannot be checked, because that panicked or for a reason
     /// that [`Engine::refuse`] was given: the code and the message of the diagnostic.
     refused: HashMap<String, (&'static str, String)>,
@@ -449,6 +455,8 @@ impl Engine {
             prelude: None,
             prelude_size: 0,
             stages: HashMap::new(),
+            agreed: HashSet::new(),
+            compared: 0,
             refused: HashMap::new(),
             looked: None,
             proofs: HashMap::new(),
@@ -1142,6 +1150,85 @@ impl Engine {
         })
     }
 
+    /// An open file whose program has no error and was not compared with its text yet, when nothing else is to do.
+    pub fn uncompared(&self) -> Option<PathBuf> {
+        self.order.iter().find(|p| self.recheck && !self.is_pending(p) && self.is_open_for_comparison(p)).cloned()
+    }
+
+    fn is_open_for_comparison(&self, path: &Path) -> bool {
+        self.open.get(path).is_some_and(|d| !d.root.compared && d.root.analysis.as_ref().is_some_and(|a| a.accepted && a.diags.is_empty()))
+    }
+
+    /// Compares what was checked for the program of the open file `path` with its text (docs/LANGUAGE.md 9.6). A difference is a new
+    /// analysis with errors. It is no part of a pass because it reads all files of the program, so that nobody waits for it at each key.
+    pub fn compare(&mut self, path: &Path) {
+        if !self.recheck || self.is_pending(path) || !self.is_open_for_comparison(path) {
+            return;
+        }
+        if catch_unwind(AssertUnwindSafe(|| self.compare_with_text(path))).is_err() {
+            self.give_up(path);
+        }
+        if let Some(d) = self.open.get_mut(path) {
+            d.root.compared = true;
+        }
+    }
+
+    fn compare_with_text(&mut self, path: &Path) {
+        let Some(analysis) = self.analysis(path).cloned() else { return };
+        let (loaded, stages) = (analysis.loaded.clone(), analysis.stages.clone());
+        let Some(state) = self.state_after(&loaded, &stages, stages.len()) else { return };
+        let diags = self.differences(&loaded, &stages, state.checker.env());
+        if diags.is_empty() {
+            return;
+        }
+        if let Some(d) = self.open.get_mut(path) {
+            d.root.analysis = Some(Rc::new(Analysis { loaded, stages, as_check: diags.len(), accepted: true, diags }));
+        }
+        self.finished.push(path.to_path_buf());
+    }
+
+    /// How often a file was compared with what was checked for it (docs/LANGUAGE.md 9.6).
+    pub fn compared(&self) -> usize {
+        self.compared
+    }
+
+    /// The differences between the program's own files and what was checked for them. A file is compared once for the state that it was checked in.
+    fn differences(&mut self, loaded: &Loaded, stages: &[Rc<Stage>], env: &vow_kernel::Env) -> Vec<Diag> {
+        let prelude = self.host.prelude().iter().enumerate().map(|(i, (path, text))| said::File {
+            number: i as u32,
+            text,
+            library: true,
+            overflow: self.host.prelude_overflow(path),
+            visible: &[],
+            derived: &[],
+            decls: None,
+        });
+        let own = loaded.order().zip(stages).map(|(f, stage)| {
+            let is_new = !f.library && !self.agreed.contains(&stage.key);
+            said::File {
+                number: f.file,
+                text: &stage.report.text,
+                library: f.library,
+                overflow: f.overflow,
+                visible: &f.visible,
+                derived: &stage.report.derived,
+                decls: is_new.then(|| stage.report.decls.iter().map(|c| &*c.decl).collect()),
+            }
+        });
+        let files: Vec<said::File> = prelude.chain(own).collect();
+        if files.iter().all(|f| f.decls.is_none()) {
+            return Vec::new();
+        }
+        self.compared += files.iter().filter(|f| f.decls.is_some()).count();
+        let wrong = said::differences(&files, &|n| env.decl(n));
+        if wrong.is_empty() {
+            let known = &self.stages;
+            self.agreed.retain(|key| known.get(key).is_some_and(|s| s.strong_count() > 0));
+            self.agreed.extend(stages.iter().map(|s| s.key));
+        }
+        wrong
+    }
+
     /// Puts together what a complete pass found.
     fn finish(&mut self, path: &Path, pass: Pass) -> Step {
         let Pass { loaded, stages, .. } = pass;
@@ -1208,6 +1295,7 @@ impl Engine {
         self.stages.retain(|_, s| s.strong_count() > 0);
         if let Some(d) = self.open.get_mut(path) {
             d.root.analysis = Some(Rc::new(Analysis { loaded, stages, diags, as_check, accepted: front == 0 }));
+            d.root.compared = false;
         }
         self.finished.push(path.to_path_buf());
         Step::Worked

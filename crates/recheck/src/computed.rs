@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use vow_core::builtins::*;
-use vow_core::{Arm, Decl, Motive, Mult, Name, Span, Term, TermRef};
+use vow_core::{Arm, Decl, FnKind, Motive, Mult, Name, Span, Term, TermRef};
 
 use crate::env::*;
 use crate::machine::{Ctx, Entry, Machine, R};
@@ -64,6 +64,20 @@ fn learn(core: &mut Core, seen: &mut HashSet<Name>, declared: crate::statement::
         }
         let Some(d) = declared(&name) else { continue };
         seen.extend(d.names().cloned());
+        if let Decl::Fn(f) = d {
+            if f.kind == FnKind::Proc || f.decreases.is_some() {
+                // Nothing that is computed looks into it, and those of a group (5.9) mention each other.
+                for t in f.params.iter().map(|p| &p.ty).chain([&f.ret]) {
+                    learn(core, seen, declared, t);
+                }
+                core.declare_member(f);
+                if f.has_unfold() {
+                    learn(core, seen, declared, &f.body);
+                    core.declare_lemma(f);
+                }
+                continue;
+            }
+        }
         for t in decl_terms(d) {
             learn(core, seen, declared, t);
         }
@@ -123,6 +137,22 @@ impl<'p, 's, 'd> Look<'p, 's, 'd>
 where
     's: 'p,
 {
+    /// The type `ty` behind the parameters `before`, if it stands for another one.
+    pub(crate) fn computed_behind(&self, before: &[vow_core::Param], ty: &TermRef) -> Option<TermRef> {
+        if !matches!(head_of(ty), Term::Global { name, .. } if (self.declared)(name).is_some_and(|d| d.fns().any(|f| f.name == *name))) {
+            return None;
+        }
+        let known = &self.all.known;
+        let mut core = known.try_borrow_mut().ok()?;
+        let mut seen = HashSet::new();
+        before.iter().map(|p| &p.ty).chain([ty]).for_each(|ty| learn(&mut core, &mut seen, self.declared, ty));
+        drop(core);
+        let core = known.borrow();
+        let mut ctx = Ctx::default();
+        ctx.e.extend(before.iter().map(|p| Entry { name: "_".into(), ty: p.ty.clone(), mult: Mult::Many, def: None }));
+        Machine::new(&core.globals, FUEL, Span::NONE).whnf(&ctx, ty).ok()
+    }
+
     /// Runs `f` with a machine for the scope as it is, which knows what `t` and `e` mention.
     pub(crate) fn computing<T>(
         &mut self,
@@ -166,6 +196,21 @@ where
 
     /// Whether the type of `t` is that of a fact, so that `t`, which the second checker has verified, is a proof.
     pub(crate) fn is_proof(&mut self, t: &TermRef) -> Answer {
+        // A variable with an equation, and all arguments of a lemma: nothing has to be computed.
+        let is_seen = match head_of(t) {
+            Term::Var { idx, .. } if matches!(**t, Term::Var { .. }) => {
+                let ty = self.depth.checked_sub(*idx as usize + 1).and_then(|l| self.types[l].as_deref());
+                matches!(ty, Some(Term::Eq { .. }))
+            }
+            Term::Global { name, .. } => match (self.declared)(name) {
+                Some(Decl::Fn(f)) => matches!(*f.ret, Term::Eq { .. }) && *f.name == **name && spine(t).1.len() == f.params.len(),
+                _ => false,
+            },
+            _ => false,
+        };
+        if is_seen {
+            return Answer::Same;
+        }
         self.computing(t, None, |_, m, ctx| of_fact(m, ctx, t).unwrap_or(Answer::Unknown)).unwrap_or(Answer::Unknown)
     }
 
@@ -194,7 +239,7 @@ where
     fn type_term(&mut self, m: &Machine, ctx: &mut Ctx, e: &'p Expr<'s>) -> Option<TermRef> {
         let t = self.term(m, ctx, e)?;
         let condition = match e {
-            Expr::Two(..) | Expr::Not(_) | Expr::Within { .. } | Expr::Among(..) => true,
+            Expr::Two(..) | Expr::Apart(_) | Expr::Not(_) | Expr::Within { .. } | Expr::Among(..) => true,
             Expr::Arrow(..) | Expr::Proc(..) | Expr::Type(_) | Expr::Own | Expr::Lambda(..) => false,
             // Whether it is one or a type is not looked for in there. What is computed is a type.
             Expr::If { .. } | Expr::Let { .. } | Expr::Match { .. } | Expr::With(..) => false,
@@ -236,13 +281,30 @@ where
         Some(mk(Term::Pi { mult: p.mult, name: p.name.into(), dom, cod, span: Span::NONE }))
     }
 
+    /// `a == b`, by the type of `a` (3.7).
+    fn equality_term(&self, m: &Machine, ctx: &mut Ctx, a: TermRef, b: TermRef) -> TermRef {
+        let (a, b) = of_one_type(m, ctx, a, b);
+        let Ok(ty) = type_of(m, ctx, &a).and_then(|ty| m.whnf(ctx, &ty)) else { return hole() };
+        let Term::Global { name: of, .. } = head_of(&ty) else { return hole() };
+        let f = match &**of {
+            I64 => I64_EQ.into(),
+            BOOL => STD_EQ_BOOL.into(),
+            STR => STR_EQ.into(),
+            of => match recorded(m.g, of, "std.Equal.eq") {
+                Some(f) if !self.has_equality(of) => f,
+                _ => Name::from(format!("{of}.eq")),
+            },
+        };
+        by_values(m, ctx, &f, &[a, b])
+    }
+
     pub(crate) fn term(&mut self, m: &Machine, ctx: &mut Ctx, e: &'p Expr<'s>) -> Option<TermRef> {
         let Ok(_deep) = m.enter() else { return Some(hole()) };
         Some(match e {
             Expr::Name(path) => return self.name_term(m, ctx, path),
-            Expr::Int(n) => mk(Term::Int { value: *n, span: Span::NONE }),
-            Expr::Float(x) => mk(Term::Float { bits: x.to_bits(), span: Span::NONE }),
-            Expr::Text(b) => mk(Term::Str { bytes: b.as_slice().into(), span: Span::NONE }),
+            Expr::Int(n, _) => mk(Term::Int { value: *n, span: Span::NONE }),
+            Expr::Float(x, _) => mk(Term::Float { bits: x.to_bits(), span: Span::NONE }),
+            Expr::Text(b, _) => mk(Term::Str { bytes: b.as_slice().into(), span: Span::NONE }),
             Expr::Type(n) => mk(Term::Type { level: *n, span: Span::NONE }),
             Expr::Own => mk(Term::Own { span: Span::NONE }),
             Expr::Auto => mk(Term::Auto { span: Span::NONE }),
@@ -254,8 +316,8 @@ where
             Expr::Call(..) => return self.call_term(m, ctx, e),
             Expr::Not(a) => choice(self.value(m, ctx, a)?, None, boolean(false), boolean(true)),
             Expr::Minus(a) => match &**a {
-                Expr::Int(n) => mk(Term::Int { value: n.wrapping_neg(), span: Span::NONE }),
-                Expr::Float(x) => mk(Term::Float { bits: (-x).to_bits(), span: Span::NONE }),
+                Expr::Int(n, _) => mk(Term::Int { value: n.wrapping_neg(), span: Span::NONE }),
+                Expr::Float(x, _) => mk(Term::Float { bits: (-x).to_bits(), span: Span::NONE }),
                 a => apps(global(I64_SUB), &[mk(Term::Int { value: 0, span: Span::NONE }), self.value(m, ctx, a)?]),
             },
             Expr::Two(op, a, b) => {
@@ -266,13 +328,14 @@ where
                     None => match *op {
                         "&&" => choice(a, None, b, boolean(false)),
                         "||" => choice(a, None, boolean(true), b),
-                        "==" => equality(m, ctx, a, b),
-                        "!=" => choice(equality(m, ctx, a, b), None, boolean(false), boolean(true)),
+                        "==" => self.equality_term(m, ctx, a, b),
+                        "!=" => choice(self.equality_term(m, ctx, a, b), None, boolean(false), boolean(true)),
                         "!=." => choice(of_floats(m, ctx, F64_EQ, a, b), None, boolean(false), boolean(true)),
                         _ => hole(),
                     },
                 }
             }
+            Expr::Apart(e) => return self.term(m, ctx, e),
             Expr::Within { value, lo, hi, closed } => {
                 let (x, lo, hi) = (self.value(m, ctx, value)?, self.value(m, ctx, lo)?, self.value(m, ctx, hi)?);
                 let to = operation(m, ctx, if *closed { I64_LE } else { I64_LT }, x.clone(), hi);
@@ -280,7 +343,7 @@ where
             }
             Expr::Among(value, bytes) => {
                 let x = self.value(m, ctx, value)?;
-                let mut is = |b: &u8| equality(m, ctx, x.clone(), mk(Term::Int { value: i64::from(*b), span: Span::NONE }));
+                let mut is = |b: &u8| self.equality_term(m, ctx, x.clone(), mk(Term::Int { value: i64::from(*b), span: Span::NONE }));
                 let Some((last, before)) = bytes.split_last() else { return Some(boolean(false)) };
                 before.iter().rfold(is(last), |rest, b| choice(is(b), None, boolean(true), rest))
             }
@@ -311,7 +374,7 @@ where
                 let of = self.term(m, ctx, of)?;
                 field_term(m, ctx, of, name)
             }
-            Expr::Named(..) | Expr::At(..) | Expr::Match { .. } => hole(),
+            Expr::Named(..) | Expr::At(..) | Expr::Match { .. } | Expr::Runs(_) => hole(),
         })
     }
 
@@ -363,6 +426,7 @@ where
             [name] => match self.variable(name) {
                 Some(Means::Variable(level)) => Path::Variable(level),
                 Some(Means::Given(e, scope)) => Path::Given(e, scope),
+                Some(Means::Whole(_)) => return Some(hole()),
                 Some(Means::Barrier) | None => Path::Global,
             },
             _ => match self.means(path) {
@@ -385,6 +449,7 @@ where
                 self.names.extend(hidden);
                 Some(fields(t?, ctx, 1))
             }
+            Path::Whole(_) => Some(hole()),
             Path::Constant(n) => Some(fields(global(&path[..n].join(".")), ctx, n)),
             Path::Global => match path {
                 ["true"] => Some(boolean(true)),
@@ -469,7 +534,7 @@ where
 
 /// Whether `t` can be a type: everything but a value that is seen to be one.
 fn may_be_type(m: &Machine, ctx: &Ctx, t: &TermRef) -> bool {
-    match &*spine(t).0 {
+    match head_of(t) {
         Term::Global { name, .. } => m.g.get(name).is_none_or(|g| !matches!(g.kind, Kind::Ctor { .. })),
         Term::Var { idx, .. } => ctx.get(*idx).is_none_or(|e| matches!(&*e.ty, Term::Type { .. } | Term::Own { .. } | Term::Hole { .. })),
         Term::Lam { .. } | Term::Int { .. } | Term::Str { .. } => false,
@@ -479,7 +544,7 @@ fn may_be_type(m: &Machine, ctx: &Ctx, t: &TermRef) -> bool {
 
 /// Whether `t` is seen to be a type.
 fn is_type(m: &Machine, ctx: &Ctx, t: &TermRef) -> bool {
-    match &*spine(t).0 {
+    match head_of(t) {
         Term::Type { .. } | Term::Own { .. } => true,
         Term::Global { name, .. } => m.g.get(name).is_some_and(|g| matches!(g.kind, Kind::Data { .. })),
         Term::Var { idx, .. } => ctx.get(*idx).is_some_and(|e| matches!(&*e.ty, Term::Type { .. } | Term::Own { .. })),
@@ -514,7 +579,7 @@ pub(crate) fn unrefined(m: &Machine, ctx: &mut Ctx, mut t: TermRef, field: Optio
 /// `t` where a value of the type `want` is expected, of which only the name matters. A value of a refinement of it is taken
 /// out; one that has to be put into a refinement is a hole.
 fn fitted(m: &Machine, ctx: &mut Ctx, t: TermRef, want: &TermRef) -> TermRef {
-    let Term::Global { name, .. } = &*spine(want).0 else { return t };
+    let Term::Global { name, .. } = head_of(want) else { return t };
     let t = single_of(literal_of(t, name), name);
     let mut of = t.clone();
     for _ in 0..MOST_LAYERS {
@@ -562,7 +627,7 @@ fn operation(m: &Machine, ctx: &mut Ctx, name: &str, a: TermRef, b: TermRef) -> 
     // In `1 + x` the first operand is an `i64`.
     let (a, b) = if member == "std.Ord.le" || !matches!(*a, Term::Int { .. }) { of_one_type(m, ctx, a, b) } else { (a, b) };
     let Ok(ty) = type_of(m, ctx, &a).and_then(|ty| m.whnf(ctx, &ty)) else { return hole() };
-    let f = match &*spine(&ty).0 {
+    let f = match head_of(&ty) {
         Term::Global { name: of, .. } if &**of == I64 => return apps(global(name), &[a, b]),
         Term::Global { name: of, .. } if &**of == STR && member == "std.Ord.le" => STD_LE_STR.into(),
         Term::Global { name: of, .. } if &**of == BOOL && member == "std.Ord.le" => STD_LE_BOOL.into(),
@@ -606,23 +671,6 @@ fn by_values(m: &Machine, ctx: &mut Ctx, f: &str, args: &[TermRef]) -> TermRef {
     let mut all = following(m, ctx, f, n.saturating_sub(args.len()), args);
     all.extend_from_slice(args);
     apps(global(f), &all)
-}
-
-/// `a == b`, by the type of `a` (3.7).
-fn equality(m: &Machine, ctx: &mut Ctx, a: TermRef, b: TermRef) -> TermRef {
-    let (a, b) = of_one_type(m, ctx, a, b);
-    let Ok(ty) = type_of(m, ctx, &a).and_then(|ty| m.whnf(ctx, &ty)) else { return hole() };
-    let Term::Global { name: of, .. } = &*spine(&ty).0 else { return hole() };
-    let f = match &**of {
-        I64 => I64_EQ.into(),
-        BOOL => STD_EQ_BOOL.into(),
-        STR => STR_EQ.into(),
-        of => match recorded(m.g, of, "std.Equal.eq") {
-            Some(f) if !m.g.contains_key(format!("{of}.eq").as_str()) => f,
-            _ => Name::from(format!("{of}.eq")),
-        },
-    };
-    by_values(m, ctx, &f, &[a, b])
 }
 
 /// The field `name` of `of`: a match with one arm that is this field (6.4). Its type can mention the fields before it.
@@ -685,7 +733,7 @@ fn following(m: &Machine, ctx: &mut Ctx, name: &str, first: usize, rest: &[TermR
 
 /// Whether `t` cannot be computed further because of a hole, so that nothing is known about its form.
 fn waits(t: &TermRef) -> bool {
-    match &*spine(t).0 {
+    match head_of(t) {
         Term::Hole { .. } => true,
         Term::Match { scrut, .. } => has_hole(scrut),
         _ => false,
@@ -743,7 +791,7 @@ fn bare(m: &Machine, ctx: &Ctx, t: &TermRef) -> R<TermRef> {
                 Some(_) if args.len() >= 2 => args[args.len() - 2].clone(),
                 _ => return Ok(t),
             },
-            Term::Match { scrut, scrut_ty: Some(ty), arms, .. } if args.is_empty() => match (arms.as_slice(), &*spine(ty).0) {
+            Term::Match { scrut, scrut_ty: Some(ty), arms, .. } if args.is_empty() => match (arms.as_slice(), head_of(ty)) {
                 ([arm], Term::Global { name, .. }) if is(name) && matches!(*arm.body, Term::Var { idx: 1, .. }) => scrut.clone(),
                 _ => return Ok(t),
             },
@@ -846,6 +894,6 @@ pub(crate) fn is_type_function(d: Option<&Decl>) -> bool {
         while let Term::Pi { cod, .. } = &**ret {
             ret = cod;
         }
-        !matches!(&*spine(ret).0, Term::Eq { .. }) && !matches!(&*spine(ret).0, Term::Global { name, .. } if matches!(&**name, I64 | BOOL))
+        !matches!(head_of(ret), Term::Eq { .. }) && !matches!(head_of(ret), Term::Global { name, .. } if matches!(&**name, I64 | BOOL))
     })
 }

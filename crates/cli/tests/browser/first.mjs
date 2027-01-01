@@ -59,6 +59,9 @@ async function open(made, { from = SITE, width = 1000, dark = false } = {}) {
   [shown, site, held, waiting] = [made, from, true, []];
   const page = await browser.page({ "prefers-reduced-motion": "reduce", "prefers-color-scheme": dark ? "dark" : "light" });
   await page.size(width, 800);
+  // Firefox draws a grip in the corner of a `textarea` from a picture of its own, and in the first page of a new browser that can be late: it was
+  // missing before the program ran, and there afterwards. Without it from the start: a style that comes later makes Chromium draw again.
+  await page.beforeLoad("const s = new CSSStyleSheet(); s.replaceSync('textarea { resize: none !important }'); document.adoptedStyleSheets.push(s);");
   // The load event waits for the script, which is held.
   await page.begin(`http://127.0.0.1:${server.address().port}/`);
   await page.until("document.querySelector('#app')?.firstElementChild && document.querySelector('script[type=module]') && true");

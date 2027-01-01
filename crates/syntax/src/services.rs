@@ -961,7 +961,12 @@ impl Expander<'_> {
                     false
                 }
             };
-            let own: Vec<Ident> = op.params.iter().map(|p| p.name.clone()).collect();
+            // Names of its own: `of_module` can hold a `provide` with the same operation.
+            let mut fresh = |p: &Param| {
+                self.next += 1;
+                Ident { name: format!("%{}%s{}", shown(&p.name.name), self.next), span: p.name.span }
+            };
+            let own: Vec<Ident> = op.params.iter().map(&mut fresh).collect();
             let passed = own.iter().map(|p| named(p.name.clone(), span));
             let mut group = ArgGroup::new(of_module.iter().cloned().chain(passed).collect(), span);
             let body = match found.then(|| self.call(&path, span, &mut group)).flatten() {
@@ -990,10 +995,12 @@ impl Pass for Calls<'_, '_> {
                 self.found |= match &callee.kind {
                     // The variable for an operation is no local of the program.
                     ExprKind::Name(path) if !self.of.is_local(path) && (!path.starts_with('%') || path.starts_with("%.")) => {
-                        matches!(
-                            self.of.env.globals.visible_kind(path, self.of.env.vis),
-                            Some(GlobalKind::Fn { .. } | GlobalKind::Proc { .. })
-                        )
+                        // A variable of the argument itself and a member of an interface are no global.
+                        let globals = self.of.env.globals;
+                        match globals.visible_kind(path, self.of.env.vis) {
+                            Some(GlobalKind::Fn { .. } | GlobalKind::Proc { .. }) | None => true,
+                            Some(_) => globals.is_constant(path, self.of.env.vis),
+                        }
                     }
                     _ => true,
                 }

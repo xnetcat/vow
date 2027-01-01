@@ -15,7 +15,7 @@ use std::rc::Rc;
 
 use vow_core::{Decl, FnDecl, FnKind, Mult, Name, Param, Span, Term, TermRef};
 
-use crate::env::{apps, global, spine, var};
+use crate::env::{apps, global, head_of, spine, var};
 use crate::machine::Machine;
 use crate::member::{asked_of, is_of_operators, is_of_values, short};
 use crate::read::{Asked, Expr, Instance, Interface, Member, Says, Statement};
@@ -67,6 +67,8 @@ pub(crate) struct About<'p, 's> {
     own: Rc<Vec<Full<'p, 's>>>,
     /// What those are that are known, of this and of other interfaces.
     known: Rc<Vec<(String, Head)>>,
+    /// Whether the text is that of an instance.
+    is_body: bool,
 }
 
 /// What a type is called.
@@ -250,7 +252,7 @@ where
                 own
             }
         };
-        About { own, known: known.clone() }
+        About { own, known: known.clone(), is_body: false }
     }
 
     /// Whether `f` is what the member stands for.
@@ -346,28 +348,45 @@ where
         if !self.same(&full.member.ret, &f.ret) {
             return Err("its result".into());
         }
-        // The measure is a text of the instance: its names, and not those of the interface.
-        self.about = None;
+        // The measure and the body are a text of the instance: its names, and not those of the interface. A default is written in that.
+        if matches!(made, Made::Instance(..)) {
+            // It and those before it have short names there, for the type of the instance.
+            let of = f.name.strip_suffix(&*full.name).unwrap_or_default();
+            let before = members.iter().take_while(|m| m.name != full.name).cloned();
+            let own: Vec<Full> = before.chain([full.clone()]).collect();
+            let known = own.iter().map(|m| (m.name.clone(), Head::Function(format!("{of}{}", m.name)))).collect();
+            self.about = Some(About { own: Rc::new(own), known: Rc::new(known), is_body: true });
+        }
         if let Some((around, written)) = names {
             self.names.truncate(around);
             self.names.extend(written.iter().enumerate().map(|(k, n)| (*n, Means::Variable(first + k))));
         }
-        self.measure(decreases, f)
+        // In a measure it has none.
+        let about = if matches!(made, Made::Instance(..)) { self.about.take() } else { None };
+        let same = self.measure(decreases, f);
+        self.about = about.or(self.about.take());
+        same
     }
 
     /// The member that `path` means here, `I.m`, and what it has to be where the text says it by its last part alone.
     fn meant_member(&self, path: &[&str]) -> Option<(Full<'p, 's>, Option<Head>)> {
         let all = self.all;
-        let name = path.join(".");
         if let Some(about) = &self.about {
             // In the types that are given to an interface its members have no short names.
-            let inside = self.names.iter().any(|(_, m)| matches!(m, Means::Barrier));
+            let inside = about.is_body || self.names.iter().any(|(_, m)| matches!(m, Means::Barrier));
             if inside && path.len() == 1 && self.variable(path[0]).is_none() {
-                let mut named = about.own.iter().filter(|f| f.member.name == name);
+                let mut named = about.own.iter().filter(|f| f.member.name == path[0]);
                 return named.find_map(|f| about.known.iter().find(|(n, _)| *n == f.name).map(|(_, head)| (f.clone(), Some(head.clone()))));
             }
         }
-        (path.len() > 1).then(|| all.member(&name)).flatten().map(|full| (full, None))
+        (path.len() > 1).then(|| all.member(&path.join("."))).flatten().map(|full| (full, None))
+    }
+
+    /// Whether the variable `t` is the function for the member `name` that the declaration gets.
+    pub(crate) fn is_member_variable(&self, t: &Term, name: &str) -> bool {
+        let Term::Var { idx, .. } = t else { return false };
+        let level = self.depth.checked_sub(*idx as usize + 1);
+        self.members.iter().any(|h| Some(h.level) == level && h.member == name)
     }
 
     /// Whether `path` is a member of an interface.
@@ -673,7 +692,7 @@ where
     }
 
     /// The type of the values of `ty`, when that is a refinement (5.11), or a refinement of one.
-    fn values_of(&self, ty: &TermRef) -> Option<TermRef> {
+    pub(crate) fn values_of(&self, ty: &TermRef) -> Option<TermRef> {
         let mut values = None;
         let mut at = ty.clone();
         for _ in 0..MOST_LAYERS {
@@ -737,7 +756,7 @@ where
             };
             return if i == j { Some(true) } else { (!has_value(*i) && !has_value(*j)).then_some(false) };
         }
-        let global = |t: &TermRef| matches!(&*spine(t).0, Term::Global { .. });
+        let global = |t: &TermRef| matches!(head_of(t), Term::Global { .. });
         if !global(a) || !global(b) {
             return None;
         }
@@ -757,9 +776,14 @@ where
         self.parameter_names(name).is_some_and(|p| p.iter().any(|n| is_hidden(n)))
     }
 
+    /// The names of the parameters of the function `name`, without those at the end for the services that it needs (5.10).
     fn parameter_names(&self, name: &str) -> Option<Vec<vow_core::Name>> {
         let f = (self.declared)(name)?.fns().find(|f| &*f.name == name)?;
-        Some(f.params.iter().map(|p| p.name.clone()).collect())
+        let needed = match self.all.says(name) {
+            Some(Says::Function(w)) => w.needs.iter().map(|(of, _)| self.all.service(of).map_or(0, |(_, ops)| ops.len())).sum(),
+            _ => 0,
+        };
+        Some(f.params.iter().take(f.params.len().saturating_sub(needed)).map(|p| p.name.clone()).collect())
     }
 
     pub(crate) fn parameters(&self, name: &str) -> Option<usize> {

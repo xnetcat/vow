@@ -171,9 +171,18 @@ struct Leaves(bool);
 
 impl Pass for Leaves {
     fn expr(&mut self, e: &mut Expr) {
-        match e.kind {
+        match &mut e.kind {
             ExprKind::Try { .. } => self.0 = true,
             ExprKind::Lam { .. } => {}
+            // An operation that is written out is the body of a function, too.
+            ExprKind::Provide(p) => {
+                p.given.iter_mut().for_each(|g| {
+                    if let By::Named(_, args) = &mut g.by {
+                        args.iter_mut().for_each(|a| self.expr(a))
+                    }
+                });
+                self.expr(&mut p.body);
+            }
             _ => walk::parts(self, e),
         }
     }

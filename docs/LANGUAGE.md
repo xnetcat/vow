@@ -165,7 +165,8 @@ loop_var := "ref"? IDENT ":" expr "=" expr | "ghost" IDENT ":" expr ("=" expr)?
 
 A `(` starts a dependent function type exactly when it is followed by `ghost IDENT :`,
 `ref IDENT :` or `IDENT :`. An `if`, `match`, `loop`, `for`, `provide` or block that is a statement needs no `;`, and
-an arm that ends with `}` no `,`. `provide` is a word with a meaning only before a name (5.10). A `?` directly behind an
+an arm that ends with `}` no `,`. What stands behind the `}` still belongs to the statement if it can: in `if a { f } else { g } (x);` the `(` calls the value,
+and `- 1` behind a block subtracts. Write the `;` where that is not meant. `provide` is a word with a meaning only before a name (5.10). A `?` directly behind an
 expression belongs to it (6.9); any other is a hole (6.8). `TEXT` is a text with values (3.7). The types of all binders of a
 lambda may be left out where a function type is expected (3.7).
 
@@ -210,7 +211,7 @@ pattern := "_" | IDENT | IDENT "(" pattern,* ")" | "true" | "false" | "-"? INT |
   lose a field that must be used (`E2081`), and when there is no constructor left (`E2080`).
 - `other => ..` as the last arm, with a name that is new and that the arm uses, does the same and gives the
   whole value that name. So it can stand for constructors with owned fields. A name of a constructor of the type is
-  `E1102` there. An arm whose body does not mention the name is one for a constructor, so a misspelled one is found.
+  `E1102` there, if each arm before it is a constructor with variables. Beside a nested pattern it is the value: `match s { server(0, p) => p, server => server.port }`. An arm whose body does not mention the name is one for a constructor, so a misspelled one is found.
 - A nested pattern is translated into matches one inside the other. Text that would be needed
   twice is checked twice, up to a limit (`E0115`, `E2082`). An arm that nothing reaches is `E0112`.
   An arm `_` or `other` is checked once for each constructor that it stands for. Matches inside such arms multiply: eight in each
@@ -1587,7 +1588,8 @@ proc main() { print_line($"{least(4, 3)} {least(Seat.at(1, 2), Seat.at(0, 5)).ro
    interface. A law that is not written is left to `auto` (8.1). What does not prove its law is an error like that of any other proof, with the law and the instance
    in a note. `decreases e` may stand before a body. For a type with parameters: `instance I(Pair(A: Own, B: Own)) where A: I, B: I { .. }`, always for
    all types that `Pair` makes.
-   A member may call itself for a part of a value.
+   A member may call itself for a part of a value. It and the members before it in the interface have their short names here, too, and mean those of this type: in
+   `law irrefl(p) { refl(p); auto }` the `refl` is `Pair.Rank.refl`, whatever else has that name.
 3. **`where T: I, U: J`** stands with the conditions of a `fn` or `proc`, behind the parameters; `T` is a parameter with the type `Own` or `Type`.
    Inside, `I.f(a, b)` is the function for the type of its arguments. The laws are lemmas: `auto` uses them, and `I.l(a)` calls one.
    An interface with only a head, `interface Key(T: Own) where T: Rank, T: Hash {}`, asks for several at once.
@@ -2048,7 +2050,7 @@ proc main() -> i64 { match both(2) { ok(n) => n, error(code) => 10 + code } }
    have a `?` itself: `let all = loop (..) -> Texts { let t = read(i)?; .. }?;`.
 6. **What is freed.** Every owned variable that is alive there (7.2), the last one first, and what earlier parts of the same expression made. The function
    that does it is the one that `derive (free)` calls (5.8): `Str.drop`, `T.free`, `vec.free_all` with what frees the elements. The value of a type that
-   itself fits rule 1 needs none: what it holds is freed. If there is none, or only a proc and this is a `fn`, it is `E2062`, which names the variable. An `io.Handle`
+   itself fits rule 1 needs none: what it holds is freed, the first field first. `T.free_with` is called, and `vec.drain`, only where what frees an element is a proc. A `T.free` counts if it stands before this function, in this file or in one that it imports; one in another file counts only if that file was checked first. If there is none, or only a proc and this is a `fn`, it is `E2062`, which names the variable. An `io.Handle`
    has none, because closing a file can fail, and neither has a type parameter. A type that must not get lost simply has no `T.free`.
    A failure with an owned field cannot be taken out of a value that is only borrowed (`E2063`).
 
@@ -2276,6 +2278,10 @@ index and the other arguments of a projection are evaluated when its turn comes,
 is loaded then. An element of several words is loaded into several registers; this is not a copy
 in the sense of the language, because a borrowed value is only read.
 
+The calls of procs in a statement run in the order of the text, each once. What is computed without them, a sum or a call of a `fn`, comes when it is used, so
+it can come behind a proc that stands further right. That can be seen only when it ends the program (5.13): `two(big + 1, say(3))` runs `say`, and then ends at the
+sum. It never comes before a proc that stands further left. `let a = big + 1; two(a, say(3))` ends before `say`.
+
 A value that a call reads and also consumes is read first: `put(v, i, f(v[i]))` is `let x = f(v[i]); put(v, i, x)`, and so is
 `pair(v, vec.len(v))`. This happens when an argument consumes an owned variable that a later one reads; an argument contains no proc calls, so the
 order makes no difference to what is computed. Two arguments that each read what the other consumes stay an error, and so does one that consumes what another lends (rule 1).
@@ -2292,7 +2298,9 @@ The mark has no meaning for reduction.
 ### 7.4 Parallel calls and threads
 
 `par let x = f(a), y = g(b);` means what `let x = f(a); let y = g(b);` means, and may run the calls
-at the same time; proc calls inside the arguments come before all of them. `spawn f(a);` starts a `proc` returning `Unit` in a thread of its own. The
+at the same time; proc calls inside the arguments come before all of them, and a block, an `if`, a `match`, a loop or a `with { .. }` in which there is one does so as a whole.
+So do the `p` of a `p with { .. }` (3.7) and, up to the last one with an `e?`, its new values. Any other sum or call of a `fn` in an argument belongs to its
+branch: `par let x = f(1), y = g(big + 1);` runs `f` and ends at the sum, one before the other or both at once. `spawn f(a);` starts a `proc` returning `Unit` in a thread of its own. The
 rules (a branch does not use an earlier result, what one borrows no other consumes, what is
 spawned owns its arguments) make data races impossible; [`THREADS.md`](THREADS.md) states them and
 argues why they are sound. In core terms `par let` is the nested `let`s with a mark and `spawn` a
@@ -2816,39 +2824,65 @@ separately from this document) both accept it. The second checker re-checks the 
 form, ownership included. For arithmetic it reads the steps of the proof (8.1). With `--no-recheck`, which turns it off, the solver is believed.
 
 The parser and the elaborator run only once, and what they get wrong both checkers would check. So the second checker
-reads the *statement* of each declaration again from its file, with a parser of its own (`crates/recheck/src/read.rs`),
-and compares it with the terms that were checked: parameters, conditions, result, `decreases`, `needs`, the fields of a type, the
-operations of a service, the law of an `axiom`, and the type and the value of a constant, which proofs know (3.7). `E4109` is a difference, `E4110` a declaration that is only in
-the file or only among the checked ones. A program that declares a name of the library for which this checker looks, such as `vec.Vec`, is `E4109`, too,
-and so is a name that two files declare. The text that `derive` writes is compared, too. The bodies of functions are not. A
-statement with a form that this parser does not know is no error; `vow check` lists it as `not compared with its
-file`. The length of a statement does not matter: this parser stops at 20,000 operators, calls and `else` that nest in each other, and the first one refuses less than that
+reads each declaration again from its file, with a parser of its own (`crates/recheck/src/read.rs`, `forms.rs`),
+and compares it with the terms that were checked. Of a statement these are parameters, conditions, result, `decreases`, `needs`, the fields of a type, the
+operations of a service, the law of an `axiom`, and the type and the value of a constant, which proofs know (3.7). Of a function they are the statement and the body, also for a member of
+an instance, a `bench` block, and what `derive` or `by derive` writes. `E4109` is a difference, with the place of the first part that differs and both sides:
+
+```text
+t.vow:2:41: error[E4109]: the checked body of `f` does not do what the file says: the file says `a - b`, and what was checked is `(b - a)`
+```
+
+An `E4109` or `E4110` is a fault of Vow, of the compiler or of the comparison, and not one of the program, but for the names below. The message says so. Please
+[report it](https://github.com/xnetcat/vow/issues) with the program. Until it is repaired, `--no-recheck` checks, tests, runs and builds the program: `vow build --no-recheck a.vow`. Then nothing is
+compared and the kernel alone checks, so what runs can be something else than the file says. Another way to write the place that the message shows often does without the flag.
+
+`E4110` is a declaration that is only in the file or only among the checked ones. A program that declares a name of the library for which this checker looks, such as `vec.Vec`, is `E4109`, too,
+and so is a name that two files declare. A form that this parser does not know is no error; `vow check` lists the declaration as `not compared with its
+file`. The library, the applications, the examples and the site have no such one. The length of a declaration does not matter: this parser stops at 20,000 operators, calls and `else` that nest in each other, and the first one refuses less than that
 as nested too deeply (`E0103`).
 
-A parameter whose type is computed, as `f: Op(true)` with a type function `Op`, was checked with the function type
+**Bodies** are not elaborated a second time. The comparison walks the text along the checked term. Each node of the term is the one that the text says, by the rules of this document:
+the operator and its order, the function or the variable that a name means, each constant and byte of a text, the arm for a pattern, what a `break` or a `continue` carries, which
+operation of a service is meant. For an operator, `a[i]`, `for x in a` and `$"{a}"` it is the one function that they mean for the type of the value (3.7), and for a sum also the one of its package:
+`a + b` of two `u64` is another function than `a +% b`, unless the package has `overflow wrap` (5.13). Or it is one of these, which the text leaves out:
+
+| In the term | Why it can stand there |
+|---|---|
+| a `let` with a name that begins with `%`, for a call, a loop or a sum in an expression | its value is the text at the place where the name is used, and it stands in the branch where the text has it: `a && f()` calls `f` only behind the test, unless `f()` consumes an owned variable (7.3), and a sum of a branch of a `par let` stands in that branch (7.4). Each call of a proc and each `e?` is found once, in the order of the text. A sum that can end the program and a call of a `fn`, in which there can be one, are found as well, and none stands in front of a proc or an `e?` that is further left (7.3). So what is printed, and whether the program ends there, is as in the text |
+| a proof, a `ghost let` with a fact | nothing of it runs, and both checkers check that it proves what is asked |
+| the test of a sum (5.13) | it is found for each sum that says it needs it, with the same operands, in the same branch, and only where the file has `overflow trap` |
+| a value into a refinement type or out of it (5.11) | it is the same value, and both checkers check the types |
+| a first argument (3.7), a type of a variable | see below |
+| what an `e?` frees when it leaves the function or the loop | each call is that of the one function which frees the type of its variable, the last variable first, and fields in their order (6.9). That none is left out both checkers check (7.2) |
+| the name of the value of a match, the equation of an arm | it is another name for what the text matches on |
+
+Two sums or calls of a `fn` with no proc between them can stand in the other order in the term, and either can stand behind a proc that is further right in the text (7.3). If one of them does not fit,
+the program ends all the same; which one is named, and whether what is further right has run by then, can differ from the order of the text. Which files a file imports, and what its package says about sums, is what the loader found; the comparison takes it as given. The proof of a law is checked against the law,
+and what else its term says is not compared.
+
+A parameter, a `let` or a loop variable whose type is computed, as `f: Op(true)` with a type function `Op`, was checked with the function type
 that comes out (5.5). For it the second checker computes the type from the text, and the two have to be equal by definition
 (5.4). In such a type it does not compute a `match`, an `a[i]`, or a first argument that is left out and does not follow
-from the types of the others. If the result depends on one of these, `vow check` lists the parameter as not compared; the rest of the
-statement is compared.
+from the types of the others. If the result depends on one of these, `vow check` lists it as not compared; the rest is compared.
 
-Where a first argument is left out (3.7), the text does not say its value. The comparison does not look at the value that the
-elaborator found. It appears in the types of the other arguments, and both checkers check those.
+**A first argument that a call leaves out** (3.7) is not in the text. In most calls the types decide it: its parameter stands in the type of an argument, both checkers check
+that type, and another value would give another type. A refinement type hides that, because the comparison looks through it. There the comparison reads the type off the text by the rule of 3.7 and compares it, if something
+that runs depends on it: which instance a member is taken from, the type of the parameters of a lambda, or that of a number. A value that no argument shows follows from the expected type. It is `ghost`,
+so nothing that runs depends on it.
 
 A function that a call leaves to an instance (5.14) is in no text and in no type, so it is compared wherever its parameter stands: with the function that the
 instance has for the type in the parameter, or, for one of the first arguments that another argument shows, with the one that is shown. A `ghost` one that no argument
 shows can be what the call was expected to give. If it is not that of the instance, or if its type is not found, `vow check` lists the statement as not compared.
 
-Whether `a.b` is a field or a function `a.b` of another file depends on the imports (3.5), which this parser does not follow. Where both
-are there, the path is listed as not compared.
-
-The short forms of 3.7 in a statement are read by this parser, too, and compared with what they stand for. It counts the elements of a
+The short forms of 3.7 are read by this parser, too, and compared with what they stand for. It counts the elements of a
 table for `_` itself, and compares the names of arguments with the declaration. Where a value goes into
 a refinement type or out of it (5.11), the text says nothing. The comparison looks through the change, because the value
 is the same and both checkers check the types.
 
 What an `interface` and an `instance` stand for, and the parameters behind `where T: Name` (5.14), are compared with the types that the
-interface says. So a law that was checked is the law in the file. Which type a call in a statement takes its members for, `Size.size(p)` or `f(p)` with `where T: Size`, is compared, too, if the
-comparison looks through a refinement in the call: the type is the one that is written, or the one that the first argument with `T` in its type shows. The statement is
+interface says. So a law that was checked is the law in the file. Which type a call takes its members for, `Size.size(p)` or `f(p)` with `where T: Size`, is compared, too, if the
+comparison looks through a refinement in the call: the type is the one that is written, or the one that the first argument with `T` in its type shows. The declaration is
 listed as not compared if that type has to be computed, or if the result of the call is a `T`, a refinement is expected there and the argument is none: then the
 expected type decides (3.7). The interfaces of the operators have no instance for a refinement, so for them there is nothing to compare. In every term, in bodies as well, both checkers refuse the function of an instance where it is the argument for another type or member.
 
@@ -2856,7 +2890,8 @@ Of an `extern "C"` declaration ([`FFI.md`](FFI.md)) three things are compared wi
 what C is told, which is no term: the width and the sign of each number, which pointers are lent and which C keeps, the library
 and the symbol. Whether the function in C is as the text says, nobody checks.
 
-The language server and the playground do not make this comparison.
+The language server compares the open files as soon as it has had no message for 300 ms, and the playground at every check. Both
+show a difference as an error at its place.
 
 Accepted declarations are
 cached in `.vow-cache` (or `$VOW_CACHE_DIR`), keyed by the sources of both checkers, and so are whole
@@ -3607,7 +3642,7 @@ code is missing here):
 | `E4106` | Second ownership checker: a loop consumes a variable from outside of it |
 | `E4107` | Second ownership checker: a function consumes what is outside of it, or it borrows something or holds an argument where it might be kept |
 | `E4108` | Second ownership checker: a thread is given a borrow |
-| `E4109` | The statement of a declaration that was checked is not the one in the file |
+| `E4109` | The statement or the body of a declaration that was checked is not the one in the file |
 | `E4110` | A declaration that was checked is not in the file, or one in the file was not checked |
 | `E4120` | A mistake of the compiler: what the optimiser made of a function, or the machine code of it, does not do what the program says. Nothing is written |
 | `E5050` | A package reaches a part of the system that a `vow.pkg` does not allow (4.4) |

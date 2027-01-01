@@ -65,6 +65,38 @@ proc main() -> i64 needs Talk {{
     assert_eq!(out, "2\n10\n3\n84\n");
 }
 
+/// Also what is called through a variable of the argument itself, or is a member of an interface.
+#[test]
+fn an_argument_that_calls_a_variable_runs_once() {
+    let out = run(&format!(
+        "{TALK}
+proc loud(n: i64) -> i64 {{ io.print_i64(n); n }}
+proc m.say(k: i64, ref s: Str) -> i64 {{ k + Str.len(s) }}
+proc m.count(k: i64) -> i64 {{ k }}
+proc go() -> i64 needs Talk {{ Talk.count() + Talk.count() + Talk.say(\"four\") }}
+proc main() -> i64 needs Talk {{
+  let sum = provide Talk = m({{ let h: proc(n: i64) -> i64 = proc(n: i64) => loud(n); h(5) }}) {{ go() }};
+  io.print_i64(sum);
+  0
+}}"
+    ));
+    assert_eq!(out, "5\n19\n");
+}
+
+/// The compiler ended with a fault of its own: both had the same name for the parameter of `Get.get`.
+#[test]
+fn a_provide_in_the_argument_of_one_of_the_same_service() {
+    let out = run("service Get { get(n: i64) -> i64 }
+proc by.get(f: proc(n: i64) -> i64, n: i64) -> i64 { f(n) }
+proc one(n: i64) -> i64 needs Get { Get.get(n) }
+proc main() -> i64 {
+  let a = provide Get = by(proc(m) => provide Get = by(proc(k) => k * 2) { one(m + 1) }) { one(5) };
+  io.print_i64(a);
+  0
+}");
+    assert_eq!(out, "12\n");
+}
+
 /// The nearest `provide` counts, and an operation that it gives may use the service from around.
 #[test]
 fn one_provide_inside_of_another() {
