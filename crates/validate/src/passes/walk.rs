@@ -55,6 +55,8 @@ const CHECKED: u32 = 6;
 const CASES: u32 = 4;
 /// How many of the words that were written last are looked at where several ways meet.
 const WRITTEN: usize = 8;
+/// In so many instructions behind a place where ways meet, words are looked for that are the same on all of them.
+const SOON: usize = 16;
 /// So many of the last questions that were answered are compared bit by bit with one of the old graph.
 const LAST: usize = 4;
 /// So many steps of the old graph are tried to get to the place of a new block with one way to it.
@@ -1694,10 +1696,28 @@ impl<'a> Walk<'a> {
         // From in front of a block to that block nothing has to happen, and within one no edge.
         let in_front = |b: u32| matches!(self.hints.was(b), Was::Before(o) | Was::Entry(o) if o == to.0);
         let first = here.late == NO && (here.moved || in_front(e.to) || in_front(b));
+        if !back && self.would_do_the_same_again(to) {
+            self.here.at = to;
+        }
         self.here.moved = !back && (to.1 > 0 || here.at == to && first);
         self.go(to, e.to, &args, SPLITS)?;
         self.undo(m);
         Ok(())
+    }
+
+    /// Whether the old graph is further in the block of `to` than that, and what it has done since may be done twice: it has only computed, read,
+    /// and asked what was so. Then it is the same as if it were still at `to`. The new graph has asked in front of a loop what the old one asks in it.
+    fn would_do_the_same_again(&mut self, to: (u32, u32)) -> bool {
+        let (b, at) = self.here.at;
+        let old = self.old;
+        b == to.0
+            && at > to.1
+            && old.blocks[b as usize].insts[to.1 as usize..at as usize].iter().all(|i| {
+                let known = i.args.iter().all(|a| !matches!(a, Arg::Value(v) if self.cur[*v as usize] == NONE));
+                let did =
+                    if known && matches!(i.does, Does::Compute | Does::Copy | Does::Const(_)) { self.sem(true, i).ok() } else { None };
+                did.is_some_and(|did| did.writes.is_empty() && did.event.is_none_or(|e| e.what == What::Unless))
+            })
     }
 
     /// Runs the old graph to where the new one is, if nothing has to happen and to be decided on the way. Otherwise each block behind this one
@@ -2337,7 +2357,8 @@ impl<'a> Walk<'a> {
                     }
                 }
             }
-            for (at, size, val) in self.words_on_all(&arrivals, &names) {
+            let read = self.reads_soon(o, end);
+            for (at, size, val) in self.words_on_all(&arrivals, &names, &read) {
                 memory = self.t.store(memory, at, size, val);
                 kept.words = true;
             }
@@ -2375,9 +2396,24 @@ impl<'a> Walk<'a> {
         Ok(())
     }
 
-    /// The words of the memory, among those that were written last on the first way, that are the same on all ways, in what is known behind them:
-    /// where, how many bytes, and what is there. `names`: what some values are on each way, and the names that they have behind it.
-    fn words_on_all(&mut self, arrivals: &[Arrival], names: &[(Vec<T>, T)]) -> Vec<(T, u8, T)> {
+    /// What the old graph reads in its block `b` from `from` on, as far as it is known at its beginning where: the new one may have it since long.
+    fn reads_soon(&mut self, b: u32, from: u32) -> Vec<(T, u8)> {
+        let old = self.old;
+        let loads = old.blocks[b as usize].insts[from as usize..].iter().take(SOON);
+        let loads = loads.filter(|i| matches!((&i.does, &i.memory), (Does::Compute, crate::Memory::Access(_))));
+        let mut all = Vec::new();
+        for i in loads {
+            let known = i.args.iter().all(|a| !matches!(a, Arg::Value(v) if self.cur[*v as usize] == NONE));
+            if let Some((at, n)) = if known { self.sem(true, i).ok().and_then(|did| did.reads) } else { None } {
+                all.push((at, n));
+            }
+        }
+        all
+    }
+
+    /// The words of the memory, among `read` and those that were written last on the first way, that are the same on all ways, in what is known
+    /// behind them: where, how many bytes, and what is there. `names`: what some values are on each way, and the names that they have behind it.
+    fn words_on_all(&mut self, arrivals: &[Arrival], names: &[(Vec<T>, T)], read: &[(T, u8)]) -> Vec<(T, u8, T)> {
         let mut written = Vec::new();
         let mut m = arrivals[0].here.new;
         while let (Node::Store(before, at, n, _), true) = (self.t.node(m), written.len() < WRITTEN) {
@@ -2385,10 +2421,11 @@ impl<'a> Walk<'a> {
             m = before;
         }
         let mut found = Vec::new();
-        for (at, n) in written.into_iter().rev() {
+        let read = read.iter().map(|(at, n)| (*at, *n, true));
+        for (at, n, is_behind) in read.chain(written.into_iter().rev().map(|(at, n)| (at, n, false))) {
             // The same address on each way, or as far behind something that has a name.
             let behind = names.iter().find_map(|(ways, name)| {
-                let d = self.t.sub(at, ways[0]);
+                let d = self.t.sub(at, if is_behind { *name } else { ways[0] });
                 self.t.is_constant(d).map(|d| (ways, *name, d))
             });
             let places = match behind {

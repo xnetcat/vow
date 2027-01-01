@@ -1130,3 +1130,49 @@ fn what_is_passed_on_within_a_block_is_what_was_made_there() {
         with(&new.replace(from, to)).expect_err("it stores something else");
     }
 }
+
+/// A word that was read in front of two ways, of which one writes somewhere else, is not read again behind them.
+#[test]
+fn a_word_that_no_way_has_written_is_known_behind_them() {
+    let old = "0: x = load a 8; store a 32 x; if b < 9 1 : 2\n 1: store a 16 b; jump 3\n 2: jump 3\n 3: y = load a 8; store a 24 y; ret y";
+    let new = |what: &str| old.replace("y = load a 8; store a 24 y; ret y", &format!("store a 24 {what}; ret {what}"));
+    let was = [0, 1, 2, 3];
+    same(old, &new("x"), &was);
+    other(old, &new("b"), &was, "");
+    // One way writes there, or over a part of it, or nobody knows where.
+    for at in ["a 8", "a 12", "a 4", "b 0"] {
+        let (old, new) =
+            (old.replace("store a 16 b", &format!("store {at} b")), new("x").replace("store a 16 b", &format!("store {at} b")));
+        other(&old, &new, &was, "");
+    }
+    // It is written behind them.
+    other(&old.replace("3: ", "3: store a 8 b; "), &new("x").replace("3: ", "3: store a 8 b; "), &was, "");
+}
+
+/// What a loop asks in each turn is asked once in front of it.
+#[test]
+fn a_check_goes_in_front_of_a_loop() {
+    let old = "0: jump 1 0\n 1 i: fits a b; n = add a b; if i < n 2 : 3\n 2: store a 0 i; j = add i 1; jump 1 j\n 3: ret i";
+    let new = "0: fits a b; n = add a b; jump 1 0\n 1 i: if i < n 2 : 3\n 2: store a 0 i; j = add i 1; jump 1 j\n 3: ret i";
+    let was = [0, 1, 2, 3];
+    same(old, new, &was);
+    other(old, &new.replace("fits a b; n = add a b", "n = add a b"), &was, "");
+    other(old, &new.replace("fits a b;", "fits a 1;"), &was, "");
+    other(old, &new.replace("n = add a b", "n = add a 1"), &was, "");
+    // It writes or calls behind the check: that is not done twice, or not as often.
+    for what in ["y = load b 0; z = add y 1; store b 0 z", "x = call 3 a"] {
+        let with = |text: &str| text.replace("fits a b;", &format!("fits a b; {what};"));
+        let inside = new.replace("1 i: ", &format!("1 i: {what}; "));
+        same(&with(old), &inside, &was);
+        other(&with(old), &with(new), &was, "");
+        other(
+            &with(old),
+            &with(new).replace("1 i: ", &format!("1 i: {}; ", what.replace("y", "v").replace("z", "w").replace("x", "u"))),
+            &was,
+            "",
+        );
+    }
+    // The old one goes around for ever without that it asks.
+    let old = "0: jump 1 0\n 1 i: fits a b; if a < b 1 i : 2\n 2: ret i";
+    other(old, "0: fits a b; jump 1 0\n 1 i: jump 1 i\n 2: ret i", &[0, 1, 2], "");
+}

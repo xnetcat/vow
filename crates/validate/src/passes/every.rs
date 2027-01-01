@@ -373,7 +373,15 @@ impl World {
                 let some = self.by(Whole::And, &a, if few == 19 { mask << 1 } else { mask });
                 let less = self.whole(Whole::Sub, &a, &some);
                 let less = self.by(Whole::Shl, &less, up);
-                let low = self.by(Whole::And, &b, (1 << up) - 1);
+                // What was taken away stands again at another place, in front or behind.
+                let low = match few % 3 {
+                    0 => self.by(Whole::And, &b, (1 << up) - 1),
+                    1 => self.by(Whole::ShrU, &a, 64 - up),
+                    _ => {
+                        let some = self.by(Whole::And, &a, (1 << up) - 1);
+                        self.by(Whole::Shl, &some, 32)
+                    }
+                };
                 let op = self.of(&[Whole::Add, Whole::Or, Whole::Xor]);
                 self.whole(op, &less, &low)
             }

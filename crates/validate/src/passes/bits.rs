@@ -250,8 +250,14 @@ impl<'a> Bits<'a> {
                 all.push(either(&[&rotated(f, by.trailing_zeros(), bits), &constant(bits)])?);
                 continue;
             }
-            if by.wrapping_neg().is_power_of_two() {
-                less.push(rotated(f, by.trailing_zeros(), u64::MAX << by.trailing_zeros()));
+            // `x * 2^b - x * 2^a`.
+            let low = by.trailing_zeros();
+            let high = by.wrapping_add(1 << low);
+            if high == 0 || high.is_power_of_two() && by.count_ones() > 1 {
+                less.push(rotated(f, low, u64::MAX << low));
+                if high != 0 {
+                    rule!(all.push(rotated(f, high.trailing_zeros(), high.wrapping_neg())));
+                }
                 continue;
             }
             if by.count_ones() > 3 {
