@@ -77,7 +77,7 @@ A source file passes through these crates, in this order:
 Read [`docs/LANGUAGE.md`](docs/LANGUAGE.md) for what the language means,
 [`docs/internals/`](docs/internals) for [threads](docs/internals/threads.md), the
 [vector pass](docs/internals/vectors.md), the [check of the machine code](docs/internals/validate.md), the [Wasm emitter](docs/internals/wasm.md) and
-[speed](docs/internals/speed.md), and [`docs/ROADMAP.md`](docs/ROADMAP.md) for what is open.
+[speed](docs/internals/speed.md) of programs and of [the checkers](docs/internals/checking.md), and [`docs/ROADMAP.md`](docs/ROADMAP.md) for what is open.
 
 ## The rules of the project
 
