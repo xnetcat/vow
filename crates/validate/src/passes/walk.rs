@@ -243,6 +243,8 @@ pub(super) struct Apart {
     all: Map<(u32, Value), Value>,
     /// The values of the old graph among them, for each block.
     values: Map<u32, Vec<Value>>,
+    /// Parameters of which nobody has said what they are, and what they were on the first ways to their block. It is a claim as others are.
+    found: Map<(u32, Value), Claim>,
 }
 
 impl Apart {
@@ -273,6 +275,8 @@ const LEAST: Value = 1 << 30;
 const GREATEST: Value = 3 << 29;
 /// It is not what was claimed.
 const CLAIM: Value = 1 << 29;
+/// It is not what was found.
+const FOUND: Value = 5 << 28;
 /// The value is one of the new graph.
 const NEW: Value = 1 << 28;
 /// That the old value of a parameter with a float of 32 bits has no more than these.
@@ -1853,8 +1857,39 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// The claim for a parameter of a block of the new graph: that it is the value of that name, if nothing else is said.
+    /// The claim for a parameter of a block of the new graph, or what was found instead.
     fn claim(&self, n: u32, q: Value, o: u32) -> Option<Claim> {
+        let found = || self.apart.found.get(&(n, q)).filter(|_| !self.apart.contains_key(&(n, q | FOUND))).cloned();
+        self.was_claimed(n, q, o).or_else(found)
+    }
+
+    /// Looks for parameters of the old block that one of the new one, of which nobody says what it is, was as far away from on each way.
+    fn find(&mut self, n: u32, o: u32, arrivals: &[Arrival]) {
+        let (old, new) = (self.old, self.new);
+        // One that the new block makes of its parameters is known by them.
+        let made = self.made(o, n);
+        for (k, q) in new.blocks[n as usize].params.iter().enumerate() {
+            if self.apart.found.contains_key(&(n, *q)) || self.was_claimed(n, *q, o).is_some() {
+                continue;
+            }
+            let found = old.blocks[o as usize].params.iter().filter(|p| !made.contains(p)).find_map(|p| {
+                let mut far = None;
+                for a in arrivals {
+                    let is = a.values.iter().find(|(v, _)| v == p).map(|(_, t)| *t).filter(|t| *t != NONE)?;
+                    let d = self.t.sub(a.args[k], is);
+                    let d = self.t.is_constant(d).filter(|d| *d != 0 && far.is_none_or(|far| far == *d))?;
+                    far = Some(d);
+                }
+                Some(Claim::Sum(vec![(Part::Old(*p), 1)], far?))
+            });
+            if let Some(c) = found {
+                self.apart.found.insert((n, *q), c);
+            }
+        }
+    }
+
+    /// The claim that was made for a parameter: that it is the value of that name, if nothing else is said.
+    fn was_claimed(&self, n: u32, q: Value, o: u32) -> Option<Claim> {
         if self.apart.contains_key(&(n, q | CLAIM)) {
             return None;
         }
@@ -1974,7 +2009,7 @@ impl<'a> Walk<'a> {
             let Some(c) = self.claim(n, *q, o) else { continue };
             let is = self.claimed(&c)?;
             if !self.same(is, *a) {
-                wrong.push(*q | CLAIM);
+                wrong.push(*q | if self.was_claimed(n, *q, o).is_some() { CLAIM } else { FOUND });
             }
             if let Claim::Short(v) = c {
                 if !self.t.is_single(self.cur[v as usize]) {
@@ -2160,6 +2195,7 @@ impl<'a> Walk<'a> {
         }
         chain.reverse();
         let params = &new.blocks[n as usize].params;
+        self.find(n, o, &arrivals);
         // In a loop the parameters of its blocks are seldom what they were at first. Nothing is known of the ways that lead back.
         let inside: Vec<u32> = chain.iter().copied().skip_while(|b| *b != head).collect();
         let params_of = |b: &u32| old.blocks[*b as usize].params.iter().map(|p| (*b, *p)).collect::<Vec<_>>();

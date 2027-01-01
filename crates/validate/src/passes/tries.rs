@@ -1176,3 +1176,19 @@ fn a_check_goes_in_front_of_a_loop() {
     let old = "0: jump 1 0\n 1 i: fits a b; if a < b 1 i : 2\n 2: ret i";
     other(old, "0: fits a b; jump 1 0\n 1 i: jump 1 i\n 2: ret i", &[0, 1, 2], "");
 }
+
+/// A parameter that is always as far away from one of the old graph is known by that, though nobody says it.
+#[test]
+fn how_far_a_parameter_is_from_another_is_found() {
+    let old = "0: m = add b 1; jump 1 a m\n 1 i n: if i = 0 3 : 2\n 2: store b 0 n; j = add i -1; k = add n 1; jump 1 j k\n 3: ret n";
+    let new = "0: jump 1 a b\n 1 i p: if i = 0 3 : 2\n 2: n = add p 1; store b 0 n; j = add i -1; jump 1 j n\n 3: u = add p 1; ret u";
+    let was = [0, 1, 2, 3];
+    same(old, new, &was);
+    same(old, "0: jump 1 a b\n 1 i p: n = add p 1; if i = 0 3 : 2\n 2: store b 0 n; j = add i -1; jump 1 j n\n 3: ret n", &was);
+    // It is that far away in the first turn only, or never.
+    other(old, &new.replace("jump 1 j n", "jump 1 j p"), &was, "");
+    other(old, &new.replace("jump 1 j n", "jump 1 j i"), &was, "");
+    other(old, &new.replace("jump 1 a b", "jump 1 a a"), &was, "");
+    other(old, &new.replace("add p 1", "add p 2"), &was, "");
+    other(&old.replace("add n 1", "add n 2"), new, &was, "");
+}
