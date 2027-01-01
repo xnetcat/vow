@@ -173,7 +173,7 @@ fn tt.trace(l: tt.Defs, g: tt.Around, t: tt.Term, at: tt.At, ty: tt.Term, w: tt.
       let end = tt.At.end(tt.At.is_lent(at));
       match k {
         erased => tt.trace(
-          l, tt.Around.more(tt.Role.other, tt.of_let(k, a), g), b, end, tt.Term.done,
+          l, tt.Around.more(tt.Role.other, tt.of_let(l, g, k, a), g), b, end, tt.Term.done,
           tt.Way.second(w)
         ),
         lent => {
@@ -181,7 +181,7 @@ fn tt.trace(l: tt.Defs, g: tt.Around, t: tt.Term, at: tt.At, ty: tt.Term, w: tt.
           tt.join(
             tt.when_looked(part, tt.trace(l, g, v, tt.At.view, tt.Term.done, tt.Way.first(w))),
             tt.trace(
-              l, tt.Around.more(tt.part_if(l, g, part, a), tt.of_let(k, a), g), b, end,
+              l, tt.Around.more(tt.part_if(l, g, part, a), tt.of_let(l, g, k, a), g), b, end,
               tt.Term.done, tt.Way.second(w)
             ),
           )
@@ -195,7 +195,7 @@ fn tt.trace(l: tt.Defs, g: tt.Around, t: tt.Term, at: tt.At, ty: tt.Term, w: tt.
                 tt.use(l, g, v, tt.At.function, tt.Term.done) == tt.Use.lent && tt.is_fun(g, v),
                 tt.Role.holds
               ),
-              tt.of_let(tt.Mark.many, a), g
+              tt.of_let(l, g, tt.Mark.many, a), g
             ),
             b, end, tt.Term.done, tt.Way.second(w)
           ),
@@ -605,19 +605,19 @@ fn tt.use_fits(
       ghost let i5 = tt.then_fits(u, tt.passed(l, g, f, x, to, v), a, tt.given_to(l, g, x, to, b));
       tt.called_fits(
         at, tt.then(u, tt.passed(l, g, f, x, to, v)), tt.join(a, tt.given_to(l, g, x, to, b)),
-        tt.complete(tt.awaits(l, g, tt.Term.app(f, x)))
+        tt.complete(l, g, tt.Term.app(f, x), tt.awaits(l, g, tt.Term.app(f, x)))
       )
     },
     def(k, a, v, b) => {
       let end = tt.At.end(tt.At.is_lent(at));
       match k {
         erased => tt.use_fits(
-          l, tt.Around.more(tt.Role.other, tt.of_let(tt.Mark.erased, a), g), b, end, tt.Term.done,
-          tt.Way.second(w)
+          l, tt.Around.more(tt.Role.other, tt.of_let(l, g, tt.Mark.erased, a), g), b, end,
+          tt.Term.done, tt.Way.second(w)
         ),
         lent => {
           let part = tt.is_part_of(l, g, v);
-          let h = tt.Around.more(tt.part_if(l, g, part, a), tt.of_let(tt.Mark.lent, a), g);
+          let h = tt.Around.more(tt.part_if(l, g, part, a), tt.of_let(l, g, tt.Mark.lent, a), g);
           let u = tt.use(l, g, v, tt.At.view, tt.Term.done);
           let e = tt.trace(l, g, v, tt.At.view, tt.Term.done, tt.Way.first(w));
           ghost let i1 = tt.use_fits(l, g, v, tt.At.view, tt.Term.done, tt.Way.first(w));
@@ -632,7 +632,7 @@ fn tt.use_fits(
           let u = tt.use(l, g, v, tt.At.function, tt.Term.done);
           let h = tt.Around.more(
             tt.role_if(u == tt.Use.lent && tt.is_fun(g, v), tt.Role.holds),
-            tt.of_let(tt.Mark.many, a), g
+            tt.of_let(l, g, tt.Mark.many, a), g
           );
           ghost let i1 = tt.use_fits(l, g, v, tt.At.function, tt.Term.done, tt.Way.first(w));
           ghost let i2 = tt.use_fits(l, h, b, end, tt.Term.done, tt.Way.second(w));

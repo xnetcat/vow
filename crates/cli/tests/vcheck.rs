@@ -4,6 +4,8 @@
 //! The long run: `cargo test --release -p vow-cli --test vcheck -- --ignored --nocapture`.
 
 mod common;
+#[path = "vcheck/disguise.rs"]
+mod disguise;
 #[path = "vcheck/owned.rs"]
 mod owned;
 #[path = "../../recheck/tests/common/mod.rs"]
@@ -169,7 +171,19 @@ fn one_program(p: &real::Program, n: usize, seed: u64) -> Compared {
         for _ in 0..wanted[i] {
             let op = OPS[rng.below(OPS.len())];
             let Some(m) = mutate(&mut rng, d, &pools, op) else { continue };
-            let mut m = rename(&m, &format!("{}~m{}", d.name(), made.len()));
+            let name = format!("{}~m{}", d.name(), made.len());
+            let mut m = rename(&m, &name);
+            // And then, in every third, one of its types says the same in another way.
+            let (mut op, types) = (op.to_string(), disguise::types_in(&m));
+            if types > 0 && rng.below(3) == 0 {
+                let way = disguise::WAYS[rng.below(disguise::WAYS.len())];
+                let hidden = disguise::disguised(&m, rng.below(types), way, &format!("{name}~type"), &mut |d| second.add(d).is_ok());
+                if let Some((types, hides)) = hidden {
+                    all.extend(types);
+                    m = hides;
+                    op = format!("{op}, {way}");
+                }
+            }
             if let Decl::Fn(f) = &mut m {
                 // Its reasons are its own.
                 f.body = fresh(&f.body);

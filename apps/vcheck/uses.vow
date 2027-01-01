@@ -47,15 +47,6 @@ fn tt.of_param(a: tt.Term) -> tt.Term {
     _ => tt.Term.done,
   }
 }
-fn tt.of_let(k: tt.Mark, a: tt.Term) -> tt.Term {
-  if tt.ends_sort(a) {
-    tt.Term.alien(0)
-  } else if k == tt.Mark.erased {
-    tt.Term.done
-  } else {
-    tt.of_param(a)
-  }
-}
 fn tt.of_field(a: tt.Term) -> tt.Term {
   match a {
     pi(k, _, b) => tt.Term.pi(k, tt.Term.done, tt.of_field(b)),
@@ -67,6 +58,7 @@ fn tt.of_field(a: tt.Term) -> tt.Term {
 
 // What a rule can see of a type without computing it.
 type tt.Sure { yes, no, unknown } derive (eq)
+fn tt.if_seen(b: Bool) -> tt.Sure { if b { tt.Sure.yes } else { tt.Sure.unknown } }
 
 // The type of what `f` calls, `done` if it is not written down, and how many variables of the scope are in front of the scope of this type.
 fn tt.callee(l: tt.Defs, g: tt.Around, f: tt.Term) -> tt.Term {
@@ -241,6 +233,16 @@ fn tt.takes_type(l: tt.Defs, g: tt.Around, a: tt.Term) -> Bool {
     _ => true,
   }
 }
+// What is kept of the type `a` of a `let`, which stands in `g`. The `let` may be a name of a type: `alien` unless it is seen to be none.
+fn tt.of_let(l: tt.Defs, g: tt.Around, k: tt.Mark, a: tt.Term) -> tt.Term {
+  if tt.takes_type(l, g, a) {
+    tt.Term.alien(0)
+  } else if k == tt.Mark.erased {
+    tt.Term.done
+  } else {
+    tt.of_param(a)
+  }
+}
 // The first `n` parameters of a function of the type `ty`, on top of `g`.
 fn tt.params(ty: tt.Term, n: i64, g: tt.Around) -> tt.Around {
   match ty {
@@ -318,24 +320,39 @@ fn tt.bare_from(g: tt.Around, a: tt.Term, s: tt.Term, o: tt.From) -> Bool {
   }
 }
 
+// `n` more variables, of which nothing is known.
+fn tt.fresh(n: i64, g: tt.Around) -> tt.Around decreases n {
+  if n <= 0 { g } else { tt.fresh(n - 1, tt.Around.more(tt.Role.other, tt.Term.done, g)) }
+}
+// The variables behind the first `n`. In these the kind of the last of the `n` stands.
+fn tt.behind(g: tt.Around, n: i64) -> tt.Around {
+  match g {
+    empty => g,
+    more(_, _, rest) => if n <= 0 { g } else { tt.behind(rest, n - 1) },
+  }
+}
 fn tt.is_alien(a: tt.Term) -> Bool {
   match a {
     alien(_) => true,
     _ => false,
   }
 }
-// `n` more variables, of which nothing is known.
-fn tt.fresh(n: i64, g: tt.Around) -> tt.Around decreases n {
-  if n <= 0 { g } else { tt.fresh(n - 1, tt.Around.more(tt.Role.other, tt.Term.done, g)) }
+// Whether what `x` gives, a call or a name of a declaration, may be a type or give one.
+fn tt.makes_type(l: tt.Defs, g: tt.Around, x: tt.Term) -> Bool {
+  let n = tt.count(x);
+  tt.takes_type(
+    l, tt.params(tt.callee(l, g, x), n, tt.behind(g, tt.front(x))), tt.after(tt.callee(l, g, x), n)
+  )
 }
-// Whether `x` may be a function type, or give one.
+// Whether `x` may be a function type, or give one. What is not known to be something else may be one. A parameter is unknown here, and whoever
+// calls is asked instead.
 fn tt.arrow_in(l: tt.Defs, g: tt.Around, x: tt.Term) -> Bool {
   match x {
     pi(_, _, _) => true,
     lam(_, _, b) => tt.arrow_in(l, tt.Around.more(tt.Role.other, tt.Term.done, g), b),
     var(i) => tt.is_alien(tt.kind_at(g, i)),
-    glob(n) => tt.ends_sort(tt.Def.says(tt.find(l, n))) && !tt.no_arrow(l, g, x),
-    app(_, _) => tt.ends_sort(tt.after(tt.callee(l, g, x), tt.count(x))) && !tt.no_arrow(l, g, x),
+    glob(_) => !tt.no_arrow(l, g, x) && tt.makes_type(l, g, x),
+    app(_, _) => !tt.no_arrow(l, g, x) && tt.makes_type(l, g, x),
     elim(_, _, _, p, _, _) => tt.takes_type(l, g, p),
     // A field is as unknown as a variable.
     case(h, _, _, a, p, arms) => tt.takes_type(l, tt.Around.more(tt.Role.other, a, g), p)
@@ -343,27 +360,74 @@ fn tt.arrow_in(l: tt.Defs, g: tt.Around, x: tt.Term) -> Bool {
     arm(_, n, b, rest) => tt.arrow_in(l, tt.fresh(n, g), b) || tt.arrow_in(l, g, rest),
     def(_, _, v, b) => tt.arrow_in(l, g, v)
       || tt.arrow_in(l, tt.Around.more(tt.Role.other, tt.Term.done, g), b),
+    int(_) => false,
+    eqn(_, _, _) => false,
+    refl(_, _) => false,
+    sort(_) => false,
+    own => false,
+    unsaid => false,
+    done => false,
+    alien(_) => true,
+  }
+}
+// Whether `b`, the body of a function that gives types, is a data type whose arguments are variables, numbers and types without arguments.
+fn tt.names_data(l: tt.Defs, b: tt.Term) -> Bool {
+  match b {
+    app(f, x) => tt.names_data(l, f) && match x {
+      var(_) => true,
+      int(_) => true,
+      glob(n) => n == 0 || tt.Def.is_data(tt.find(l, n)),
+      _ => false,
+    },
+    glob(n) => tt.Def.is_data(tt.find(l, n)),
     _ => false,
   }
 }
-// Whether nothing in the type `a` is a function that owns or borrows an argument.
-fn tt.simple(a: tt.Term) -> Bool {
+// Whether the name of the declaration `d` hides no function type: it is a data type, a builtin one or a name of such a type, or it gives values.
+fn tt.Def.plain(l: tt.Defs, d: tt.Def) -> Bool {
+  match d {
+    missing => false,
+    given(ty, b) => b == tt.Body.type_ || !tt.takes_type(l, tt.Around.empty, ty),
+    prim(_, _) => true,
+    fun(ty, b, _, _) => tt.names_data(l, b) || !tt.takes_type(l, tt.Around.empty, ty),
+    falls(ty, _, _, _) => !tt.takes_type(l, tt.Around.empty, ty),
+    unfold(_, _) => true,
+    data(_, _, _) => true,
+    ctor(_, _, _, _) => true,
+  }
+}
+fn tt.calls_var(f: tt.Term) -> Bool {
+  match f {
+    app(h, _) => tt.calls_var(h),
+    var(_) => true,
+    _ => false,
+  }
+}
+// Whether it is seen that nothing in the type `a` is a function that owns or borrows an argument. `open`: the variables in front of `a` are
+// parameters. What `P(x)` is then, the code that has `a` cannot see. Otherwise `P` may be a `let` that names a function which gives types.
+fn tt.simple(l: tt.Defs, open: Bool, a: tt.Term) -> Bool {
   match a {
-    pi(k, x, b) => (k == tt.Mark.erased || k == tt.Mark.many) && tt.simple(x) && tt.simple(b),
-    app(f, x) => tt.simple(f) && tt.simple(x),
-    eqn(b, x, y) => tt.simple(b) && tt.simple(x) && tt.simple(y),
-    lam(_, x, b) => tt.simple(x) && tt.simple(b),
-    elim(_, _, _, _, _, _) => false,
-    case(_, _, _, _, _, _) => false,
-    def(_, _, _, _) => false,
-    _ => true,
+    pi(k, x, b) => (k == tt.Mark.erased || k == tt.Mark.many) && tt.simple(l, open, x)
+      && tt.simple(l, open, b),
+    app(f, x) => (0 <= tt.called(f) || open && tt.calls_var(f)) && tt.simple(l, open, f)
+      && tt.simple(l, open, x),
+    eqn(b, x, y) => tt.simple(l, open, b) && tt.simple(l, open, x) && tt.simple(l, open, y),
+    lam(_, x, b) => tt.simple(l, open, x) && tt.simple(l, open, b),
+    glob(n) => tt.Def.plain(l, tt.find(l, n)),
+    var(_) => true,
+    int(_) => true,
+    refl(_, _) => true,
+    sort(_) => true,
+    own => true,
+    unsaid => true,
+    _ => false,
   }
 }
 // The same of the types of its parameters and of its result.
-fn tt.simple_all(a: tt.Term) -> Bool {
+fn tt.simple_all(l: tt.Defs, open: Bool, a: tt.Term) -> Bool {
   match a {
-    pi(_, x, b) => tt.simple(x) && tt.simple_all(b),
-    _ => tt.simple(a),
+    pi(_, x, b) => tt.simple(l, open, x) && tt.simple_all(l, open, b),
+    _ => tt.simple(l, open, a),
   }
 }
 
@@ -562,13 +626,6 @@ fn tt.Def.arity(d: tt.Def) -> i64 {
     _ => 0,
   }
 }
-fn tt.calls_var(f: tt.Term) -> Bool {
-  match f {
-    app(h, _) => tt.calls_var(h),
-    var(_) => true,
-    _ => false,
-  }
-}
 // Whether a function that borrows may be passed to `f` as its next argument: `f` has a body, or is a variable, and names this parameter.
 fn tt.may_lend(l: tt.Defs, f: tt.Term) -> Bool {
   tt.calls_var(f) || tt.count(f) < tt.Def.arity(tt.find(l, tt.called(f)))
@@ -653,7 +710,7 @@ fn tt.shows(l: tt.Defs, g: tt.Around, t: tt.Term, part: Bool, h: Bool, ty: tt.Te
       l,
       tt.Around.more(
         tt.part_if(l, g, k == tt.Mark.lent && tt.shows(l, g, v, false, false, tt.Term.done), a),
-        tt.of_let(k, a), g
+        tt.of_let(l, g, k, a), g
       ),
       b, false, false, tt.Term.done
     ),
@@ -723,11 +780,12 @@ fn tt.closure(at: tt.At, u: tt.Use) -> tt.Use {
     },
   }
 }
-// Whether a call that gives a value of the type `p` has all its arguments: what is left may be a proof that nobody asks for when it runs.
-fn tt.complete(p: tt.Term) -> tt.Sure {
+// Whether the call `t`, which gives a value of the type `p`, has all its arguments: what is left may be a proof that nobody asks for when it
+// runs, and a type that is not seen to be no function type may be one.
+fn tt.complete(l: tt.Defs, g: tt.Around, t: tt.Term, p: tt.Term) -> tt.Sure {
   match p {
     pi(k, _, _) => if k == tt.Mark.erased { tt.Sure.unknown } else { tt.Sure.no },
-    _ => tt.Sure.yes,
+    _ => tt.if_seen(tt.no_arrow_in(l, g, p, t, tt.front(t))),
   }
 }
 // A call, or the function of one. Without all its arguments a call is a function that keeps what it was given, so none of that may be borrowed
@@ -767,21 +825,22 @@ fn tt.use(l: tt.Defs, g: tt.Around, t: tt.Term, at: tt.At, ty: tt.Term) -> tt.Us
             if tt.At.is_nowhere(to) { tt.Use.none } else { tt.use(l, g, x, to, tt.Term.done) }
           ),
         ),
-        tt.complete(tt.awaits(l, g, t))
+        tt.complete(l, g, t, tt.awaits(l, g, t))
       )
     },
     def(k, a, v, b) => {
       let end = tt.At.end(tt.At.is_lent(at));
       match k {
         erased => tt.use(
-          l, tt.Around.more(tt.Role.other, tt.of_let(k, a), g), b, end, tt.Term.done
+          l, tt.Around.more(tt.Role.other, tt.of_let(l, g, k, a), g), b, end, tt.Term.done
         ),
         lent => {
           let part = tt.is_part_of(l, g, v);
           tt.then(
             tt.looked(part, tt.use(l, g, v, tt.At.view, tt.Term.done)),
             tt.use(
-              l, tt.Around.more(tt.part_if(l, g, part, a), tt.of_let(k, a), g), b, end, tt.Term.done
+              l, tt.Around.more(tt.part_if(l, g, part, a), tt.of_let(l, g, k, a), g), b, end,
+              tt.Term.done
             ),
           )
         },
@@ -793,7 +852,7 @@ fn tt.use(l: tt.Defs, g: tt.Around, t: tt.Term, at: tt.At, ty: tt.Term) -> tt.Us
               l,
               tt.Around.more(
                 tt.role_if(u == tt.Use.lent && tt.is_fun(g, v), tt.Role.holds),
-                tt.of_let(tt.Mark.many, a), g
+                tt.of_let(l, g, tt.Mark.many, a), g
               ),
               b, end, tt.Term.done
             ),
@@ -856,7 +915,6 @@ fn tt.not(a: tt.Sure) -> tt.Sure {
     unknown => tt.Sure.unknown,
   }
 }
-fn tt.if_seen(b: Bool) -> tt.Sure { if b { tt.Sure.yes } else { tt.Sure.unknown } }
 
 // Whether a variable with the mark `k` may be used like this in its scope (rules 1, 5 and 10). `out`: what the scope gives is a part of it.
 fn tt.settled(k: tt.Mark, u: tt.Use, out: Bool) -> tt.Sure {
@@ -1026,7 +1084,7 @@ fn tt.arg_well(l: tt.Defs, g: tt.Around, f: tt.Term, x: tt.Term, at: tt.At) -> t
     // A function type for a type variable: the function that is called could get a function from one that owns or borrows (rule 9).
     tt.if_seen(
       !tt.next_type(l, tt.callee(l, g, f), tt.count(f)) || !tt.arrow_in(l, g, x)
-        || tt.simple_all(tt.callee(l, g, f)),
+        || tt.simple_all(l, 0 <= tt.called(f), tt.callee(l, g, f)),
     ),
     match at {
       view => tt.sure(tt.count(f) < tt.named(l, g, f) || tt.of_ctor(l, f)),
@@ -1039,16 +1097,18 @@ fn tt.arg_well(l: tt.Defs, g: tt.Around, f: tt.Term, x: tt.Term, at: tt.At) -> t
 fn tt.args_well(l: tt.Defs, g: tt.Around, ty: tt.Term) -> Bool {
   match ty {
     app(f, x) => !tt.arrow_in(l, g, x) && tt.args_well(l, g, f),
-    _ => true,
+    glob(n) => tt.Def.is_data(tt.find(l, n)),
+    _ => false,
   }
 }
 fn tt.arm_well(l: tt.Defs, g: tt.Around, ty: tt.Term, c: i64) -> tt.Sure {
-  tt.if_seen(tt.args_well(l, g, ty) || tt.simple_all(tt.fields_of(l, c)))
+  tt.if_seen(tt.args_well(l, g, ty) || tt.simple_all(l, false, tt.fields_of(l, c)))
 }
 
 // Whether `Eq.elim` with the ends `x` and `y` of the type `a` turns no function that owns or borrows into another one.
 fn tt.elim_well(l: tt.Defs, g: tt.Around, a: tt.Term, x: tt.Term, y: tt.Term, p: tt.Term) -> Bool {
-  !tt.takes_type(l, g, a) || !tt.arrow_in(l, g, x) && !tt.arrow_in(l, g, y) || tt.simple(p)
+  !tt.takes_type(l, g, a) || !tt.arrow_in(l, g, x) && !tt.arrow_in(l, g, y)
+    || tt.simple(l, false, p)
 }
 
 // Whether a parameter of a declaration with the type `a` may have the mark `k`: `ref` is for a value that somebody else owns (7.1).
@@ -1114,9 +1174,11 @@ fn tt.owns(l: tt.Defs, g: tt.Around, t: tt.Term, at: tt.At, look: Bool, ty: tt.T
         },
         tt.both(
           // A part of what a block owns does not leave it.
-          tt.kept_well(l, g, k, a, tt.of_let(k, a), b, tt.At.end(lent), lent && k == tt.Mark.owned),
+          tt.kept_well(
+            l, g, k, a, tt.of_let(l, g, k, a), b, tt.At.end(lent), lent && k == tt.Mark.owned
+          ),
           tt.owns(
-            l, tt.Around.more(tt.Role.other, tt.of_let(k, a), g), b, tt.At.end(lent), false,
+            l, tt.Around.more(tt.Role.other, tt.of_let(l, g, k, a), g), b, tt.At.end(lent), false,
             tt.Term.done
           ),
         ),
@@ -1158,8 +1220,36 @@ fn tt.owns(l: tt.Defs, g: tt.Around, t: tt.Term, at: tt.At, look: Bool, ty: tt.T
   }
 }
 
+// Whether the type `a`, which has itself the type `u`, is said to be `Own`.
+fn tt.own_of(u: tt.Term, a: tt.Term) -> tt.Sure {
+  match u {
+    own => tt.Sure.yes,
+    sort(_) => tt.Sure.no,
+    _ => match a {
+      pi(_, _, _) => tt.Sure.no,
+      eqn(_, _, _) => tt.Sure.no,
+      sort(_) => tt.Sure.no,
+      own => tt.Sure.no,
+      _ => tt.Sure.unknown,
+    },
+  }
+}
+fn tt.says_own(l: tt.Defs, g: tt.Around, a: tt.Term) -> tt.Sure {
+  tt.own_of(tt.after(tt.callee(l, g, a), tt.count(a)), a)
+}
+// Whether the result of a function of the type `ty` with `n` parameters may be a part of one: `-> ref T` is for what has an owner (7.5).
+fn tt.lent_well(l: tt.Defs, ty: tt.Term, n: i64) -> tt.Sure {
+  if tt.keeps_any(ty, n) {
+    tt.says_own(l, tt.params(ty, n, tt.Around.empty), tt.after(ty, n))
+  } else {
+    tt.Sure.yes
+  }
+}
 // Whether the function `t`, whose type is `ty` with `n` parameters, follows the rules of ownership. `m`: how many lambdas it begins with. One with a
 // measure has one more, for itself.
 fn tt.owned_well(l: tt.Defs, t: tt.Term, ty: tt.Term, n: i64, m: i64) -> tt.Sure {
-  tt.owns(l, tt.Around.empty, t, tt.At.of(m, tt.keeps_any(ty, n)), false, tt.Term.done)
+  tt.both(
+    tt.lent_well(l, ty, n),
+    tt.owns(l, tt.Around.empty, t, tt.At.of(m, tt.keeps_any(ty, n)), false, tt.Term.done)
+  )
 }

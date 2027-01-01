@@ -515,6 +515,38 @@ fn tt.remarked(a: tt.Term, b: tt.Term) -> Bool {
   }
 }
 
+// The mark of a variable. What is not there has none that anybody asks for.
+fn tt.Local.mark(d: tt.Local) -> tt.Mark {
+  match d {
+    bind(k, _) => k,
+    set(k, _, _) => k,
+    nothing => tt.Mark.erased,
+  }
+}
+// Whether a variable with the mark `k` is matched on as it has to be. `part`: a field of it is. What is lent, and each field, belongs to
+// somebody else, so a `match` only looks at it. An owned variable may be looked at or taken (7.3).
+fn tt.look_at(k: tt.Mark, look: Bool, part: Bool) -> Bool {
+  if part || k == tt.Mark.lent || k == tt.Mark.kept { look } else { !look || k == tt.Mark.owned }
+}
+// The same of a call of the declaration `d` with `n` arguments. Nothing here tells a constant, which is looked at, from a function without
+// parameters, whose result is taken.
+fn tt.Def.look_at(d: tt.Def, n: i64, look: Bool) -> Bool {
+  if tt.keeps_any(tt.Def.says(d), n) { look } else { !look || tt.Def.is_ctor(d) || n == 0 }
+}
+// Whether a `match` on `s` that runs says rightly with `look` whether it only looks at it. Of a block the rules of ownership say it.
+fn tt.look_well(l: tt.Defs, g: tt.Scope, look: Bool, s: tt.Term, part: Bool) -> Bool {
+  match s {
+    var(i) => tt.look_at(tt.Local.mark(tt.local(g, i)), look, part),
+    case(h, deep, x, _, _, arms) => !(deep && tt.reads(h, arms))
+      || tt.look_well(l, g, look, x, true),
+    glob(n) => tt.Def.look_at(tt.find(l, n), 0, look),
+    app(_, _) => tt.Def.look_at(tt.find(l, tt.called(s)), tt.count(s), look),
+    def(_, _, _, _) => true,
+    alien(_) => true,
+    _ => !look,
+  }
+}
+
 // Facts for a plan: what the type of a variable says, or that a `let` has the value of its number.
 type tt.Picks { none, says(i: i64, rest: tt.Picks), value(i: i64, rest: tt.Picks) }
 fn tt.Local.says(d: tt.Local, i: i64) -> tt.Lit {
@@ -667,8 +699,9 @@ fn tt.holds(l: tt.Defs, w: tt.Why, proof: Bool, g: tt.Scope, c: tt.Claim) -> Boo
       },
       // `s : D(args)`, a type for `P`, and one arm for each constructor of `D`.
       case(r, wt, wp, wa) => match t {
-        case(h, _, s, ty, p, arms) => match tt.find(l, tt.called(ty)) {
+        case(h, look, s, ty, p, arms) => match tt.find(l, tt.called(ty)) {
           data(dty, n, _) => tt.count(ty) == n && tt.is_sort(r)
+            && (proof || tt.look_well(l, g, look, s, false))
             && tt.holds(l, wt, proof, g, tt.Claim.has(s, ty))
             && tt.holds(l, wp, true, tt.Scope.bind(tt.Mark.erased, ty, g), tt.Claim.has(p, r))
             && tt.holds(l, wa, proof, g, tt.Claim.arms(arms, tt.called(ty) + 1, h, s, ty, p))

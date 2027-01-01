@@ -72,8 +72,8 @@ program, and one more: they have a type under `ref` that has to be computed firs
 
 A function that is not judged has its `f.unfold` left out, and what uses that is not judged either.
 
-The file with the checker itself has 2,428 declarations, which are 2,922 with each constructor and each `f.unfold` counted. It proves 2,362 of them: 1,792 outright, 329 with axioms and 241 with something that was not judged. 116 are believed,
-249 are not judged beyond their types, 112 of these for `auto` and 56 for texts, and 195 are not judged at all, 191 of them procs.
+The file with the checker itself has 2,456 declarations, which are 2,951 with each constructor and each `f.unfold` counted. It proves 2,390 of them: 1,805 outright, 329 with axioms and 256 with something that was not judged. 116 are believed,
+250 are not judged beyond their types, 113 of these for `auto` and 56 for texts, and 195 are not judged at all, 191 of them procs.
 
 ## What is proved
 
@@ -171,11 +171,12 @@ What it says of a type without computing it is `yes`, `no` or `unknown`: whether
 | 7.2, 6: the fields of an owned value are owned, those of a borrowed one borrowed | `tt.fields_well`, `tt.among` |
 | 7.2, 7: all arms consume the same | `tt.either` |
 | 7.2, 8: loops | left out, with loops |
-| 7.2, 9: what a function value borrows | `tt.closure` and the role `holds`: only where it is named or passed on. `tt.whole`: a call without all its arguments holds nothing. `tt.may_lend`, `tt.gives_bare`, `tt.stays`: what comes back has no function in it. `tt.arg_well`, `tt.arm_well`, `tt.elim_well`: no function type for a type variable that could hide one. `par let` and `spawn` are left out, with procs |
+| 7.2, 9: what a function value borrows | `tt.closure` and the role `holds`: only where it is named or passed on. `tt.whole`: a call without all its arguments holds nothing. `tt.may_lend`, `tt.gives_bare`, `tt.stays`: what comes back has no function in it. `tt.arg_well`, `tt.arm_well`, `tt.elim_well`: no function type for a type variable that could hide one. `tt.arrow_in`, `tt.simple` and `tt.complete` say of a type that it is no function type only if they see what it is: a data type, a builtin type, a parameter, a name of a data type. `par let` and `spawn` are left out, with procs |
 | 7.3, 1: the root is borrowed for the whole call | `tt.passed` at a `view` |
 | 7.3, 2: no part of a value after its owner is gone | `tt.is_part_of`, `tt.looked`, `tt.among`, and rule 7.2, 3 for the parts |
 | 7.3, 3: a copy is nobody's | `tt.may_copy`, `tt.part_if` |
-| 7.5, 1: `-> ref(a)` | the mark `kept` of a parameter |
+| 7.3, in core terms: which `match` only looks | `tt.look_well`, a part of the rule of typing for `match`. The file does not tell a constant from a function without parameters, so there both marks are taken |
+| 7.5, 1: `-> ref(a)` | the mark `kept` of a parameter. `tt.lent_well`: the result has an owner |
 | 7.5, 2: what a view is | `tt.comes`, `tt.assembles` |
 | 7.5, 3: its anchors | `tt.shows` |
 | 7.5, 4: a view with a name | `tt.part_if`, `tt.then`. That of a loop is left out |
@@ -188,7 +189,9 @@ as in the second checker. Behind a `match` it may not: that has the type that is
 `once.vow` says what the rules promise, without an axiom. `tt.trace` lists what happens to a variable on one path through a term, from left to right.
 
 - `tt.settled_once`: if `tt.owns` lets an owned variable pass, then on every path that does not end in a `match` without arms the variable is consumed exactly once, and nothing looks at it after that. `tt.param_once` says it of a parameter.
-- `tt.settled_lent`: one that is borrowed is only looked at, and never consumed.
+- `tt.settled_lent`: if `tt.owns` lets a borrowed variable pass, then on every path that does not end in a `match` without arms it is only looked at, and never consumed.
+
+Both say nothing of a path that ends in a `match` without arms, not even of what comes before its end. The rules refuse `Str.drop(s); match x {}` for a borrowed `s`; the theorems do not.
 
 Three programs that both this checker and the second one refuse, from the tests (`first(p)` is a part of `p`):
 
@@ -213,7 +216,7 @@ An evaluation for types and proofs does not know who owns what, so none of this 
 - **That a term keeps its meaning when it is flattened.** `tt.follows_true` is about goals and facts after `tt.flatten` (`facts.vow`), which writes a `match` on a `Bool` as a plain `if`: without its motive, and without the equation of `with h` if no arm uses it.
   Numbers and the values of `let`s go through it as well as conditions.
 - **That there is a plan for what the solver proves.** `crates/recheck` writes the plan, and nothing is proved of it. A wrong plan is not followed. Below stands for which goals there is none.
-- **That everything right is accepted.** The checker gives up after 200,000 steps for a comparison, below a depth of 6,000, and with terms above 2^21 nodes. It says `not judged` then. An `f.unfold` that would be larger is left out as `too large`, and what uses it is not judged.
+- **That everything right is accepted.** The checker gives up after 200,000 steps for a comparison, below a depth of 6,000, and with terms above 2^21 nodes. It says `not judged` then. So it does if the rules of ownership would take more than about 2 s for a function. An `f.unfold` that would be larger is left out as `too large`, and what uses it is not judged.
 - **That the printed line is the verdict**, that the counts are right, and which declarations a proved one uses. That is ordinary code in `run.vow`.
 - **That the reader reads what the compiler meant**, and that `vow core` writes what the kernel checked. Tests alone stand behind both. The reader decides
   what is not judged, but a mistake in it cannot make a declaration `proved` that breaks the rules: it can make it another declaration.
@@ -221,6 +224,9 @@ An evaluation for types and proofs does not know who owns what, so none of this 
   type says, and what the compiler makes of it. That a view shows only what its anchors hold is [an argument](../LANGUAGE.md#75-views), not a proof.
 - **That evaluation keeps the rules of ownership.** They are asked of a body as it is written.
 - **That the paths of `tt.trace` are those of the machine.** It is written beside `tt.use`, with the order of evaluation of 7.3, and has to be read.
+- **That a call lets go of what it borrowed.** In `tt.trace` every borrow ends with its call. A call that gives a function keeps what it was given, and so does one without all its arguments. That there is none of these is a rule (`tt.whole`, `tt.complete`, `tt.stays`), and no theorem:
+  a version of it that was wrong had the same proofs, as [below](#what-the-rules-of-ownership-had-wrong).
+- **What happens on a path that stops**, as said [above](#ownership).
 
 ### What the first version had wrong
 
@@ -260,6 +266,17 @@ The comparison with the second checker found four mistakes before anybody used t
 
 A fifth was in the file and not in the rules. `vow core` wrote the mark of `ref(b)` over the one that `b` had, so a declaration with an owned `b`, which both checkers in Rust refuse, came out as another one, which is right. The parser makes no such declaration. It is written as one that lends from
 nothing now, and is not judged.
+
+A review of these rules then found six more, which random damage had not reached. In the first four the checker did not recognise a type and took that for a yes, and each of them let a function keep a `Str` and read it after `Str.drop`:
+
+- **No function type**, said of a type that is headed by a lambda which is applied, `(fn(z: i64) => (n: i64) -> i64)(0)`, and of a name whose own type has to be computed, `fn F() -> K() { (n: i64) -> i64 }`. `tt.arrow_in` says so now only of what it sees to be something else.
+- **Nothing owned in it**, said of a name: `fn G(T: Type) -> Type { (ref s: Str) -> T }`. `tt.simple` looks at what the name stands for.
+- **The same in the motive of `Eq.elim`**, which asks `tt.simple` too.
+- **All arguments given**, said of a call whose result has such a type. `tt.complete` asks whether that is seen to be no function type.
+- **The mark at a `match` that says whether it only looks** was believed: `tt.look_well`.
+- **`-> ref` with a result that has no owner**, as `i64`, was taken: `tt.lent_well`.
+
+The damaged declarations of the test have such types now, too: in every third of them one type is an applied lambda, a name, or a name with a computed kind.
 
 ### Why evaluation should be confluent
 
@@ -310,7 +327,10 @@ program, with written rules, looks at the same declarations.
   Of what the second takes it refuses none;
 - 34 pairs of programs, one that breaks a rule of ownership and one next to it that keeps it: a value used twice, never, in one arm, after it was moved, while it is borrowed, given away though it is borrowed, returned though it is borrowed, a part that outlives the whole, a function that is called twice or
   dropped with an owned value in it, a `ghost` place taken for a use, a field left behind by `_`, and types behind computed types and type parameters. The first is refused by both, the second accepted by both;
+- nine pairs with [a type that hides a function](#what-the-rules-of-ownership-had-wrong), and each type in a program of 20 declarations hidden in three ways, one at a time. Of the 771 declarations that this gives the second refuses 299, and the third proves none of these. It refuses none that the second takes;
 - each mark that a variable of an arm can have, on ten kinds of fields: only the right one is accepted, by both;
+- the other mark at each `match` of 13 functions, each on a value of another kind, and `-> ref` at three results without an owner: both refuse the same ones;
+- functions of 1,000 lines that hand on a `Str`, with 400 owned fields, and with 1,000 views in each other: judged within the limit, or not at all;
 - 45 attacks made by hand: universes, wrong motives, recursion without an end, types that contain functions from themselves, a proof that uses itself, names twice;
 - small programs with one kind of step in each plan, and copies of their plans, most with changed bytes and 3,540 of them for the opposite of the goal: none of these is proved;
 - bounds of `&`, shifts, quotients and remainders by 16 numbers, with the ends of `i64` among them. The plan for each true bound is tried on all six operations and on a bound that is wrong by one: 709 of these are false for some number, and none is proved;
@@ -318,21 +338,25 @@ program, with written rules, looks at the same declarations.
 - a declaration that cannot be read among others, and files with a name twice or a line feed in a name;
 - damaged files, files with a depth of 40,000, and terms of 2^60 nodes in a small file.
 
-Of 1,924 damaged declarations of the test in the CI 247 were accepted by both, 824 refused by both, and 853 not judged. In a long run (20 seeds, 328,542 damaged declarations: 46,404, 143,344 and 138,771) the third accepted none that the second refuses. The other 23 only the second accepted.
+Of 1,913 damaged declarations of the test in the CI 254 were accepted by both, 826 refused by both, and 833 not judged. In a long run (20 seeds, 329,093 damaged declarations: 45,608, 143,148 and 140,303) the third accepted none that the second refuses. The other 34 only the second accepted.
 
 Differences that remain:
 
 - **`Type(0)` where `Own` is asked for.** The second takes `fn F() -> Own { i64 }`, [as it says](../LANGUAGE.md#71-linear-types). The third takes a type that may be copied only as an argument and where a term is checked
-  against `Own` itself.
+  against `Own` itself, and not against a name of it.
 - **Two `fn` that differ only in `ghost` or `ref` on a parameter** are equal for the second checker, as arguments of a type for example. For the third they are not.
 
-They make the third checker refuse what the second takes: 23 of the damaged declarations of the long run, and none of the library or the examples.
+They make the third checker refuse what the second takes: 34 of the damaged declarations of the long run, and none of the library or the examples.
 
 The comparison found one mistake in the rules of typing: they allowed `let ref` for a value that is copied, and `ref` parameters of data types, which are `E2625` in the language. Nothing false followed from it. The rules say so now.
 
 The 61 programs of `examples/` take the third checker 7.3 s together, from the file to the verdicts, and 2.1 s before it knew ownership, one after the other on the same machine with nothing else running. That is 3.5 times as much. Of the 7.3 s, 1.0 s go into the declarations that it proved before, and 4.7 s into
 the 10,254 that it proves now and did not judge then, which are larger. Typing takes 43 % of the time, following plans 32 %, ownership 12 %, reading 8 % and comparing types 4 %. The second checker takes about 15 s for the same programs, and judges all: that is how much longer
-`vow check --no-cache` takes than with `--no-recheck`, on one thread. That was measured earlier, on the same machine while it was busy.
+`vow check --no-cache` takes than with `--no-recheck`, on one thread. That was measured earlier, on the same machine while it was busy. The repairs after the review of the rules of ownership
+changed neither the counts above nor the time: 8.0 s against 8.1 s for the version before, one after the other.
+
+The rules of ownership walk through all that is behind each variable that somebody owns. For 1,000 lines of `let s1 = s0;` on a `Str` that took 38 s. `tt.Tree.toil` estimates the steps in one pass before the work, and above 20,000,000 the function is `not judged`: `too many steps`. That is at about 370 such lines. The longest that is
+below it takes about 1.3 s, and nothing in `examples/`, `std/` or this checker is above it.
 
 ## The format
 
@@ -478,7 +502,7 @@ The sizes of today's parts are lines of Rust without comments and tests. The siz
 |---|---:|---:|---|
 | arithmetic | 4,872 | 10,097 lines are here, for most of it | checked afterwards: the solver writes down why, and a program in Vow, with a proof, follows it |
 | groups with a measure, types inside types | in `recheck` | 1,000 | proved, in this checker |
-| linear values, `ref` | 1,331 | 4,736 lines are here, but for loops and threads | proved, in this checker |
+| linear values, `ref` | 1,331 | 5,050 lines are here, but for loops and threads | proved, in this checker |
 | procs, loops, `ends` | in `recheck` | 2,500 | proved, in this checker |
 | parser and elaboration | 17,128, and `kernel` 13,090 | 25,000 | checked afterwards: the core terms are checked, and statements and bodies are compared with the text |
 | lowering | 13,921 | 20,000 | a proof would gain most here: a mistake changes what a program does, and only tests look for it |

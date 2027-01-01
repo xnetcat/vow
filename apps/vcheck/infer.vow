@@ -124,6 +124,95 @@ fn tt.var_holds(
   }
 }
 
+fn tt.Vars.mark(ref g: tt.Vars, i: i64) -> tt.Mark {
+  match g {
+    empty => tt.Mark.erased,
+    bind(k, _, rest) => if i == 0 { k } else { tt.Vars.mark(rest, i - 1) },
+    set(k, _, _, rest) => if i == 0 { k } else { tt.Vars.mark(rest, i - 1) },
+  }
+}
+fn tt.Vars.mark_is(ref g: tt.Vars, i: i64) -> Eq(
+  tt.Mark, tt.Vars.mark(g, i), tt.Local.mark(tt.local(tt.scope_of(g), i))
+) {
+  match g {
+    empty => auto,
+    bind(_, _, rest) => {
+      ghost let _ = tt.Vars.mark_is(rest, i - 1);
+      auto
+    },
+    set(_, _, _, rest) => {
+      ghost let _ = tt.Vars.mark_is(rest, i - 1);
+      auto
+    },
+  }
+}
+fn tt.Env.def_look_at(
+  ref e: tt.Env, n: i64, k: i64, look: Bool, ghost m: i64, ghost j: i64, ghost is: Eq(i64, n, m),
+  ghost is2: Eq(i64, k, j)
+) -> tt.Truly(tt.Def.look_at(tt.find(e.l, m), j, look)) {
+  ghost let _ = tt.Tree.keeps_any_is(
+    tt.Entry.says(tt.Env.at(e, n)), k, tt.Def.says(tt.find(e.l, m)), j,
+    tt.Entry.says_is(tt.Env.at(e, n), tt.find(e.l, m), tt.Env.at_is(e, n, m, is))
+  );
+  if tt.Tree.keeps_any(tt.Entry.says(tt.Env.at(e, n)), k) {
+    tt.Truly.is(look, auto)
+  } else {
+    ghost let _ = tt.Entry.constructs_is(
+      tt.Env.at(e, n), tt.find(e.l, m), tt.Env.at_is(e, n, m, is)
+    );
+    tt.Truly.is(!look || tt.Entry.constructs(tt.Env.at(e, n)) || k == 0, auto)
+  }
+}
+fn tt.Env.look_well(
+  ref e: tt.Env, ref g: tt.Vars, look: Bool, ref s: tt.Tree, part: Bool
+) -> tt.Truly(tt.look_well(e.l, tt.scope_of(g), look, tt.of(s), part)) {
+  match s {
+    var(i) => {
+      let k = tt.Vars.mark(g, i);
+      ghost let same: Eq(
+        Bool, tt.look_at(k, look, part),
+        tt.look_well(e.l, tt.scope_of(g), look, tt.Term.var(i), part)
+      ) = Eq.elim(
+        tt.Mark, k, tt.Local.mark(tt.local(tt.scope_of(g), i)),
+        fn(z: tt.Mark, ghost _: Eq(tt.Mark, k, z)) => Eq(
+          Bool, tt.look_at(k, look, part), tt.look_at(z, look, part)
+        ),
+        tt.Vars.mark_is(g, i), auto
+      );
+      tt.Truly.is(tt.look_at(k, look, part), same)
+    },
+    case(h, deep, x, _, _, arms) => {
+      ghost let _ = tt.Tree.reads_is(h, arms);
+      if deep && tt.Tree.reads(h, arms) {
+        match tt.Env.look_well(e, g, look, x, true) { is(v, ok) => tt.Truly.is(v, auto) }
+      } else {
+        tt.Truly.is(true, auto)
+      }
+    },
+    glob(n) => match tt.Env.def_look_at(e, n, 0, look, n, 0) { is(v, ok) => tt.Truly.is(v, auto) },
+    app(_, _) => {
+      ghost let _ = tt.Tree.called_is(s);
+      ghost let _ = tt.Tree.count_is(s);
+      match tt.Env.def_look_at(
+        e, tt.Tree.called(s), tt.Tree.count(s), look, tt.called(tt.of(s)), tt.count(tt.of(s))
+      ) { is(v, ok) => tt.Truly.is(v, auto) }
+    },
+    def(_, _, _, _) => tt.Truly.is(true, auto),
+    alien(_) => tt.Truly.is(true, auto),
+    _ => tt.Truly.is(!look, auto),
+  }
+}
+// The same where it is asked: nothing runs in a proof.
+fn tt.Env.looks(ref e: tt.Env, proof: Bool, ref g: tt.Vars, look: Bool, ref s: tt.Tree) -> tt.Truly(
+  proof || tt.look_well(e.l, tt.scope_of(g), look, tt.of(s), false)
+) {
+  if proof {
+    tt.Truly.is(true, auto)
+  } else {
+    match tt.Env.look_well(e, g, look, s, false) { is(v, ok) => tt.Truly.is(v, auto) }
+  }
+}
+
 type tt.Said(l: tt.Defs, n: i64) : Own {
   none,
   some(
@@ -993,10 +1082,12 @@ rec {
     e.l, proof, tt.scope_of(g), tt.Term.case(h, look, tt.of(x), tt.of(ty), tt.of(p), tt.of(arms))
   ) decreases depth {
     ghost let s = tt.scope_of(g);
-    if depth <= 0 {
-      tt.Found.no(g, tt.No.tired, auto)
-    } else {
-      {
+    match tt.Env.looks(e, proof, g, look, x) {
+      is(seen, oks) => if depth <= 0 {
+        tt.Found.no(g, tt.No.tired, auto)
+      } else if !seen {
+        tt.Found.no(g, tt.No.wrong, auto)
+      } else {
         let n = tt.Tree.called(ty);
         ghost let _ = tt.Tree.called_is(ty);
         ghost let _ = tt.Tree.count_is(ty);
@@ -1056,7 +1147,7 @@ rec {
         } else {
           tt.Found.no(g, tt.No.wrong, auto)
         }
-      }
+      },
     }
   }
 

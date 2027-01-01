@@ -484,3 +484,377 @@ fn each_of_these_is_proved() {
     };
     std::thread::Builder::new().stack_size(1 << 30).spawn(run).expect("thread").join().expect("no panic");
 }
+
+/// `t` in place of the type of the parameter number `i` of `d`.
+fn with_param(d: &Decl, i: usize, t: TermRef) -> Decl {
+    let Decl::Fn(mut f) = d.clone() else { panic!("{}", d.name()) };
+    f.params[i].ty = t;
+    Decl::Fn(f)
+}
+
+/// `d` with the other mark at its `match` number `n` that says whether it only looks. `None` if there is none.
+fn looks_otherwise(d: &Decl, n: usize) -> Option<Decl> {
+    let mut i = 0;
+    let new = map_terms(d, &mut |t| {
+        rewrite(t, &mut |t| {
+            let Term::Match { .. } = &**t else { return None };
+            i += 1;
+            if i != n + 1 {
+                return None;
+            }
+            let mut t = (**t).clone();
+            if let Term::Match { borrow, .. } = &mut t {
+                *borrow = !*borrow;
+            }
+            Some(Rc::new(t))
+        })
+    });
+    (i > n).then_some(new)
+}
+
+/// A call that gives a function holds what it was given, and a type may hide that it gives one: behind a lambda that is applied, a name, a name with a
+/// parameter, or a type that has itself a type to compute. With the first of each pair a function reads a `Str` that was freed.
+#[test]
+fn a_hidden_function_type_proves_nothing() {
+    type Forge = fn(&Decl) -> Decl;
+    let same: Forge = |d| d.clone();
+    let twice = "fn twice(ghost U: Type, f: (ref s: Str) -> U, k: (u: U) -> i64) -> i64 { let s = Str.from_i64(1); let u: U = f(s); Str.drop(s); k(u) } \
+                 fn h(ref s: Str, n: i64) -> i64 { Str.len(s) +% n } fn len(ref s: Str) -> i64 { Str.len(s) } fn gone(s: Str) -> i64 { Str.drop(s); 1 } ";
+    let more = "fn(g: (n: i64) -> i64) => g(2)";
+    let elim = |t: &str, h: &str, k: &str| {
+        format!(
+            "fn G(T: Type) -> Type {{ (ref s: Str) -> T }} fn ind(ghost U: Type, ghost e: Eq(Type, {t}, U), k: (u: U) -> i64) -> i64 {{ \
+             let f: (ref s: Str) -> U = Eq.elim(Type, {t}, U, fn(X: Type, q: Eq(Type, {t}, X)) => G(X), e, {h}); \
+             let s = Str.from_i64(1); let u: U = f(s); Str.drop(s); k(u) }} fn last() -> i64 {{ ind({t}, refl(Type, {t}), {k}) }}"
+        )
+    };
+    let complete = |to: &str, body: &str, end: &str| {
+        format!(
+            "fn G() -> Type {{ {to} }} fn last(s: Str) -> i64 {{ let h: (n: i64) -> {to} = fn(n: i64) => {body}; let g: {to} = h(1); Str.drop(s); {end} }}"
+        )
+    };
+    let holds = |types: &str, of: &str, b: &str| {
+        let (made, seen) = if of == "Hold" { ("Hold.hold(f)", "hold(g)") } else { ("Box.box(f)", "box(g)") };
+        format!("{types} fn wrap(f: (n: i64) -> i64) -> {of} {{ {made} }} fn last(s: Str) -> i64 {{ {b} Str.drop(s); match b {{ {seen} => g(1) }} }}")
+    };
+    // The kernel writes `G()` as what it is, and the file of a declaration may say it otherwise.
+    let gives_g: Forge = |d| {
+        map_terms(d, &mut |t| {
+            rewrite_first(t, &mut |t| {
+                let Term::Let { ty: Some(ty), .. } = &**t else { return None };
+                let Term::Pi { dom, .. } = &**ty else { return None };
+                let mut new = (**t).clone();
+                if let Term::Let { ty, .. } = &mut new {
+                    *ty = Some(pi(Mult::Many, dom.clone(), gl("G")));
+                }
+                Some(Rc::new(new))
+            })
+        })
+    };
+    let takes_g: Forge = |d| if &**d.name() == "other" { with_param(d, 1, app(gl("G"), &[var(0)])) } else { d.clone() };
+    let first = twice.split("fn h(").next().expect("a part");
+    let other = first.replace("fn twice", "fn G(ghost T: Type) -> Type { (ref s: Str) -> T } fn other");
+    let w = "fn W(T: Type) -> Type { (a: Str) -> T } fn other(ghost T: Type, f: (a: Str) -> T) -> i64 { 0 } ";
+    let takes_w: Forge = |d| if &**d.name() == "other" { with_param(d, 1, app(gl("W"), &[var(0)])) } else { d.clone() };
+    let kind = "fn K() -> Type(1) { Type } ";
+    let cases: Vec<(&str, String, String, Forge)> = vec![
+        (
+            "a lambda that is applied",
+            format!("fn last() -> i64 {{ twice((fn(z: i64) => (n: i64) -> i64)(0), h, {more}) }}"),
+            "fn last() -> i64 { twice((fn(z: i64) => i64)(0), len, fn(g: i64) => g) }".into(),
+            same,
+        ),
+        (
+            "a kind that is computed",
+            format!("{kind}fn F() -> K() {{ (n: i64) -> i64 }} fn last() -> i64 {{ twice(F(), h, {more}) }}"),
+            format!("{kind}fn F() -> K() {{ i64 }} fn last() -> i64 {{ twice(F(), len, fn(g: i64) => g) }}"),
+            same,
+        ),
+        (
+            "a name of a type with a parameter",
+            format!("{other}fn last() -> i64 {{ other((n: i64) -> i64, h, {more}) }}"),
+            format!("{other}fn last() -> i64 {{ other(i64, len, fn(g: i64) => g) }}"),
+            takes_g,
+        ),
+        (
+            "the same of a function that owns",
+            format!("{w}fn last() -> i64 {{ other((ref b: Str) -> Str, Str.concat) }}"),
+            format!("{w}fn last() -> i64 {{ other(i64, gone) }}"),
+            takes_w,
+        ),
+        ("the same in a proof", elim("(n: i64) -> i64", "h", more), elim("i64", "len", "fn(g: i64) => g"), same),
+        (
+            "a name of what a call gives",
+            complete("(m: i64) -> i64", "fn(m: i64) => Str.len(s) +% n +% m", "g(2)"),
+            complete("i64", "Str.len(s) +% n", "g"),
+            gives_g,
+        ),
+        (
+            "a data type with a function in it",
+            holds("type Hold { hold(f: (n: i64) -> i64) }", "Hold", "let b: Hold = wrap(fn(n: i64) => Str.len(s) +% n);"),
+            holds("type Hold { hold(f: (n: i64) -> i64) }", "Hold", "let k: i64 = Str.len(s); let b: Hold = wrap(fn(n: i64) => k +% n);"),
+            same,
+        ),
+        (
+            "a name of such a type",
+            holds(
+                "type Box(T: Type) { box(x: T) } fn A() -> Type { Box((n: i64) -> i64) }",
+                "A()",
+                "let b: A() = wrap(fn(n: i64) => Str.len(s) +% n);",
+            ),
+            holds(
+                "type Box(T: Type) { box(x: T) } fn A() -> Type { Box((n: i64) -> i64) }",
+                "A()",
+                "let k: i64 = Str.len(s); let b: A() = wrap(fn(n: i64) => k +% n);",
+            ),
+            same,
+        ),
+        // And what these rest on, without a name.
+        (
+            "a function type",
+            format!("fn last() -> i64 {{ twice((n: i64) -> i64, h, {more}) }}"),
+            "fn last() -> i64 { twice(i64, len, fn(g: i64) => g) }".into(),
+            same,
+        ),
+    ];
+    let run = move || {
+        let b = base(&[]);
+        let (mut all, mut want) = (Vec::new(), BTreeMap::new());
+        for (i, (what, bad, good, forge)) in cases.iter().enumerate() {
+            for (kind, text) in [("bad", bad), ("good", good)] {
+                let decls = after(&b, &format!("{twice}{text}")).unwrap_or_else(|| panic!("{what}: {text}"));
+                let decls: Vec<Decl> = decls.iter().map(forge).collect();
+                for d in tagged(&decls, &format!("{kind}{i}.")) {
+                    let at = d.name().ends_with(".last") || *what == "the same in a proof" && d.name().ends_with(".ind");
+                    want.insert(d.name().to_string(), (at.then_some(kind == "good"), format!("{what}: {text}")));
+                    all.push(d);
+                }
+            }
+        }
+        let (mut wrong, mut proved, mut refused) = (Vec::new(), 0, 0);
+        for (name, ok, kind, why) in both("hidden", &b, all) {
+            let (good, what) = &want[&name];
+            proved += usize::from(*good == Some(true) && kind == "proved");
+            refused += usize::from(!ok);
+            // In the proof the generic function is the wrong one, and the call of it is not.
+            let takes = *good != Some(false) || what.starts_with("the same in a proof") && name.ends_with(".last");
+            if ok != takes || !takes && kind == "proved" || takes && kind == "refused" {
+                wrong.push(format!("{name}, {what}\n    second: {ok}, third: {kind} {why}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        // Of the good ones three hide a number in such a type, and what is not seen is not judged.
+        assert_eq!((refused, proved), (cases.len(), cases.len() - 2), "refused by the second, and good and proved");
+    };
+    std::thread::Builder::new().stack_size(1 << 30).spawn(run).expect("thread").join().expect("no panic");
+}
+
+/// Each type in these programs, hidden in each of three ways, one at a time: none is proved that the second checker refuses, and none is refused that it
+/// takes.
+#[test]
+fn a_type_in_disguise_changes_nothing() {
+    let text = "
+        fn twice(ghost U: Type, f: (ref s: Str) -> U, k: (u: U) -> i64) -> i64 { let s = Str.from_i64(1); let u: U = f(s); Str.drop(s); k(u) }
+        fn h(ref s: Str, n: i64) -> i64 { Str.len(s) +% n }
+        fn len(ref s: Str) -> i64 { Str.len(s) }
+        fn twice_bad() -> i64 { twice((n: i64) -> i64, h, fn(g: (n: i64) -> i64) => g(2)) }
+        fn twice_good() -> i64 { twice(i64, len, fn(g: i64) => g) }
+        fn held_bad(s: Str) -> i64 { let h: (n: i64, m: i64) -> i64 = fn(n: i64, m: i64) => Str.len(s) +% n +% m; let g: (m: i64) -> i64 = h(1); Str.drop(s); g(2) }
+        fn held_good(s: Str) -> i64 { let h: (n: i64, m: i64) -> i64 = fn(n: i64, m: i64) => Str.len(s) +% n +% m; let g: i64 = h(1, 2); Str.drop(s); g }
+        fn given(ghost T: Type, f: (a: Str) -> T) -> i64 { 0 }
+        fn given_bad() -> i64 { given((ref b: Str) -> Str, Str.concat) }
+        fn by_bad(ghost U: Type, ghost e: Eq(Type, (n: i64) -> i64, U), k: (u: U) -> i64) -> i64 {
+          let f: (ref s: Str) -> U = Eq.elim(Type, (n: i64) -> i64, U, fn(X: Type, q: Eq(Type, (n: i64) -> i64, X)) => (ref s: Str) -> X, e, h);
+          let s = Str.from_i64(1); let u: U = f(s); Str.drop(s); k(u)
+        }
+        type Keeps(T: Type) { keeps(f: (ref s: Str) -> T, k: (u: T) -> i64) }
+        fn of(ghost U: Type, x: Keeps(U)) -> i64 { match x { keeps(f, k) => { let s = Str.from_i64(1); let u: U = f(s); Str.drop(s); k(u) } } }
+        fn of_bad() -> i64 { of((n: i64) -> i64, Keeps.keeps((n: i64) -> i64, h, fn(g: (n: i64) -> i64) => g(2))) }
+        fn of_good() -> i64 { of(i64, Keeps.keeps(i64, len, fn(g: i64) => g)) }
+        fn lost_bad(s: Str, t: Str) -> Str { let u: Str = s; t }
+        fn lost_good(s: Str, t: Str) -> Str { let u: Str = s; Str.drop(u); t }
+        fn part_bad(ref a: Str, ref b: Str) -> ref(a) Str { b }
+        fn part_good(ref a: Str, ref b: Str) -> ref(a) Str { a }
+        ";
+    let run = move || {
+        let b = base(&[]);
+        let decls = after(&b, text).expect("parses");
+        let mut second = Rechecker::new();
+        b.decls.iter().for_each(|d| second.add(d).expect("the library"));
+        let (mut all, mut hidden, mut bad) = (Vec::new(), 0, 0);
+        for d in &decls {
+            // The plain program, and then each `fn` beside itself. What calls a function calls the plain one, and those with a parameter in disguise too.
+            let _ = second.add(d).map_err(|_| second.assume(d));
+            all.push(d.clone());
+            for n in 0..disguise::types_in(d) {
+                for way in disguise::WAYS {
+                    let name = format!("{}~{n}{way}", d.name());
+                    let new = disguise::disguised(d, n, way, &format!("{name}~type"), &mut |d| second.add(d).is_ok());
+                    let Some((types, new)) = new else { continue };
+                    hidden += 1;
+                    bad += usize::from(d.name().ends_with("_bad"));
+                    all.extend(types);
+                    all.push(rename(&new, &name));
+                    let _ = second.assume(all.last().expect("there"));
+                    // `twice_bad` of a `twice` in disguise.
+                    for caller in decls.iter().filter(|c| c.name().strip_prefix(&**d.name()).is_some_and(|k| k == "_bad" || k == "_good")) {
+                        let mut calls = false;
+                        let new = map_terms(caller, &mut |t| {
+                            rewrite(t, &mut |t| match &**t {
+                                Term::Global { name: of, .. } if of == d.name() => {
+                                    calls = true;
+                                    Some(gl(&name))
+                                }
+                                _ => None,
+                            })
+                        });
+                        if calls {
+                            all.push(rename(&new, &format!("{}~of~{name}", caller.name())));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(hidden > 200 && bad > 60, "{hidden} types are hidden, {bad} of them in what is wrong");
+        let (mut wrong, mut counts) = (Vec::new(), BTreeMap::new());
+        for (name, ok, kind, why) in both("disguised", &b, all) {
+            *counts.entry((ok, kind.clone())).or_insert(0) += 1;
+            if !ok && kind == "proved" || ok && kind == "refused" {
+                wrong.push(format!("{name}: second {ok}, third {kind} {why}"));
+            }
+        }
+        println!("{counts:?}");
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    };
+    std::thread::Builder::new().stack_size(1 << 30).spawn(run).expect("thread").join().expect("no panic");
+}
+
+/// The mark at a `match` that says whether it only looks is compared with what it is a `match` on (7.3), as the second checker does (`E2651`).
+#[test]
+fn a_match_looks_at_what_it_may() {
+    let text = "
+        type Two : Own { two(s: Str, b: Bool) }
+        fn two(b: Bool) -> Two { Two.two(Str.from_i64(1), b) }
+        fn gone(x: Two) -> i64 { match x { two(s, b) => { Str.drop(s); 0 } } }
+        fn part(ref x: Two) -> ref Str { x.s }
+        fn copied(b: Bool) -> i64 { match b { true => 1, false => 2 } }
+        fn lent(ref x: Two) -> i64 { match x { two(s, b) => Str.len(s) } }
+        fn owned(x: Two) -> Str { match x { two(s, b) => s } }
+        fn looked(x: Two) -> i64 { let n: i64 = match ref x { two(s, b) => Str.len(s) }; gone(x) +% n }
+        fn field_of_lent(ref x: Two) -> i64 { match x.b { true => 1, false => 0 } }
+        fn field_of_owned(x: Two) -> i64 { let n: i64 = match x.b { true => 1, false => 0 }; gone(x) +% n }
+        fn called(n: i64) -> i64 { match two(n == 1) { two(s, b) => { Str.drop(s); 1 } } }
+        fn computed(n: i64) -> i64 { match n == 1 { true => 1, false => 0 } }
+        fn made(s: Str) -> Str { match Two.two(s, true) { two(s, b) => s } }
+        fn block(n: i64) -> i64 { match { let b: Bool = n == 1; b } { true => 1, false => 0 } }
+        fn behind(a: Bool, b: Bool) -> i64 { match (match a { true => b, false => a }) { true => 1, false => 0 } }
+        fn told(b: Bool) -> i64 { ghost let k: i64 = match b { true => 1, false => 2 }; 1 }
+        ";
+    let run = move || {
+        let b = base(&[]);
+        let mut all = Vec::new();
+        for d in after(&b, text).expect("parses") {
+            let others: Vec<Decl> = (0..).map_while(|n| Some(rename(&looks_otherwise(&d, n)?, &format!("{}~{n}", d.name())))).collect();
+            all.push(d);
+            all.extend(others);
+        }
+        let (mut wrong, mut proved, mut refused) = (Vec::new(), 0, 0);
+        for (name, ok, kind, why) in both("looks", &b, all) {
+            proved += usize::from(kind == "proved");
+            refused += usize::from(kind == "refused");
+            if ok != (kind == "proved") || !ok && kind != "refused" {
+                wrong.push(format!("{name}: second {ok}, third {kind} {why}"));
+            }
+        }
+        assert!(wrong.is_empty() && proved >= 17 && refused >= 12, "{proved} proved, {refused} refused\n{}", wrong.join("\n"));
+    };
+    std::thread::Builder::new().stack_size(1 << 30).spawn(run).expect("thread").join().expect("no panic");
+}
+
+/// `-> ref T` is for a `T` that has an owner (7.5): not for a number, nor for a type that is a parameter and may be copied.
+#[test]
+fn what_is_lent_has_an_owner() {
+    let run = || {
+        let b = base(&[]);
+        let texts = [
+            ("fn number(ref s: Str, n: i64) -> i64 { n }", false),
+            ("fn unknown(ghost T: Type, ref s: Str, n: T) -> T { n }", false),
+            ("fn proof(ref s: Str) -> Eq(i64, 1, 1) { auto }", false),
+            ("fn whole(ref s: Str) -> ref Str { s }", true),
+            ("fn generic(ghost T: Own, ref s: T) -> ref T { s }", true),
+            ("type Box(T: Own) : Own { box(x: T) } fn inside(ghost T: Own, ref b: Box(T)) -> ref T { b.x }", true),
+        ];
+        let (mut all, mut want) = (Vec::new(), BTreeMap::new());
+        for (text, good) in texts {
+            for mut d in after(&b, text).unwrap_or_else(|| panic!("{text}")) {
+                if let Decl::Fn(f) = &mut d {
+                    let of = f.params.iter().position(|p| p.mult == Mult::Ref).or(f.params.len().checked_sub(1)).expect("a parameter");
+                    f.lends = Some(vec![u32::try_from(of).expect("few")]);
+                }
+                want.insert(d.name().to_string(), good || matches!(d, Decl::Data(_)));
+                all.push(d);
+            }
+        }
+        for (name, ok, kind, why) in both("has an owner", &b, all) {
+            assert_eq!((ok, &*kind), (want[&name], if want[&name] { "proved" } else { "refused" }), "{name}: {why}");
+        }
+    };
+    std::thread::Builder::new().stack_size(1 << 30).spawn(run).expect("thread").join().expect("no panic");
+}
+
+/// A walk for each variable that somebody owns, through all that is behind it, takes long in a function of a thousand lines. There is a limit, which is
+/// asked before the work, and a long function of the usual kind is far from it.
+#[test]
+fn a_function_that_takes_too_long_is_not_judged() {
+    let moves = |n: usize, ty: &str, end: &str| {
+        let lines: String = (0..n).map(|i| format!("let s{} = s{i}; ", i + 1)).collect();
+        format!("(s0: {ty}) -> i64 {{ {lines}{} }}", end.replace('$', &format!("s{n}")))
+    };
+    let drop = "Str.drop($); 0";
+    let fields = |n: usize| {
+        let all = |f: &dyn Fn(usize) -> String, by: &str| (0..n).map(f).collect::<Vec<_>>().join(by);
+        format!(
+            "type Wide{n} : Own {{ wide{n}({}) }} fn wide{n}(x: Wide{n}) -> i64 {{ match x {{ wide{n}({}) => {{ {} 0 }} }} }}",
+            all(&|i| format!("a{i}: Str"), ", "),
+            all(&|i| format!("a{i}"), ", "),
+            all(&|i| format!("Str.drop(a{i});"), " ")
+        )
+    };
+    let text = format!(
+        "fn short{} fn long{} fn numbers{} {} {}",
+        moves(200, "Str", drop),
+        moves(1000, "Str", drop),
+        moves(1000, "i64", "$"),
+        fields(60),
+        fields(400)
+    );
+    let run = move || {
+        let b = base(&[]);
+        let mut decls = after(&b, &text).expect("parses");
+        // A thousand views in views, which no text can say.
+        let id = after(&b, "fn id(ref s: Str) -> ref Str { s } fn deep(ref s: Str) -> i64 { Str.len(s) }").expect("parses");
+        let deep = map_terms(&id[1], &mut |t| {
+            rewrite(t, &mut |t| match &**t {
+                Term::App { fun, arg, .. } if matches!(&**fun, Term::Global { .. }) => {
+                    Some(app(fun.clone(), &[(0..1000).fold(arg.clone(), |a, _| app(gl("id"), &[a]))]))
+                }
+                _ => None,
+            })
+        });
+        decls.extend([id[0].clone(), deep]);
+        checker();
+        let start = std::time::Instant::now();
+        let said = both("long", &b, decls);
+        let took = start.elapsed();
+        let all: BTreeMap<&str, (&str, &str)> =
+            said.iter().map(|(n, ok, k, why)| (&**n, (&**k, if *ok { &**why } else { "refused by the second" }))).collect();
+        for name in ["short", "numbers", "Wide60", "wide60", "deep"] {
+            assert_eq!(all[name].0, "proved", "{name}: {}", all[name].1);
+        }
+        for name in ["long", "wide400"] {
+            assert_eq!(all[name], ("not judged", "too many steps"), "{name}");
+        }
+        assert!(took < Duration::from_secs(20), "it took {took:?}");
+    };
+    std::thread::Builder::new().stack_size(1 << 30).spawn(run).expect("thread").join().expect("no panic");
+}

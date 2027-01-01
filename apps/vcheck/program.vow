@@ -705,6 +705,47 @@ fn tt.Env.blind(ref e: tt.Env, ref t: tt.Tree) -> tt.Blind {
   }
 }
 
+// How many steps the rules of ownership may take at most for one function, by the estimate of `tt.Tree.toil`: about two seconds.
+const tt.toil_most: i64 = 20000000;
+fn tt.Mark.owes(k: tt.Mark) -> Bool { !(k == tt.Mark.erased || k == tt.Mark.many) }
+// How many nodes of a term are kept for a variable of the type `a`.
+fn tt.Tree.kept(ref a: tt.Tree) -> i64 {
+  match a {
+    pi(_, x, b) => 1 +% tt.Tree.nodes(x) +% tt.Tree.kept(b),
+    _ => 1,
+  }
+}
+// About how many steps the rules of ownership take for `t`. They walk through what is behind each variable that somebody owns, and each walk
+// copies what it knows of the variables around when it meets another one. `own`: how many walks come through here. `far`: how much is
+// around. `deep`: how many calls this is an argument of.
+fn tt.Tree.toil(ref t: tt.Tree, own: i64, far: i64, deep: i64) -> i64 {
+  let here = own *% (1 +% deep);
+  match t {
+    var(i) => own *% (1 +% i +% deep),
+    lam(k, a, b) => {
+      let more = far +% tt.Tree.kept(a);
+      let own = if tt.Mark.owes(k) { own +% 1 } else { own };
+      here +% own *% more +% tt.Tree.toil(b, own, more, deep)
+    },
+    def(k, a, v, b) => {
+      let more = far +% tt.Tree.kept(a);
+      let next = if tt.Mark.owes(k) { own +% 1 } else { own };
+      here +% next *% more +% tt.Tree.toil(v, own, far, deep +% 1)
+        +% tt.Tree.toil(b, next, more, deep)
+    },
+    app(f, x) => here +% tt.Tree.toil(f, own, far, deep) +% tt.Tree.toil(x, own, far, deep +% 1),
+    elim(_, _, _, _, _, d) => here +% tt.Tree.toil(d, own, far, deep),
+    case(_, _, s, _, _, arms) => here +% tt.Tree.toil(s, own, far, deep +% 1)
+      +% tt.Tree.toil(arms, own, far, deep),
+    arm(_, n, _, b, rest) => {
+      let more = far +% n;
+      let all = own +% n;
+      here +% all *% (1 +% n) *% more +% tt.Tree.toil(b, all, more, deep)
+        +% tt.Tree.toil(rest, own, far, deep)
+    },
+    _ => here,
+  }
+}
 // The same, where `t` is a function with the type `fty` and `n` parameters that follows the rules of ownership.
 type tt.Obeys(l: tt.Defs, t: tt.Term, ty: tt.Term, fty: tt.Term, n: i64, m: i64) : Own {
   yes(
@@ -721,12 +762,19 @@ fn tt.Env.obeys(
     some(why) => tt.Obeys.no(why),
     none => match tt.Env.body(e, t, ty) {
       no(why) => tt.Obeys.no(why),
-      yes(q, fine, ok) => match tt.Env.owned_well(e, t, fty, n, m) {
-        is(v, same) => match v {
-          yes => tt.Obeys.yes(q, fine, ok, auto),
-          no => tt.Obeys.no(tt.No.wrong),
-          unknown => tt.Obeys.no(tt.No.linear),
-        },
+      yes(q, fine, ok) => {
+        let toil = tt.Tree.toil(t, 1, 0, 0);
+        if toil < 0 || tt.toil_most < toil {
+          tt.Obeys.no(tt.No.tired)
+        } else {
+          match tt.Env.owned_well(e, t, fty, n, m) {
+            is(v, same) => match v {
+              yes => tt.Obeys.yes(q, fine, ok, auto),
+              no => tt.Obeys.no(tt.No.wrong),
+              unknown => tt.Obeys.no(tt.No.linear),
+            },
+          }
+        }
       },
     },
   }
@@ -782,6 +830,11 @@ fn tt.Env.judge_fun(
                 let why = match why {
                   linear => if tt.Tree.ends(b, me, n, tt.Tree.falls_on(b, me, n)) {
                     tt.No.linear
+                  } else {
+                    tt.No.wrong
+                  },
+                  tired => if tt.Tree.ends(b, me, n, tt.Tree.falls_on(b, me, n)) {
+                    tt.No.tired
                   } else {
                     tt.No.wrong
                   },
