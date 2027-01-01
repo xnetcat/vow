@@ -108,6 +108,9 @@ test fails when there is another builtin that takes a function.
 there. `compile fn` puts one function in the place of another with the same type after both were checked; the other one is
 checked at its own calls.
 
+**The checker in Vow** ([`self.md`](self.md)) does not read the list. It has a rule of its own, which takes no function type for a type variable that
+could hide one. A generic function that needs the list it does not judge, and it says of what calls it that this rests on a function that was not judged.
+
 ## What stays with the build
 
 The function that is called can keep what it is given without giving it back: in a `fun.Proc`, for a thread, in a channel, behind a lock. Its type
@@ -128,5 +131,5 @@ known are `E3003`.
 
 `crates/recheck/tests/hidden.rs` makes random generic programs, all well typed, in which functions that borrow are handed on behind types that the
 code between does not know. Each is run by a small interpreter that knows which texts were freed. In 90,000 of them none that
-reads or frees such a text was accepted by either checker; 26,000 were of this kind. `hidden.txt` has 200 programs by hand, each with the same
-program where the function borrows nothing, which has to be accepted.
+reads or frees such a text was accepted by either checker; 26,000 were of this kind. `hidden.txt` has 220 programs by hand. Those that are
+refused are accepted when the function borrows nothing, where there is such a form.

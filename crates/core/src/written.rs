@@ -556,6 +556,7 @@ mod tests {
             let params = vec![param("a"), param("b")];
             let body: TermRef = Rc::new(Term::Var { idx: 0, span: Span::NONE });
             Decl::Fn(FnDecl {
+                assumes: Vec::new(),
                 member: None,
                 kind: FnKind::Total,
                 name: "f".into(),
