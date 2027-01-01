@@ -1080,27 +1080,32 @@ fn gets_the_last_answer(s: &Running, last: &str, status: &str, what: &str) -> bo
 /// what it sends comes just before that.
 #[test]
 fn who_goes_on_sending_holds_a_server_for_five_seconds() {
+    // When the last was sent, and when the server had ended.
     let held = |target| {
         let mut s = Running::start(server(), target, &["1"]);
         let mut c = s.connect();
         let from = Instant::now();
         c.write_all(b"GET /a HTTP/1.0\r\n\r\n").expect("write");
-        // The last one after 4.8 seconds. An error only says that the server has closed, and when it did is measured below.
-        for _ in 0..8 {
-            std::thread::sleep(Duration::from_millis(600));
+        // The last one after 4.8 seconds, however late each of the others was. An error only says that the server has closed.
+        for k in 1..=8 {
+            std::thread::sleep((from + Duration::from_millis(600 * k)).saturating_duration_since(Instant::now()));
             let _ = c.write_all(b"more");
         }
+        let sent = from.elapsed();
         assert_eq!(s.line(), "0");
-        let held = from.elapsed();
+        let ended = from.elapsed();
         assert_eq!(s.end(), Some(0));
-        held
+        (sent, ended)
     };
+    // A server that waited for a whole second behind the last one ends no sooner than that. One that closed after five seconds has
+    // ended before this test looks, if that was late itself.
+    let right = |(sent, ended): &(Duration, Duration)| ended.as_millis() >= 4900 && (*ended - *sent).as_millis() < 700;
     std::thread::scope(|scope| {
         for target in sockets() {
             scope.spawn(move || {
                 // A machine that stands still makes one of them longer or shorter, but not three.
                 let mut times = Vec::new();
-                while !times.last().is_some_and(|t: &Duration| (4900..5500).contains(&t.as_millis())) {
+                while !times.last().is_some_and(right) {
                     assert!(times.len() < 3, "{target:?}: {times:?}");
                     times.push(held(target));
                 }
