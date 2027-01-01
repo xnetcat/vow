@@ -8,6 +8,7 @@ use outside::*;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::process::{Child, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use vow_backend::{Event, World};
 
@@ -1050,26 +1051,113 @@ fn sockets_and_threads() -> [Target; 3] {
     [Target::Native, Target::Plain, Target::Loaded]
 }
 
-/// A client that goes on sending after the last request that is answered still gets the
-/// answer: a server that closes with something unread makes the system throw it away.
+/// Asks for a last answer and sends more behind that, with pauses of up to half a second, as a client does that is far away.
+/// Whether this test did not stand still for so long that the server was right to close.
+fn gets_the_last_answer(s: &Running, last: &str, status: &str, what: &str) -> bool {
+    let mut c = s.connect();
+    c.write_all(last.as_bytes()).expect("write");
+    for pause in [20, 500, 20] {
+        let from = Instant::now();
+        std::thread::sleep(Duration::from_millis(pause));
+        let sent = c.write_all(b"GET /b HTTP/1.1\r\n");
+        if from.elapsed() > Duration::from_millis(900) {
+            return false;
+        }
+        sent.unwrap_or_else(|e| panic!("{what}: {e} after {pause} ms"));
+    }
+    c.shutdown(Shutdown::Write).expect("shutdown");
+    let mut got = Vec::new();
+    c.read_to_end(&mut got).unwrap_or_else(|e| panic!("{what}: {e}"));
+    assert!(
+        got.starts_with(format!("HTTP/1.1 {status} ").as_bytes()) && count(&got, b"HTTP/1.1") == 1,
+        "{what}: {}",
+        String::from_utf8_lossy(&got)
+    );
+    true
+}
+
+/// A client that goes on sending behind its last answer holds the server for five seconds and no longer, also when the last of
+/// what it sends comes just before that.
 #[test]
-fn an_answer_is_not_lost_when_more_is_sent_after_it() {
-    for (target, last) in
-        sockets().into_iter().flat_map(|t| [(t, "GET /a HTTP/1.0\r\n\r\n"), (t, "GET /a HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n")])
-    {
+fn who_goes_on_sending_holds_a_server_for_five_seconds() {
+    let held = |target| {
         let mut s = Running::start(server(), target, &["1"]);
         let mut c = s.connect();
-        c.write_all(last.as_bytes()).expect("write");
-        for _ in 0..3 {
-            std::thread::sleep(Duration::from_millis(20));
-            c.write_all(b"GET /b HTTP/1.1\r\n").expect("write");
+        let from = Instant::now();
+        c.write_all(b"GET /a HTTP/1.0\r\n\r\n").expect("write");
+        // The last one after 4.8 seconds. An error only says that the server has closed, and when it did is measured below.
+        for _ in 0..8 {
+            std::thread::sleep(Duration::from_millis(600));
+            let _ = c.write_all(b"more");
         }
-        c.shutdown(Shutdown::Write).expect("shutdown");
-        let mut got = Vec::new();
-        c.read_to_end(&mut got).unwrap_or_else(|e| panic!("{target:?} {last:?}: {e}"));
-        assert!(got.starts_with(b"HTTP/1.1 200 ") && count(&got, b"HTTP/1.1") == 1, "{}", String::from_utf8_lossy(&got));
         assert_eq!(s.line(), "0");
+        let held = from.elapsed();
         assert_eq!(s.end(), Some(0));
+        held
+    };
+    std::thread::scope(|scope| {
+        for target in sockets() {
+            scope.spawn(move || {
+                // A machine that stands still makes one of them longer or shorter, but not three.
+                let mut times = Vec::new();
+                while !times.last().is_some_and(|t: &Duration| (4900..5500).contains(&t.as_millis())) {
+                    assert!(times.len() < 3, "{target:?}: {times:?}");
+                    times.push(held(target));
+                }
+            });
+        }
+    });
+}
+
+/// A client that goes on sending after the last request that is answered still gets the
+/// answer: a server that closes with something unread makes the system throw it away. So it
+/// reads on until it has heard nothing for a second.
+#[test]
+fn an_answer_is_not_lost_when_more_is_sent_after_it() {
+    let last = ["GET /a HTTP/1.0\r\n\r\n", "GET /a HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n"];
+    for (target, last) in sockets().into_iter().flat_map(|t| last.map(|l| (t, l))) {
+        let tried = (0..5).any(|_| {
+            let mut s = Running::start(server(), target, &["1"]);
+            let tried = gets_the_last_answer(&s, last, "200", &format!("{target:?} {last:?}"));
+            if tried {
+                assert_eq!(s.line(), "0");
+                assert_eq!(s.end(), Some(0));
+            }
+            tried
+        });
+        assert!(tried, "this machine stands still");
+    }
+    // The server that has many clients at once. Behind an answer a thread reads on; behind a request that is refused, here for
+    // want of a `Host`, the one that waits for all clients. It looks about once a second whose time is over, when a client
+    // wakes it: so others ask all the time, and the test comes at different moments of that second.
+    let wrong = "GET / HTTP/1.1\r\n\r\n";
+    for target in sockets_and_threads() {
+        let s = Running::start(states(), target, &["3"]);
+        for last in last.map(|l| l.replace("/a", "/")) {
+            let what = format!("{target:?} {last:?}, many at once");
+            assert!((0..5).any(|_| gets_the_last_answer(&s, &last, "200", &what)), "this machine stands still");
+        }
+        let over = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !over.load(Ordering::Relaxed) {
+                    let mut c = s.connect();
+                    c.write_all(b"GET / HTTP/1.1\r\nHost: h\r\n\r\n").expect("write");
+                    read_answer(&mut BufReader::new(&c), false).expect("answer");
+                    drop(c);
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            });
+            let all = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                for k in 0..4 {
+                    std::thread::sleep(Duration::from_millis(300 * k));
+                    let what = format!("{target:?} {wrong:?}, many at once, {k}");
+                    assert!((0..5).any(|_| gets_the_last_answer(&s, wrong, "400", &what)), "this machine stands still");
+                }
+            }));
+            over.store(true, Ordering::Relaxed);
+            all.unwrap_or_else(|e| std::panic::resume_unwind(e));
+        });
     }
 }
 

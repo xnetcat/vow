@@ -3,8 +3,9 @@
 // A variable is a number: how many binders are between it and its own. A constructor of a term says in its comment what it
 // binds. docs/LANGUAGE.md 6.1 lists the same terms.
 
-// How a binder may be used when a program runs: `erased` is `ghost`, `owned` is linear, `lent` is `ref`.
-type tt.Mark { erased, many, owned, lent } derive (eq)
+// How a binder may be used when a program runs: `erased` is `ghost`, `owned` is linear, `lent` is `ref`, and `kept` is a `ref` parameter that
+// the arrow of its function names: the result is a part of it (7.5).
+type tt.Mark { erased, many, owned, lent, kept } derive (eq)
 
 type tt.Term {
   var(i: i64),
@@ -329,5 +330,46 @@ fn tt.body(arms: tt.Term, c: i64, m: i64) -> tt.Term {
   match arms {
     arm(d, n, b, rest) => if c == d && m == n { b } else { tt.body(rest, c, m) },
     _ => tt.Term.done,
+  }
+}
+
+// ----- Questions about a term -----
+
+fn tt.is_sort(s: tt.Term) -> Bool {
+  match s {
+    sort(_) => true,
+    own => true,
+    _ => false,
+  }
+}
+fn tt.pis(t: tt.Term) -> i64 {
+  match t {
+    pi(_, _, b) => tt.pis(b) + 1,
+    _ => 0,
+  }
+}
+// What is behind the first `n` parameters of a function type.
+fn tt.after(t: tt.Term, n: i64) -> tt.Term {
+  match t {
+    pi(_, _, b) => if n <= 0 { t } else { tt.after(b, n - 1) },
+    _ => t,
+  }
+}
+// Whether the declaration number `n` is in `t`.
+fn tt.mentions(t: tt.Term, n: i64) -> Bool {
+  match t {
+    glob(m) => m == n,
+    pi(_, a, b) => tt.mentions(a, n) || tt.mentions(b, n),
+    lam(_, a, b) => tt.mentions(a, n) || tt.mentions(b, n),
+    app(f, x) => tt.mentions(f, n) || tt.mentions(x, n),
+    def(_, a, v, b) => tt.mentions(a, n) || tt.mentions(v, n) || tt.mentions(b, n),
+    eqn(a, x, y) => tt.mentions(a, n) || tt.mentions(x, n) || tt.mentions(y, n),
+    refl(a, x) => tt.mentions(a, n) || tt.mentions(x, n),
+    elim(a, x, y, p, h, d) => tt.mentions(a, n) || tt.mentions(x, n) || tt.mentions(y, n)
+      || tt.mentions(p, n) || tt.mentions(h, n) || tt.mentions(d, n),
+    case(_, _, s, a, p, arms) => tt.mentions(s, n) || tt.mentions(a, n) || tt.mentions(p, n)
+      || tt.mentions(arms, n),
+    arm(_, _, b, rest) => tt.mentions(b, n) || tt.mentions(rest, n),
+    _ => false,
   }
 }

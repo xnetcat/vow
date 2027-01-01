@@ -1051,7 +1051,7 @@ fn tt.Tree.above(ref t: tt.Tree, k: i64, from: i64) -> Bool {
       && tt.Tree.above(d, k, from),
     case(h, _, s, t, p, arms) => tt.Tree.above(s, k, from) && tt.Tree.above(t, k, from)
       && tt.Tree.above(p, k, from + 1) && tt.Tree.above(arms, k, from + tt.extra(h)),
-    arm(_, n, b, rest) => tt.Tree.above(b, k, from + n) && tt.Tree.above(rest, k, from),
+    arm(_, n, _, b, rest) => tt.Tree.above(b, k, from + n) && tt.Tree.above(rest, k, from),
     _ => true,
   }
 }
@@ -1107,7 +1107,7 @@ fn tt.Tree.above_is(ref t: tt.Tree, k: i64, from: i64) -> Eq(
       ghost let _ = tt.Tree.above_is(arms, k, from + tt.extra(h));
       auto
     },
-    arm(_, n, b, rest) => {
+    arm(_, n, _, b, rest) => {
       ghost let _ = tt.Tree.above_is(b, k, from + n);
       ghost let _ = tt.Tree.above_is(rest, k, from);
       auto
@@ -1119,8 +1119,8 @@ fn tt.Tree.flats(ref t: tt.Tree, k: i64) -> Bool {
   match t {
     app(f, x) => tt.Tree.flats(f, k) && tt.Tree.flats(x, k),
     case(h, _, s, ty, _, arms) => match arms {
-      arm(c, _, yes, more) => match more {
-        arm(d, _, no, _) => tt.Tree.is_bool(ty) && c == 2 && d == 3 && tt.Tree.flats(s, k)
+      arm(c, _, _, yes, more) => match more {
+        arm(d, _, _, no, _) => tt.Tree.is_bool(ty) && c == 2 && d == 3 && tt.Tree.flats(s, k)
           && tt.Tree.flats(yes, k + tt.extra(h)) && tt.Tree.flats(no, k + tt.extra(h))
           || tt.Tree.above(t, k, 0),
         _ => tt.Tree.above(t, k, 0),
@@ -1141,8 +1141,8 @@ fn tt.Tree.flats_is(ref t: tt.Tree, k: i64) -> Eq(
       auto
     },
     case(h, _, s, ty, _, arms) => match arms {
-      arm(c, _, yes, more) => match more {
-        arm(d, _, no, _) => {
+      arm(c, _, _, yes, more) => match more {
+        arm(d, _, _, no, _) => {
           ghost let e = tt.Tree.is_bool_is(ty);
           ghost let f = tt.Tree.flats_is(s, k);
           ghost let g = tt.Tree.flats_is(yes, k + tt.extra(h));
@@ -1160,14 +1160,14 @@ fn tt.Tree.flat(ref t: tt.Tree, k: i64) -> tt.Tree {
   match t {
     app(f, x) => tt.Tree.app(tt.Tree.flat(f, k), tt.Tree.flat(x, k)),
     case(h, _, s, ty, _, arms) => match arms {
-      arm(c, _, yes, more) => match more {
-        arm(d, _, no, _) => if tt.Tree.is_bool(ty) && c == 2 && d == 3 && tt.Tree.flats(s, k)
+      arm(c, _, _, yes, more) => match more {
+        arm(d, _, _, no, _) => if tt.Tree.is_bool(ty) && c == 2 && d == 3 && tt.Tree.flats(s, k)
           && tt.Tree.flats(yes, k + tt.extra(h)) && tt.Tree.flats(no, k + tt.extra(h)) {
           tt.Tree.case(
             false, false, tt.Tree.flat(s, k), tt.Tree.glob(1), tt.Tree.done,
             tt.Tree.arm(
-              2, 0, tt.Tree.flat(yes, k + tt.extra(h)),
-              tt.Tree.arm(3, 0, tt.Tree.flat(no, k + tt.extra(h)), tt.Tree.done)
+              2, 0, tt.Spot.spot(0), tt.Tree.flat(yes, k + tt.extra(h)),
+              tt.Tree.arm(3, 0, tt.Spot.spot(0), tt.Tree.flat(no, k + tt.extra(h)), tt.Tree.done)
             ),
           )
         } else {
@@ -1191,8 +1191,8 @@ fn tt.Tree.flat_is(ref t: tt.Tree, k: i64) -> Eq(
       auto
     },
     case(h, _, s, ty, _, arms) => match arms {
-      arm(c, _, yes, more) => match more {
-        arm(d, _, no, _) => {
+      arm(c, _, _, yes, more) => match more {
+        arm(d, _, _, no, _) => {
           ghost let e = tt.Tree.is_bool_is(ty);
           ghost let f = tt.Tree.flat_is(s, k);
           ghost let g = tt.Tree.flat_is(yes, k + tt.extra(h));
@@ -1432,15 +1432,16 @@ fn tt.Remark.chosen(
     },
   }
 }
-fn tt.Vars.chosen(ref g: tt.Vars, ref s: Str, at: i64, n: i64) -> tt.Quoted(tt.scope_of(g))
-  decreases n {
+fn tt.Vars.chosen(ref g: tt.Vars, ref s: Str, at: i64, p: tt.Place, n: i64) -> tt.Quoted(
+  tt.scope_of(g)
+) decreases n {
   ghost let G = tt.scope_of(g);
   if n <= 0 {
     tt.Quoted.yes(G, tt.LitList.none, at, tt.Picks.none, auto)
   } else {
     let kind = tt.u8(s, at);
-    let i = tt.u32(s, tt.move(at, 1));
-    let rest = tt.Vars.chosen(g, s, tt.move(at, 5), n - 1);
+    let i = tt.Place.var(p, tt.u32(s, tt.move(at, 1)));
+    let rest = tt.Vars.chosen(g, s, tt.move(at, 5), p, n - 1);
     if kind == 0 {
       tt.Remark.chosen(
         G, tt.Local.says(tt.local(G, i), i), tt.Vars.says(g, i), rest,
@@ -1654,13 +1655,13 @@ fn tt.plan_steps(depth: i64) -> i64 { if depth < 4000 { i64.shr_s(depth, 1) } el
 // copy of all facts.
 fn tt.plan_deep() -> i64 { 64 }
 fn tt.Env.argue(
-  depth: i64, ref e: tt.Env, ref s: Str, at: i64, ref g: tt.Vars, ref a: tt.Tree
+  depth: i64, ref e: tt.Env, ref s: Str, at: i64, by: tt.Place, ref g: tt.Vars, ref a: tt.Tree
 ) -> tt.Argued(e.l, tt.scope_of(g), tt.of(a)) {
   ghost let G = tt.scope_of(g);
   ghost let u = tt.of(a);
   ghost let known = tt.Tree.is_fact_is(a);
   if tt.Tree.is_fact(a) with h {
-    match tt.Vars.chosen(g, s, tt.move(at, 1), tt.u8(s, at)) {
+    match tt.Vars.chosen(g, s, tt.move(at, 1), by, tt.u8(s, at)) {
       no => tt.Argued.no(e.l, G, u),
       yes(ls, at, vs, el) => {
         ghost let L = tt.lits_of(ls);

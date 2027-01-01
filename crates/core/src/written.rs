@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use crate::{Arm, Decl, Ends, FnDecl, FnKind, Link, Mult, Name, Param, Rounds, Run, Sort, Term, TermRef};
 
 /// The first bytes. A change of the format changes the number.
-pub const MAGIC: &[u8] = b"vow-core 3\n";
+pub const MAGIC: &[u8] = b"vow-core 4\n";
 
 /// The most nodes that one declaration is written with, bytes of texts among them. A term can hold the same part many times, and here
 /// each is written out.
@@ -166,9 +166,19 @@ impl Writer<'_> {
 
     /// They are in scope behind it.
     fn params(&mut self, ps: &[Param]) {
+        self.lent_from(ps, None);
+    }
+
+    /// The same for those of a function whose result is a part of `of`: these parameters have the mark 4. It says `ref` too, so if one
+    /// of them is not `ref`, or is not there, none gets it: the function lends then, and from nothing.
+    fn lent_from(&mut self, ps: &[Param], of: Option<&[u32]>) {
+        let of = of.filter(|of| of.iter().all(|k| ps.get(*k as usize).is_some_and(|p| p.mult == Mult::Ref)));
         self.len(ps.len());
-        for p in ps {
-            self.mark(p.mult);
+        for (i, p) in ps.iter().enumerate() {
+            match of {
+                Some(of) if of.iter().any(|k| *k as usize == i) => self.u8(4),
+                _ => self.mark(p.mult),
+            }
             self.name(&p.name);
             self.term(&p.ty);
             self.scope += 1;
@@ -198,7 +208,7 @@ impl Writer<'_> {
             Ends::Always => 1,
             Ends::Forever => 2,
         });
-        self.params(&f.params);
+        self.lent_from(&f.params, f.lends.as_deref());
         self.term(&f.ret);
         // 1: the calls in the body are as they stand. 2: they are those of a variable, each with its reasons to end.
         let alone = !group && self.reasons.is_some();
@@ -258,7 +268,7 @@ impl Writer<'_> {
                     Link::Import { .. } => 1,
                     Link::C(_) => 2,
                 });
-                self.params(&e.params);
+                self.lent_from(&e.params, e.lends.as_deref());
                 self.term(&e.ret);
                 self.lends(&e.lends);
             }
@@ -516,13 +526,13 @@ mod tests {
         Decl::Data(DataDecl { name: name.into(), params, sort: Sort::Type(0), ctors: Vec::new(), ends: Vec::new(), span: Span::NONE })
     }
 
-    /// The third version of the format, byte by byte: a reader that somebody wrote must not find another one under the same number.
+    /// The fourth version of the format, byte by byte: a reader that somebody wrote must not find another one under the same number.
     #[test]
-    fn version_3() {
+    fn version_4() {
         let sort: TermRef = Rc::new(Term::Type { level: 7, span: Span::NONE });
         let (bytes, left_out) = write(&[axiom("D", sort)], &Reasons::new());
         assert!(left_out.is_empty());
-        let mut want = b"vow-core 3\n".to_vec();
+        let mut want = b"vow-core 4\n".to_vec();
         // Two names: `D` and `p`.
         want.extend([2, 0, 0, 0, 1, 0, 0, 0, b'D', 1, 0, 0, 0, b'p']);
         // One declaration, and its length.
@@ -530,6 +540,54 @@ mod tests {
         // A data type `D` with one parameter `p`, erased, of `Type 7`; in `Type 0`; no `decreases`; no constructor.
         want.extend([0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 2, 7, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
         assert_eq!(bytes, want);
+    }
+
+    /// The parameter that the result is a part of has a mark of its own, and only that one.
+    #[test]
+    fn the_lent_parameter_is_marked() {
+        let n: TermRef = Rc::new(Term::Global { name: "Str".into(), span: Span::NONE });
+        let f = |second: Mult, lends: Option<Vec<u32>>| {
+            let param = |name: &str| Param {
+                mult: if name == "a" { Mult::Ref } else { second },
+                name: name.into(),
+                ty: n.clone(),
+                span: Span::NONE,
+            };
+            let params = vec![param("a"), param("b")];
+            let body: TermRef = Rc::new(Term::Var { idx: 0, span: Span::NONE });
+            Decl::Fn(FnDecl {
+                member: None,
+                kind: FnKind::Total,
+                name: "f".into(),
+                params,
+                ret: n.clone(),
+                body,
+                export: false,
+                compile: false,
+                constant: false,
+                lends,
+                decreases: None,
+                ends: Ends::Unsaid,
+                span: Span::NONE,
+            })
+        };
+        let marks = |second, lends| {
+            let bytes = write(&[f(second, lends)], &Reasons::new()).0;
+            // The names are `f`, `a`, `Str` and `b`. A parameter is its mark, its name, and 1 and the name of its type.
+            [1, 3].map(|name| {
+                let rest = [name, 0, 0, 0, 1, 2, 0, 0, 0];
+                let at: Vec<usize> = (1..bytes.len()).filter(|i| bytes[*i..].starts_with(&rest)).collect();
+                assert_eq!(at.len(), 1, "{bytes:?}");
+                bytes[at[0] - 1]
+            })
+        };
+        assert_eq!(marks(Mult::Ref, None), [3, 3]);
+        assert_eq!(marks(Mult::Ref, Some(vec![1])), [3, 4]);
+        assert_eq!(marks(Mult::Ref, Some(vec![0, 1])), [4, 4]);
+        // A mark that is not `ref` stays what it is, and the function lends from nothing.
+        assert_eq!(marks(Mult::Linear, Some(vec![0, 1])), [3, 2]);
+        assert_eq!(marks(Mult::Ghost, Some(vec![1])), [3, 0]);
+        assert_eq!(marks(Mult::Ref, Some(vec![0, 7])), [3, 3]);
     }
 
     /// The reason of an `auto` stands behind it. One term in two scopes has two, and what has none says so.
@@ -546,7 +604,7 @@ mod tests {
         let d = decl(lam(lam(auto.clone())));
         let (bytes, _) = write([&d], &reasons);
         // The names `D` and `p`, one declaration, an axiom with the name `D`.
-        let mut want = b"vow-core 3\n".to_vec();
+        let mut want = b"vow-core 4\n".to_vec();
         want.extend([2, 0, 0, 0, 1, 0, 0, 0, b'D', 1, 0, 0, 0, b'p', 1, 0, 0, 0, 38, 0, 0, 0, 3, 0, 0, 0, 0]);
         want.extend([5, 1, 1, 0, 0, 0, 15, 1]);
         want.extend([5, 1, 1, 0, 0, 0, 15, 2, 3, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 1, 1]);
